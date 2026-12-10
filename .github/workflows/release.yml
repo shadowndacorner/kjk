@@ -7,16 +7,14 @@
 # "pre-release" is ticked: then the branch it ran on gets a draft
 # pre-release, tagged `pre-<branch>-<git describe>` when published.
 #
-# One package for each OS: macOS on Apple silicon (no Intel build), Windows
-# and Linux on x86-64 (Linux on Ubuntu 22.04's older glibc, so it runs on
-# newer systems and the Steam Deck too). Nothing is signed (the
-# owner's call; the player's readme says how to open the app).
+# This fork's custom workflow builds Windows x86-64 only. The upstream
+# mirror retains its own platform matrix. Packages remain unsigned.
 name: release
 
 on:
   push:
     tags: ["v*"]
-    # Fork custom builds are downloadable Actions artifacts on every push.
+    # Fork custom Windows builds are downloadable Actions artifacts on every push.
     # No release is drafted for a branch push. The upstream-mirror main
     # retains its own dependency-filtered workflow.
     branches: [custom]
@@ -57,9 +55,7 @@ jobs:
           # approval has not been given (docs/RELEASE.md). To ship DLSS,
           # give the Windows and Linux lines `dist: --dlss`. That packs
           # NVIDIA's library and notices beside kjk. macOS has no DLSS.
-          - { name: macOS arm64, runner: macos-15, artifact: macos-arm64, dist: "" }
           - { name: Windows x86-64, runner: windows-latest, artifact: windows-x86_64, dist: "" }
-          - { name: Linux x86-64, runner: ubuntu-22.04, artifact: linux-x86_64, dist: "" }
     defaults:
       run:
         shell: bash
