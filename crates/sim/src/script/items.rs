@@ -18,7 +18,7 @@ use crate::combat::sheet::{Sheet, Weapon};
 use crate::inventory::properties::Wearer;
 use crate::inventory::{
     CREDITS, CRYSTAL, Catalog, Cost, FIRST_ITEM, Held, Item, ItemFacts, PARTY, has_upgrade, pairs,
-    properties, rewear, slots, upgrade_bit,
+    properties, resref_of, rewear, slots, upgrade_bit,
 };
 use crate::notice::Notice;
 
@@ -765,6 +765,131 @@ impl State {
         }))
     }
 
+    /// `f`'s changes to items, the allocator and `out` are kept only if it
+    /// succeeds. A refused change restores the items, the next item number and
+    /// every output field to what they were before the call.
+    fn atomic<T>(
+        &mut self,
+        out: &mut Out,
+        f: impl FnOnce(&mut Self, &mut Out) -> Result<T, Notice>,
+    ) -> Result<T, Notice> {
+        let mut trial = self.clone();
+        let mut trial_out = out.clone();
+        let value = f(&mut trial, &mut trial_out)?;
+        *self = trial;
+        *out = trial_out;
+        Ok(value)
+    }
+
+    /// The kind and level of the part `fitted` names. A fit writes the part's
+    /// own template into the save slot (`fit_inner`), and a module's own file
+    /// of a resref carries that module (`own_template`), so the name in the slot
+    /// and the resref a script reads can differ; both are read here, along with
+    /// every carried fact of that resref (`carry_known`). A route through more
+    /// than one module leaves more than one description of one resref behind.
+    /// The descriptions have to agree on the kind of part it is: a different kind
+    /// is a different part, and then this says none. They may ask different
+    /// levels, because two modules read the same resref at different levels,
+    /// and the highest level any of them asks is the one reported, so a
+    /// description from the module entered can never license a part that
+    /// another description makes too strong for the new item. A description
+    /// of something that is no upgrade at all also says none.
+    fn fitted_part(
+        known: &std::collections::BTreeMap<String, ItemFacts>,
+        catalog: &Catalog,
+        fitted: &str,
+    ) -> Option<(u8, u8)> {
+        let mut agreed: Option<(u8, u8)> = None;
+        let mut see = |facts: &ItemFacts| match facts.upgrade {
+            None => false,
+            Some((_, kind)) => {
+                match agreed {
+                    None => agreed = Some((kind, facts.upgrade_level)),
+                    Some((was, level)) if was == kind => {
+                        agreed = Some((kind, level.max(facts.upgrade_level)));
+                    }
+                    Some(_) => return false,
+                }
+                true
+            }
+        };
+        // The name in the slot, and the resref under it: a part fitted from a
+        // module's own archives is named `resref@module`, and the module entered
+        // has its own file of that resref, which is the one its catalog answers
+        // for the resref.
+        let resref = resref_of(fitted);
+        for name in [fitted, resref] {
+            if let Some(facts) = catalog.get(name)
+                && !see(facts)
+            {
+                return None;
+            }
+        }
+        for (template, facts) in known {
+            if (template == fitted || resref_of(template) == resref) && !see(facts) {
+                return None;
+            }
+        }
+        agreed
+    }
+
+    /// Whether target facts and new facts keep each installed K1 row and TSL
+    /// slot with the same part identity and slot kind. A part's facts come
+    /// from the module's catalog or from `known`: a part fitted in an earlier
+    /// module travels to the next one (`carry_known`), whose catalog may lack
+    /// its template.
+    fn preserves(
+        &self,
+        target: &Item,
+        facts: &ItemFacts,
+        new_facts: &ItemFacts,
+        catalog: &Catalog,
+    ) -> bool {
+        for row in 0..32 {
+            if target.upgrades & (1u32 << row) == 0 {
+                continue;
+            }
+            let row = row as u8;
+            let Some(old) = facts.takes(row) else {
+                return false;
+            };
+            let Some(new) = new_facts.takes(row) else {
+                return false;
+            };
+            if old.template != new.template || old.kind != new.kind {
+                return false;
+            }
+        }
+        for (slot, part) in target.fitted.iter().enumerate() {
+            if part.is_empty() {
+                continue;
+            }
+            let Some(old_kind) = facts.slot_kinds.get(slot) else {
+                return false;
+            };
+            let Some(new_kind) = new_facts.slot_kinds.get(slot) else {
+                return false;
+            };
+            // A TSL save slot names the part by its bare resref, so the
+            // catalog and the carried facts can both answer for it. They have
+            // to agree on what the part is before the swap can be certified.
+            let Some((part_kind, part_level)) = Self::fitted_part(&self.known, catalog, part)
+            else {
+                return false;
+            };
+            if part_kind != *old_kind || part_kind != *new_kind {
+                return false;
+            }
+            // As `fit_inner`'s rule: an upgrade above the host's level
+            // refuses, a crystal of any level fits (`CRYSTAL`, as TSL's
+            // bench lists them).
+            if part_kind != CRYSTAL && part_level > new_facts.upgrade_level {
+                return false;
+            }
+        }
+        true
+    }
+
     /// What fitting `upgrade` (one the party carries) into `item` comes to
     /// (`Action::Fit`; whose it may be is `may_upgrade`'s): a colour crystal
     /// makes a lightsaber its colour's of its hilt (`ItemFacts::recolours`),
@@ -775,8 +900,28 @@ impl State {
     /// any, as TSL's bench lists them, `CRYSTAL`); K1's of a row
     /// and kind the item takes, the one of that kind `replace` names back to
     /// the party, which a full kind needs (`properties::room`). Its wearer
-    /// is dressed anew.
+    /// is dressed anew. A failure changes nothing, including the output.
     pub(crate) fn fit(
+        &mut self,
+        catalog: &Catalog,
+        out: &mut Out,
+        item: u32,
+        upgrade: u32,
+        replace: Option<u8>,
+    ) -> Result<(), Notice> {
+        self.atomic(out, |state, out| {
+            let whole = item;
+            let item = state.one_of(ObjectId(item)).0;
+            state.fit_inner(catalog, out, item, upgrade, replace)?;
+            if item != whole {
+                let holder = state.items.get(&item).map_or(PARTY, |held| held.holder);
+                state.add_to(catalog, item, holder);
+            }
+            Ok(())
+        })
+    }
+
+    fn fit_inner(
         &mut self,
         catalog: &Catalog,
         out: &mut Out,
@@ -804,12 +949,21 @@ impl State {
             .filter(|template| *template != facts.template)
         {
             let colour = colour.to_string();
-            let had = catalog
-                .crystal_of(&facts.template)
-                .map(|crystal| crystal.template.clone());
+            let old = catalog
+                .iter()
+                .filter(|crystal| crystal.recolours.contains(&facts.template))
+                .collect::<Vec<_>>();
+            if old.len() != 1 {
+                return Err(refused);
+            }
+            let had = old[0].template.clone();
+            let new_facts = catalog.get(&colour).ok_or(refused.clone())?;
+            if !self.preserves(target, &facts, new_facts, catalog) {
+                return Err(refused);
+            }
             self.refit(out, item, |held| held.template = colour);
-            if let Some(had) = had {
-                self.make_item(catalog, &had, PARTY, 1, None);
+            if self.make_item(catalog, &had, PARTY, 1, None).is_none() {
+                return Err(refused);
             }
         } else if !facts.slot_kinds.is_empty() {
             let (_, kind) = part.upgrade.ok_or(refused.clone())?;
@@ -827,7 +981,7 @@ impl State {
                     .ok_or(refused)?,
             };
             if !empty(&slot) {
-                self.unfit(catalog, out, item, slot as u8)?;
+                self.unfit_inner(catalog, out, item, slot as u8)?;
             }
             let slots = facts.slot_kinds.len();
             self.refit(out, item, |held| {
@@ -854,7 +1008,7 @@ impl State {
                 return Err(refused);
             }
             if let Some(row) = out_row {
-                self.unfit(catalog, out, item, row)?;
+                self.unfit_inner(catalog, out, item, row)?;
             }
             self.refit(out, item, |held| held.upgrades |= bit);
         }
@@ -864,8 +1018,28 @@ impl State {
 
     /// An upgrade taken out of `item` and back to the party
     /// (`Action::Unfit`), its wearer dressed anew: TSL's in slot `row` of
-    /// one with slots, else K1's of `upgrade.2da` row `row`.
+    /// one with slots, else K1's of `upgrade.2da` row `row`. A failure changes
+    /// nothing, including the output and the returned item.
     pub(crate) fn unfit(
+        &mut self,
+        catalog: &Catalog,
+        out: &mut Out,
+        item: u32,
+        row: u8,
+    ) -> Result<(), Notice> {
+        self.atomic(out, |state, out| {
+            let whole = item;
+            let item = state.one_of(ObjectId(item)).0;
+            state.unfit_inner(catalog, out, item, row)?;
+            if item != whole {
+                let holder = state.items.get(&item).map_or(PARTY, |held| held.holder);
+                state.add_to(catalog, item, holder);
+            }
+            Ok(())
+        })
+    }
+
+    fn unfit_inner(
         &mut self,
         catalog: &Catalog,
         out: &mut Out,
@@ -896,7 +1070,9 @@ impl State {
             self.refit(out, item, |held| held.fitted[slot].clear());
             template
         };
-        self.make_item(catalog, &template, PARTY, 1, None);
+        if self.make_item(catalog, &template, PARTY, 1, None).is_none() {
+            return Err(Notice::CannotUpgrade);
+        }
         Ok(())
     }
 
@@ -910,6 +1086,8 @@ impl State {
     /// with slots) is off its wearer while on TSL's bench: back on after
     /// only if `wearer`, who wore it, may wear it as it now is (its feats,
     /// its limits), else it goes back to the party with a merge too.
+    /// A refused change restores the items, the next item number and every
+    /// output field.
     pub(crate) fn assemble(
         &mut self,
         catalog: &Catalog,
@@ -917,20 +1095,30 @@ impl State {
         (item, changes): (u32, &[Fitting]),
         wearer: Option<&Wearer>,
     ) -> Result<(), Notice> {
-        let before = (self.items.clone(), self.next_item);
+        self.atomic(out, |state, out| {
+            state.assemble_inner(catalog, out, (item, changes), wearer)
+        })
+    }
+
+    fn assemble_inner(
+        &mut self,
+        catalog: &Catalog,
+        out: &mut Out,
+        (item, changes): (u32, &[Fitting]),
+        wearer: Option<&Wearer>,
+    ) -> Result<(), Notice> {
         let worn = self
             .items
             .get(&item)
             .is_some_and(|held| held.slot.is_some());
         let item = self.one_of(ObjectId(item)).0;
         let made = changes.iter().try_for_each(|change| match *change {
-            Fitting::In { upgrade, replace } => self.fit(catalog, out, item, upgrade, replace),
-            Fitting::Out(row) => self.unfit(catalog, out, item, row),
+            Fitting::In { upgrade, replace } => {
+                self.fit_inner(catalog, out, item, upgrade, replace)
+            }
+            Fitting::Out(row) => self.unfit_inner(catalog, out, item, row),
         });
-        if let Err(refused) = made {
-            (self.items, self.next_item) = before;
-            return Err(refused);
-        }
+        made?;
         if !worn {
             let holder = self.items.get(&item).map_or(PARTY, |held| held.holder);
             self.add_to(catalog, item, holder);
