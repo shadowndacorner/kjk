@@ -16,16 +16,10 @@ name: release
 on:
   push:
     tags: ["v*"]
-    # A tag's run reads the rust caches that main saved and cannot save one
-    # that a later tag could read (GitHub keeps a tag's caches to that tag).
-    # So main builds the packages again when the dependencies or the
-    # compiler change, and saves the caches then.
-    branches: [main]
-    paths:
-      - Cargo.toml
-      - Cargo.lock
-      - rust-toolchain.toml
-      - .github/workflows/release.yml
+    # Fork custom builds are downloadable Actions artifacts on every push.
+    # No release is drafted for a branch push. The upstream-mirror main
+    # retains its own dependency-filtered workflow.
+    branches: [custom]
   workflow_dispatch:
     inputs:
       prerelease:
@@ -38,7 +32,7 @@ permissions:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/custom' }}
 
 env:
   # Each job builds once: the release profile's incremental cache
