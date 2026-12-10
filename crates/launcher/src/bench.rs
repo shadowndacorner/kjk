@@ -32,6 +32,28 @@ macro_rules! forty_foes {
     };
 }
 
+/// Ten of TSL's robed Sith, men and women in turn.
+macro_rules! ten_robed_foes {
+    () => {
+        concat!(
+            "arena spawn g_dark_jed01m001; arena spawn g_dark_jed01f001; ",
+            "arena spawn g_dark_jed01m001; arena spawn g_dark_jed01f001; ",
+            "arena spawn g_dark_jed01m001; arena spawn g_dark_jed01f001; ",
+            "arena spawn g_dark_jed01m001; arena spawn g_dark_jed01f001; ",
+            "arena spawn g_dark_jed01m001; arena spawn g_dark_jed01f001; ",
+        )
+    };
+}
+
+/// One round of the acrobat's moves, about 15 s of game time: a run, a
+/// forward flip, a cartwheel to the right, a back flip, a run into a roll
+/// and two turns on the spot.
+macro_rules! acrobat_round {
+    () => {
+        "800ms w; 600ms w jump; 2s; 150ms d jump attack; 2.4s; 600ms s jump; 2s; 900ms w; 300ms w crouch; 2s; 1.2s turn 720 w; 1s; "
+    };
+}
+
 /// The frames waited let the orders reach the sim before the world runs on,
 /// so they all land on tick 401.
 macro_rules! held_fight {
@@ -45,6 +67,32 @@ macro_rules! held_area_fight {
         concat!("tick 125; arena god; wait 10f; tick ", $at, "; ", $camera, "; tick run")
     };
 }
+
+/// How the game is started for the robed acrobat of `robe_acrobatics` and
+/// `robe_solo`: the Trayus Academy, a robed player seen from the side, and
+/// five rounds of the acrobat's moves.
+const ACROBAT: &[&str] = &[
+    "play",
+    "--stage",
+    "arena@903mal",
+    "--class",
+    "jedi",
+    "--body",
+    "pmbim",
+    "--head",
+    "pmha01",
+    "--camera",
+    "side",
+    "--moves",
+    concat!(
+        "300ms attack; 1s; ",
+        acrobat_round!(),
+        acrobat_round!(),
+        acrobat_round!(),
+        acrobat_round!(),
+        acrobat_round!(),
+    ),
+];
 
 /// A scene: its name, how the game is started, and the commands run once
 /// the world is up, before the warm-up.
@@ -142,6 +190,34 @@ pub const SCENES: &[Scene] = &[
         held_out: true,
     },
     Scene {
+        name: "harbinger_hall",
+        why: "TSL 152har, held out: a hall of wall lamps, for the fitted lights",
+        args: &["play", "--stage", "152har"],
+        setup: "camera 22.2 38.5 1.2 90 0 60",
+        held_out: true,
+    },
+    Scene {
+        name: "harbinger_medbay",
+        why: "TSL 152har, held out: the medical bay's tanks, for the fitted lights",
+        args: &["play", "--stage", "152har"],
+        setup: "camera 26 -27 1.0 180 -5 70",
+        held_out: true,
+    },
+    Scene {
+        name: "spire_hall",
+        why: "K1 end_m01aa, held out: a hall of strip lamps under windows, for the fitted lights",
+        args: &["play", "--stage", "end_m01aa", "--walk"],
+        setup: "camera 12.8 89.1 0.3 -180 0 80",
+        held_out: true,
+    },
+    Scene {
+        name: "spire_bridge",
+        why: "K1 end_m01aa, held out: the bridge's screens and lamps, for the fitted lights",
+        args: &["play", "--stage", "end_m01aa", "--walk"],
+        setup: "camera 26.7 148.2 1.6 -11.5 -16 80",
+        held_out: true,
+    },
+    Scene {
         name: "kashyyyk",
         why: "K1 kas_m22aa, held out: the Great Walkway",
         args: &["play", "--stage", "kas_m22aa"],
@@ -168,6 +244,13 @@ pub const SCENES: &[Scene] = &[
         name: "dark_fight",
         why: "arena@lev_m40ac, 8 foes, lighting: fight lights in a dark hall",
         args: &["play", "--stage", "arena@lev_m40ac"],
+        setup: concat!("wait 20s; arena god; ", eight_foes!(), "wait 3s"),
+        held_out: true,
+    },
+    Scene {
+        name: "rakata_fight",
+        why: "K1 arena@unk_m44aa, 8 foes: lightsaber combat in Rakata Temple (Discord RT report)",
+        args: &["play", "--stage", "arena@unk_m44aa", "--class", "jedi"],
         setup: concat!("wait 20s; arena god; ", eight_foes!(), "wait 3s"),
         held_out: true,
     },
@@ -215,6 +298,32 @@ pub const SCENES: &[Scene] = &[
         held_out: true,
     },
     Scene {
+        name: "robe_acrobatics",
+        why: "TSL arena@903mal, held out: a robed player (pmbim) flipping, cartwheeling and rolling among 70 Sith and 40 added robed Sith",
+        args: ACROBAT,
+        setup: concat!(
+            "tick 125; arena god; ",
+            ten_robed_foes!(),
+            ten_robed_foes!(),
+            ten_robed_foes!(),
+            ten_robed_foes!(),
+            "wait 10f; tick run"
+        ),
+        held_out: true,
+    },
+    Scene {
+        name: "robe_solo",
+        why: "TSL arena@903mal, held out: the robed player of robe_acrobatics among 70 Sith and 4 added robed Sith, about as many robes as play alone shows",
+        args: ACROBAT,
+        setup: concat!(
+            "tick 125; arena god; ",
+            "arena spawn g_dark_jed01m001; arena spawn g_dark_jed01f001; ",
+            "arena spawn g_dark_jed01m001; arena spawn g_dark_jed01f001; ",
+            "wait 10f; tick run"
+        ),
+        held_out: true,
+    },
+    Scene {
         name: "proving_grounds",
         why: "TSL arena@906mal, held out: 59 foes at the entry",
         args: &["play", "--stage", "arena@906mal", "--class", "jedi"],
@@ -236,6 +345,7 @@ fn preset(name: &str) -> Option<Value> {
         "display.mode": "window",
         "display.size": "1920x1080",
         "display.vsync": "false",
+        "display.revision": "1",
         "game.autosave": "false",
         "feedback.tutorials": "false",
     });
@@ -313,6 +423,12 @@ fn preset(name: &str) -> Option<Value> {
             "display.lighting": "enhanced",
             "display.ambient_occlusion": "on",
         }),
+        // The Cloth Physics setting alone (`game::loose_parts::ClothPhysics`).
+        // The robe_acrobatics scene weighs it.
+        "cloth-off" => json!({ "display.cloth": "off" }),
+        "cloth-low" => json!({ "display.cloth": "low" }),
+        "cloth-medium" => json!({ "display.cloth": "medium" }),
+        "cloth-high" => json!({ "display.cloth": "high" }),
         // The anti-aliasing setting alone: TAA at the window's size, kjk's
         // upscaler at its four sizes, and DLSS at a half of the side where
         // the build and the card have it. The lighting plan's step 6a
@@ -323,6 +439,79 @@ fn preset(name: &str) -> Option<Value> {
         "taa-performance" => json!({ "display.msaa": "taa_performance" }),
         "taa-ultra-performance" => json!({ "display.msaa": "taa_ultra_performance" }),
         "dlss-performance" => json!({ "display.msaa": "dlss_performance" }),
+        // TAA with the Sharpening setting off, to compare with `taa`, where
+        // it is at Medium.
+        "taa-sharpen-off" => json!({
+            "display.msaa": "taa",
+            "display.sharpening": "0",
+        }),
+        // Paired RT presets matching the Rakata Temple reports (FSR 3.1 Quality,
+        // Baked lighting, Ultra vs High shadows, RT GI and RT reflections isolated).
+        "rt-control" => json!({
+            "display.msaa": "fsr_quality",
+            "display.lighting": "baked",
+            "display.shadows": "high",
+            "display.rt_direct": "off",
+            "display.rt_gi": "false",
+            "display.rt_reflections": "false",
+            "display.ssr": "full",
+            "display.volumetrics": "high",
+            "display.ambient_occlusion": "high",
+            "display.contact_shadows": "true",
+            "display.pbr": "true",
+        }),
+        "rt-shadows" => json!({
+            "display.msaa": "fsr_quality",
+            "display.lighting": "baked",
+            "display.shadows": "ultra",
+            "display.rt_direct": "auto",
+            "display.rt_gi": "false",
+            "display.rt_reflections": "false",
+            "display.ssr": "full",
+            "display.volumetrics": "high",
+            "display.ambient_occlusion": "high",
+            "display.contact_shadows": "true",
+            "display.pbr": "true",
+        }),
+        "rt-gi" => json!({
+            "display.msaa": "fsr_quality",
+            "display.lighting": "baked",
+            "display.shadows": "ultra",
+            "display.rt_direct": "auto",
+            "display.rt_gi": "true",
+            "display.rt_reflections": "false",
+            "display.ssr": "full",
+            "display.volumetrics": "high",
+            "display.ambient_occlusion": "high",
+            "display.contact_shadows": "true",
+            "display.pbr": "true",
+        }),
+        "rt-full" => json!({
+            "display.msaa": "fsr_quality",
+            "display.lighting": "baked",
+            "display.shadows": "ultra",
+            "display.rt_direct": "auto",
+            "display.rt_gi": "true",
+            "display.rt_reflections": "true",
+            "display.ssr": "full",
+            "display.volumetrics": "high",
+            "display.ambient_occlusion": "high",
+            "display.contact_shadows": "true",
+            "display.pbr": "true",
+        }),
+        "rt-full-half-ssr" => json!({
+            "display.msaa": "fsr_quality",
+            "display.lighting": "baked",
+            "display.shadows": "ultra",
+            "display.rt_direct": "auto",
+            "display.rt_gi": "true",
+            "display.rt_reflections": "true",
+            "display.ssr": "half",
+            "display.volumetrics": "high",
+            "display.ambient_occlusion": "high",
+            "display.contact_shadows": "true",
+            "display.pbr": "true",
+        }),
         _ => return None,
     };
     let mut all = common.as_object().cloned().unwrap_or_else(serde_json::Map::new);
@@ -336,7 +525,13 @@ struct Measured {
     seconds: f64,
     windows: Vec<Value>,
     pose: Option<PoseMeans>,
+    /// The danglymesh sway (`game::dangly`), from a build that times it.
+    dangly: Option<Value>,
+    /// The robe and cape solver (`game::loose_parts`), from a build that
+    /// has it.
+    loose: Option<Value>,
     ticks: Option<[u64; 2]>,
+    sim: Option<Value>,
     depth_prepass: Option<Value>,
     /// Pipelines compiled after the warm-up while it measured (`None`
     /// from a build that does not count them).
@@ -425,12 +620,73 @@ impl Measured {
         for step in ["gather", "extract", "prepare", "draw"] {
             cpu.insert(step.into(), json!(averaged(&["cpu_us", step])));
         }
+        let summed = |key: &str| -> f64 {
+            self.windows
+                .iter()
+                .filter_map(|window| window["shadow_tiles"][key].as_f64())
+                .sum()
+        };
         Some(json!({
             "tiles": averaged(&["tiles"]),
             "draws": averaged(&["draws"]),
             "calls": averaged(&["calls"]),
+            "remade": summed("remade"),
             "kept_redraws": averaged(&["kept_redraws"]),
             "cpu_us": cpu,
+        }))
+    }
+
+    /// The ray-tracing acceleration structure counters (`game::ray_structures`),
+    /// summarized across the measurement windows.
+    fn ray_structures(&self) -> Option<Value> {
+        let last = self
+            .windows
+            .iter()
+            .rev()
+            .find_map(|window| window["ray_structures"].as_object())?;
+        let mean = |key: &str| -> Option<f64> {
+            let values: Vec<f64> = self
+                .windows
+                .iter()
+                .filter_map(|window| window["ray_structures"][key].as_f64())
+                .collect();
+            (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64)
+        };
+        let sum = |key: &str| -> u64 {
+            self.windows
+                .iter()
+                .filter_map(|window| window["ray_structures"][key].as_u64())
+                .sum()
+        };
+        let max_u64 = |key: &str| -> u64 {
+            self.windows
+                .iter()
+                .filter_map(|window| window["ray_structures"][key].as_u64())
+                .max()
+                .unwrap_or(0)
+        };
+        let frames = sum("frames");
+        let build_cpu_us = sum("build_cpu_us");
+        Some(json!({
+            "traced": last.get("traced").and_then(Value::as_bool).unwrap_or(false),
+            "instances": mean("instances"),
+            "dependencies": mean("dependencies"),
+            "character_structures": mean("character_structures"),
+            "still_structures": mean("still_structures"),
+            "triangles": mean("triangles"),
+            "character_triangles": mean("character_triangles"),
+            "props_apart": mean("props_apart"),
+            "doors_apart": mean("doors_apart"),
+            "rigid_meshes": mean("rigid_meshes"),
+            "prop_builds": last.get("prop_builds").and_then(Value::as_u64).unwrap_or(0),
+            "door_builds": last.get("door_builds").and_then(Value::as_u64).unwrap_or(0),
+            "room_builds": last.get("room_builds").and_then(Value::as_u64).unwrap_or(0),
+            "frames": frames,
+            "character_builds": sum("character_builds"),
+            "blas_created": sum("blas_created"),
+            "blas_dropped": sum("blas_dropped"),
+            "build_cpu_mean_us": (frames > 0).then(|| build_cpu_us as f64 / frames as f64),
+            "build_cpu_max_us": max_u64("build_cpu_max_us"),
         }))
     }
 
@@ -625,6 +881,9 @@ fn run_scene(
             if let Some(tiles) = dump["facts"].get("shadow_tiles") {
                 window["shadow_tiles"] = tiles.clone();
             }
+            if let Some(rays) = dump["facts"].get("ray_structures") {
+                window["ray_structures"] = rays.clone();
+            }
             for key in ["view_particles", "level_particles"] {
                 if let Some(particles) = dump["facts"].get(key) {
                     window[key] = particles.clone();
@@ -642,6 +901,7 @@ fn run_scene(
         ])
     };
     let depth_prepass = depth_prepass_between(first, last);
+    let sim = sim_between(first, last);
     let late = |dump: &Value| dump["facts"]["late_pipelines"].as_u64();
     let late_pipelines = late(last)
         .zip(late(first))
@@ -658,7 +918,10 @@ fn run_scene(
         seconds: ms as f64 / 1000.0,
         windows,
         pose,
+        dangly: dangly_between(first, last),
+        loose: loose_between(first, last),
         ticks,
+        sim,
         depth_prepass,
         late_pipelines,
         late_lines: (log.lines())
@@ -666,6 +929,87 @@ fn run_scene(
             .map(str::to_string)
             .collect(),
     })
+}
+
+fn sim_between(first: &Value, last: &Value) -> Option<Value> {
+    let a = first["facts"].get("sim")?;
+    let b = last["facts"].get("sim")?;
+    if !b.is_object() {
+        return None;
+    }
+    let delta_u64 = |key: &str| {
+        b.get(key)
+            .and_then(Value::as_u64)
+            .zip(a.get(key).and_then(Value::as_u64))
+            .map(|(end, start)| end.saturating_sub(start))
+    };
+    let delta_f64 = |key: &str| {
+        b.get(key)
+            .and_then(Value::as_f64)
+            .zip(a.get(key).and_then(Value::as_f64))
+            .map(|(end, start)| (end - start).max(0.0))
+    };
+    Some(json!({
+        "step_async": b.get("step_async").and_then(Value::as_bool),
+        "ticks_on_main_thread": delta_u64("ticks_on_main_thread"),
+        "ticks_on_step_thread": delta_u64("ticks_on_step_thread"),
+        "frames": delta_u64("frames"),
+        "frames_without_tick": delta_u64("frames_without_tick"),
+        "frames_without_new_tick_while_due": delta_u64("frames_without_new_tick_while_due"),
+        "view_held_frames": delta_u64("view_held_frames"),
+        "wait_frames": delta_u64("wait_frames"),
+        "wait_ms_total": delta_f64("wait_ms_total"),
+        "wait_ms_max": b.get("wait_ms_max").and_then(Value::as_f64),
+        "max_queue_depth": b.get("max_queue_depth").and_then(Value::as_u64),
+        "cap_hits": delta_u64("cap_hits"),
+        "dropped_ms": delta_u64("dropped_ms"),
+        "picture_age_ms_mean": b.get("picture_age_ms_mean").and_then(Value::as_f64),
+        "picture_age_ms_max": b.get("picture_age_ms_max").and_then(Value::as_f64),
+        "step_busy_share": b.get("step_busy_share").and_then(Value::as_f64),
+    }))
+}
+
+/// The sway's mean time and work per frame between two dumps, and the
+/// danglymeshes in the world at the last.
+fn dangly_between(first: &Value, last: &Value) -> Option<Value> {
+    let between = |key: &str| {
+        Some(last["facts"]["dangly"][key].as_f64()? - first["facts"]["dangly"][key].as_f64()?)
+    };
+    let frames = between("sway_frames").filter(|frames| *frames > 0.0)?;
+    let fact = &last["facts"]["dangly"];
+    Some(json!({
+        "sway_ms": between("sway_ms_sum")? / frames,
+        "stepped": between("stepped_sum")? / frames,
+        "stepped_vertices": between("stepped_vertices_sum")? / frames,
+        "meshes": fact["meshes"],
+        "vertices": fact["vertices"],
+    }))
+}
+
+/// The robe and cape solver's mean time and work per frame between two
+/// dumps, whether it was on, and its Cloth Physics level. A build from
+/// before the level has no `level`, and its counts of bodies by tier are
+/// left out.
+fn loose_between(first: &Value, last: &Value) -> Option<Value> {
+    let between = |key: &str| {
+        Some(last["facts"]["loose"][key].as_f64()? - first["facts"]["loose"][key].as_f64()?)
+    };
+    let frames = between("frames").filter(|frames| *frames > 0.0)?;
+    let mut loose = json!({
+        "on": last["facts"]["loose"]["on"],
+        "level": last["facts"]["loose"]["level"],
+        "solve_ms": between("ms_sum")? / frames,
+        "bodies": between("bodies_sum")? / frames,
+        "points": between("points_sum")? / frames,
+        "substeps": between("substeps_sum")? / frames,
+        "resets": between("resets_sum")? / frames,
+    });
+    for key in ["reduced", "blending", "animated"] {
+        if let Some(count) = between(&format!("{key}_sum")) {
+            loose[key] = json!(count / frames);
+        }
+    }
+    Some(loose)
 }
 
 fn depth_prepass_between(first: &Value, last: &Value) -> Option<Value> {
@@ -719,7 +1063,7 @@ pub fn bench(options: BenchOptions) -> ExitCode {
         report.check(
             false,
             format!(
-                "{}: a preset (default, low, high, shadows-off, shadows-hard, shadows-soft, shadows-ultra, shadows-high-taa, classic, enhanced, effects-high, effects-low, ao-off, ao-on, taa, taa-quality, taa-balanced, taa-performance, taa-ultra-performance, dlss-performance)",
+                "{}: a preset (default, low, high, shadows-off, shadows-hard, shadows-soft, shadows-ultra, shadows-high-taa, classic, enhanced, effects-high, effects-low, ao-off, ao-on, cloth-off, cloth-low, cloth-medium, cloth-high, taa, taa-quality, taa-balanced, taa-performance, taa-ultra-performance, dlss-performance, taa-sharpen-off)",
                 options.preset
             ),
         );
@@ -881,11 +1225,19 @@ pub fn bench(options: BenchOptions) -> ExitCode {
                 }
                 let gpu_ms = measured.gpu("ms");
                 if options.gpu {
+                    // A pass that also draws the screens records its time
+                    // under its name with `_ui` added (`rolloff`, `sharpen`).
+                    // Both names count as the pass.
                     let ms = |pass: &str| {
-                        gpu_ms
-                            .get(pass)
-                            .and_then(Value::as_f64)
-                            .map_or("-".to_string(), |v| format!("{v:.2}"))
+                        let times = [pass.to_string(), format!("{pass}_ui")]
+                            .iter()
+                            .filter_map(|name| gpu_ms.get(name).and_then(Value::as_f64))
+                            .collect::<Vec<_>>();
+                        if times.is_empty() {
+                            "-".to_string()
+                        } else {
+                            format!("{:.2}", times.iter().sum::<f64>())
+                        }
                     };
                     outln!(
                         "  {:<16} gpu ms: shadows {}, opaque {}, transparent {}, roll-off {}, all spans {}",
@@ -906,14 +1258,36 @@ pub fn bench(options: BenchOptions) -> ExitCode {
                             ms("early prepass"),
                         );
                     }
-                    if gpu_ms.contains_key("taa_upscale") {
+                    if ["taa_upscale", "sharpen", "sharpen_ui"]
+                        .iter()
+                        .any(|pass| gpu_ms.contains_key(*pass))
+                    {
                         outln!(
                             "  {:<16} gpu ms: upscale {}, sharpen {}",
                             "",
                             ms("taa_upscale"),
-                            ms("taa_upscale_sharpen"),
+                            ms("sharpen"),
                         );
                     }
+                }
+                let ray_structures = measured.ray_structures();
+                if let Some(ray) = &ray_structures
+                    && ray["traced"].as_bool() == Some(true)
+                {
+                    outln!(
+                        "  {:<16} ray_structures: instances {:.0}, chars {:.0}, blas +{}/-{}, char_builds {}/{}, prop/door builds {}/{}, cpu {:.0} us (max {} us)",
+                        "",
+                        ray["instances"].as_f64().unwrap_or(0.0),
+                        ray["character_structures"].as_f64().unwrap_or(0.0),
+                        ray["blas_created"].as_u64().unwrap_or(0),
+                        ray["blas_dropped"].as_u64().unwrap_or(0),
+                        ray["character_builds"].as_u64().unwrap_or(0),
+                        ray["frames"].as_u64().unwrap_or(0),
+                        ray["prop_builds"].as_u64().unwrap_or(0),
+                        ray["door_builds"].as_u64().unwrap_or(0),
+                        ray["build_cpu_mean_us"].as_f64().unwrap_or(0.0),
+                        ray["build_cpu_max_us"].as_u64().unwrap_or(0),
+                    );
                 }
                 let tiles = measured.tiles();
                 if let Some(tiles) = &tiles {
@@ -980,6 +1354,7 @@ pub fn bench(options: BenchOptions) -> ExitCode {
                     "size": options.size,
                     "headless": options.headless,
                     "shadow_tiles": tiles,
+                    "ray_structures": ray_structures,
                     "frames": measured.frames,
                     "seconds": measured.seconds,
                     "fps": 1000.0 / mean,
@@ -995,8 +1370,11 @@ pub fn bench(options: BenchOptions) -> ExitCode {
                     "graph_ms": measured.average("graph_ms", "mean"),
                     "views": measured.average("views", "mean"),
                     "ticks": measured.ticks,
+                    "sim": measured.sim.clone(),
                     "pose_ms": measured.pose.map(|pose| pose.ms),
                     "posed": measured.pose.map(|pose| pose.posed),
+                    "dangly": measured.dangly.clone(),
+                    "loose": measured.loose.clone(),
                     "opaque_draws": measured.average("opaque_draws", "mean"),
                     "mask_draws": measured.average("mask_draws", "mean"),
                     "prepass_draws": measured.average("prepass_draws", "mean"),

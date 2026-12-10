@@ -76,6 +76,10 @@ pub struct Pending {
     /// `check_party_gui` keeps the party aboard the Ebon Hawk on 0, the
     /// screen cancelled); 0 for any other.
     pub script_var: i32,
+    /// What KOTOR 2's `GetScriptParameter` and `GetScriptStringParameter`
+    /// read in the run: the parameters a console command gave the script
+    /// (`CheatOrder::Script`); none for any other run.
+    pub params: Option<Arc<fmt_odyssey::dlg::Call>>,
 }
 
 impl Pending {
@@ -90,6 +94,7 @@ impl Pending {
             leads: None,
             asker: None,
             script_var: 0,
+            params: None,
         }
     }
 }
@@ -163,9 +168,17 @@ pub struct State {
     pub last: BTreeMap<(u32, u8), u32>,
     /// Objects `SetCommandable(FALSE)` made deaf to actions.
     pub uncommandable: BTreeSet<u32>,
-    /// Creatures `SetOrientOnClick(FALSE)` keeps from turning in their
-    /// conversations (TSL).
-    pub unoriented: BTreeSet<u32>,
+    /// Creatures a script called `SetOrientOnClick` on, and whether it
+    /// turned their turning in conversations on or off (`turns_on_click`).
+    pub orient_on_click: BTreeMap<u32, bool>,
+    /// Objects `SetLockOrientationInDialog(TRUE)` keeps from turning toward
+    /// the listener in conversations; persists across conversations until
+    /// `SetLockOrientationInDialog(FALSE)` removes them.
+    pub lock_turn: BTreeSet<u32>,
+    /// Objects `SetLockHeadFollowInDialog(TRUE)` keeps from tracking the
+    /// listener with their head; persists across conversations until
+    /// `SetLockHeadFollowInDialog(FALSE)` removes them.
+    pub lock_head: BTreeSet<u32>,
     /// Objects `SetForceAlwaysUpdate(TRUE)` flagged (TSL): a conversation
     /// finds one of them as a line's speaker however far it stands from the
     /// owner (`dialogue::Step::speaker_for`).
@@ -259,7 +272,7 @@ pub struct State {
     pub watch: Watch,
     /// What scripts changed of how factions stand (`AdjustReputation`),
     /// the game's from then on, in every module.
-    pub reputation: crate::module::Adjustments,
+    pub reputation: std::sync::Arc<crate::module::Adjustments>,
     /// What each trap in play keeps beyond its facts, by the trap's id
     /// (`world::traps`).
     pub traps: BTreeMap<u32, TrapState>,
@@ -274,6 +287,9 @@ pub struct State {
     /// (`ChangeToStandardFaction`), by id: what `GetFactionEqual` reads and
     /// whether the party attacks one (`world::objects::attackable`).
     pub factions: BTreeMap<u32, u8>,
+    /// Where the loading screens' hints stand: what the games keep in their
+    /// saves (`GAMEPLAYHINT`, `STORYHINT`).
+    pub hints: Hints,
     /// When each body next perceives (sim ms; its AI's cadence), and the
     /// rolls it holds (`stealth::Rolls`), by id (`world::scripts`).
     pub perception: BTreeMap<u32, (u64, crate::stealth::Rolls)>,
@@ -348,6 +364,72 @@ pub struct State {
     /// The in-game screen a seat shows now (`SUBSCREEN_ID_*`, 0 none), as
     /// `GetSubScreenID` reads it: KOTOR's client keeps it (not saved).
     pub subscreen: u8,
+    /// Whether `StartCreditSequence` or a credits-rolling ending movie has
+    /// started: `EndGame(FALSE)` ends the game to the main menu once credits
+    /// roll, while any other `EndGame` loses the game (`Snapshot::lost`).
+    pub credits_started: bool,
+    /// Lowercased datapad templates previously carried by the party (`PARTY`),
+    /// persisted across module transitions and saves for UI preview toasts.
+    pub seen_templates: BTreeSet<String>,
+    /// True after decoding an older save before `seen_templates` existed so
+    /// the next step with an item catalog seeds carried datapads (not saved).
+    pub(crate) seed_seen_datapads: bool,
+}
+
+/// Where the loading screen's hints stand, as the games save them. Each
+/// counter is the next row to show in a column of hints. There is one
+/// counter for the gameplay hints. KOTOR 1 has one counter for the story
+/// hints, which is `story[0]`. KOTOR 2 has one for each planet, picked by
+/// the digit its module's name starts with.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Hints {
+    pub gameplay: u8,
+    pub story: [u8; 10],
+}
+
+impl Hints {
+    /// The strref in the column `cell` reads (a row's cell, `None` where it
+    /// has no value) at the row `next` names, and `next` one row on. Where
+    /// that row has no value the column starts over at its first row, and a
+    /// column whose first row has none gives nothing.
+    pub fn take_row(next: &mut u8, cell: impl Fn(usize) -> Option<i64>) -> Option<i64> {
+        let strref = cell(usize::from(*next)).or_else(|| {
+            *next = 0;
+            cell(0)
+        })?;
+        *next = next.wrapping_add(1);
+        Some(strref)
+    }
+
+    /// KOTOR 2's story hint for the module of `planet` (the digit its name
+    /// starts with) in a table of `rows` rows: `hint` of the next row whose
+    /// `area` is `planet`, and `next` just past it. The search skips the
+    /// rows of other planets, starts over at the first row when it runs
+    /// out of rows, and gives up after as many tries as the table has rows.
+    pub fn take_planet_row(
+        next: &mut u8,
+        planet: u8,
+        rows: usize,
+        area: impl Fn(usize) -> Option<i64>,
+        hint: impl Fn(usize) -> Option<i64>,
+    ) -> Option<i64> {
+        let mut tries = 0;
+        loop {
+            match area(usize::from(*next)) {
+                None => *next = 0,
+                Some(found) if found == i64::from(planet) => {
+                    let strref = hint(usize::from(*next));
+                    *next = next.wrapping_add(1);
+                    return strref;
+                }
+                Some(_) => *next = next.wrapping_add(1),
+            }
+            if tries > rows {
+                return None;
+            }
+            tries += 1;
+        }
+    }
 }
 
 /// What a skill's use is: on a trap (`world::traps`), or Security on a
@@ -450,6 +532,11 @@ pub struct Watched {
     /// When the last hit it took landed (`Fighter::last_attacker`).
     pub hit_at: u64,
     pub damaged_at: Option<u64>,
+    /// Staged cutscene damage (in hundredths of a hit point) owed since the
+    /// last damaged event (`Source::Script { staged: true, .. }`), which fires
+    /// `Hook::Damaged` even while a conversation holds the world without
+    /// releasing live-combat damage held back in `hp`.
+    pub staged_damage: i32,
 }
 
 /// The galaxy map: the planets scripts made available (shown) and
@@ -459,12 +546,15 @@ pub struct Galaxy {
     pub available: BTreeSet<u8>,
     pub selectable: BTreeSet<u8>,
     pub selected: Option<u8>,
+    pub current: Option<u8>,
 }
 
 impl Galaxy {
-    /// A player may travel to `planet`: shown and selectable.
+    /// A player may travel to `planet`: shown, selectable, and not already occupied.
     pub fn travels_to(&self, planet: u8) -> bool {
-        self.available.contains(&planet) && self.selectable.contains(&planet)
+        self.current != Some(planet)
+            && self.available.contains(&planet)
+            && self.selectable.contains(&planet)
     }
 
     /// The map `ShowGalaxyMap` opens on `planet` (or none), as the screen
@@ -492,6 +582,28 @@ pub struct Perceived {
 }
 
 impl State {
+    /// Whether a conversation has been requested (`talk.asked`) or queued via
+    /// `Action::Converse`, so a script-lit lightsaber on a party member is
+    /// kept lit across the gap tick before the conversation opens.
+    pub fn has_pending_talk(&self) -> bool {
+        !self.talk.asked.is_empty()
+            || self.actions.values().any(|queue| {
+                queue
+                    .iter()
+                    .any(|queued| matches!(queued.action, Action::Converse { .. }))
+            })
+    }
+
+    /// Whether `who` turns to face whom it talks with: as a script's last
+    /// `SetOrientOnClick` set it, else unless its file says
+    /// `NotReorienting`.
+    pub fn turns_on_click(&self, who: u32, not_reorienting: bool) -> bool {
+        self.orient_on_click
+            .get(&who)
+            .copied()
+            .unwrap_or(!not_reorienting)
+    }
+
     pub(super) fn defer(
         &mut self,
         due_ms: u64,
@@ -625,6 +737,37 @@ impl State {
             {
                 self.talk.conversations[at].paused = false;
             }
+        }
+    }
+
+    /// Ends the forced move that `who` is carrying out when a script jumps
+    /// it (`JumpToLocation`, `JumpToObject`). The move is dropped only when
+    /// it is at the front of the queue and has started. Without this, the
+    /// move's timeout would later jump the body back to the place the move
+    /// was heading for. Brotherhood of Shadow's `vision3` jumps creatures
+    /// that are still on a forced move. The rest of the queue stays,
+    /// because KOTOR's `nwscript.nss` says that both routines add the jump
+    /// to the top of the action queue. A forced move queued but not yet
+    /// started also stays, and it starts after the jump from the new place.
+    pub fn end_forced_move(&mut self, who: ObjectId) {
+        let Some(queue) = self.actions.get_mut(&who.0) else {
+            return;
+        };
+        let forced_under_way = queue.first().is_some_and(|front| {
+            front.started_ms.is_some()
+                && matches!(
+                    front.action,
+                    Action::Move {
+                        force_ms: Some(_),
+                        ..
+                    }
+                )
+        });
+        if forced_under_way {
+            queue.remove(0);
+        }
+        if queue.is_empty() {
+            self.actions.remove(&who.0);
         }
     }
 
@@ -778,12 +921,26 @@ impl State {
             out.u8(*kind);
             out.u32(*by);
         }
-        out.u32(self.unoriented.len() as u32);
-        for object in &self.unoriented {
-            out.u32(*object);
+        for on in [false, true] {
+            let objects: Vec<u32> = (self.orient_on_click.iter())
+                .filter(|&(_, &set)| set == on)
+                .map(|(&object, _)| object)
+                .collect();
+            out.u32(objects.len() as u32);
+            for object in objects {
+                out.u32(object);
+            }
         }
         out.u32(self.always_update.len() as u32);
         for object in &self.always_update {
+            out.u32(*object);
+        }
+        out.u32(self.lock_turn.len() as u32);
+        for object in &self.lock_turn {
+            out.u32(*object);
+        }
+        out.u32(self.lock_head.len() as u32);
+        for object in &self.lock_head {
             out.u32(*object);
         }
         out.u32(self.uncommandable.len() as u32);
@@ -938,7 +1095,7 @@ impl State {
         }
         self.watch.encode(out);
         out.u32(self.reputation.len() as u32);
-        for (&(a, b), by) in &self.reputation {
+        for (&(a, b), by) in self.reputation.iter() {
             out.u8(a);
             out.u8(b);
             out.u16(*by as u16);
@@ -1036,6 +1193,15 @@ impl State {
             out.u32(*id);
             out.u8(*faction);
         }
+        out.u8(self.hints.gameplay);
+        self.hints.story.iter().for_each(|row| out.u8(*row));
+        out.u8(u8::from(self.credits_started));
+        out.u32(self.seen_templates.len() as u32);
+        for template in &self.seen_templates {
+            out.string(template);
+        }
+        out.u8(self.galaxy.current.unwrap_or(u8::MAX));
+        out.u8(u8::from(self.seed_seen_datapads));
     }
 
     /// An item template's facts in play (`inventory::facts_in_play`).
@@ -1124,11 +1290,24 @@ impl State {
             state.last.insert(key, input.u32()?);
         }
         for _ in 0..input.u32()? {
-            state.unoriented.insert(input.u32()?);
+            state.orient_on_click.insert(input.u32()?, false);
+        }
+        if input.since(crate::since::save::FIX_1003_NOT_REORIENTING) {
+            for _ in 0..input.u32()? {
+                state.orient_on_click.insert(input.u32()?, true);
+            }
         }
         if input.since(crate::since::save::CLAUDE_TSL_ONDERON) {
             for _ in 0..input.u32()? {
                 state.always_update.insert(input.u32()?);
+            }
+        }
+        if input.since(crate::since::save::TSL_CUTSCENE_VALIDATION) {
+            for _ in 0..input.u32()? {
+                state.lock_turn.insert(input.u32()?);
+            }
+            for _ in 0..input.u32()? {
+                state.lock_head.insert(input.u32()?);
             }
         }
         for _ in 0..input.u32()? {
@@ -1263,14 +1442,13 @@ impl State {
         }
         state.watch = Watch::decode(input)?;
         let by_cell = input.since(crate::since::save::REPUTATION_HELD);
+        let rep = std::sync::Arc::make_mut(&mut state.reputation);
         for _ in 0..input.u32()? {
             let (a, b, by) = (input.u8()?, input.u8()?, input.u16()? as i16);
             if by_cell {
-                state.reputation.insert((a, b), by);
+                rep.insert((a, b), by);
             } else {
-                state
-                    .reputation
-                    .extend(crate::module::adjustment_cells(a, b, by));
+                rep.extend(crate::module::adjustment_cells(a, b, by));
             }
         }
         for _ in 0..input.u32()? {
@@ -1372,6 +1550,24 @@ impl State {
                 state.factions.insert(id, input.u8()?);
             }
         }
+        if input.since(crate::since::save::FIX_648) {
+            state.hints.gameplay = input.u8()?;
+            for row in &mut state.hints.story {
+                *row = input.u8()?;
+            }
+        }
+        if input.since(crate::since::save::FIX_MANAAN_BUGS) {
+            state.credits_started = input.u8()? != 0;
+        }
+        if input.since(crate::since::save::PERAGUS_TELOS_2026_12_04) {
+            for _ in 0..input.u32()? {
+                state.seen_templates.insert(input.string()?);
+            }
+            state.galaxy.current = Some(input.u8()?).filter(|p| *p != u8::MAX);
+            state.seed_seen_datapads = input.u8()? != 0;
+        } else {
+            state.seed_seen_datapads = true;
+        }
         Ok(state)
     }
 }
@@ -1382,9 +1578,14 @@ impl Watch {
         for (id, watched) in &self.seen {
             out.u32(*id);
             out.u32(watched.hp as u32);
-            out.u8(u8::from(watched.alive) | u8::from(watched.dead) << 1);
+            out.u8(u8::from(watched.alive)
+                | u8::from(watched.dead) << 1
+                | u8::from(watched.staged_damage > 0) << 2);
             out.u64(watched.hit_at);
             out.u64(watched.damaged_at.unwrap_or(u64::MAX));
+            if watched.staged_damage > 0 {
+                out.u32(watched.staged_damage as u32);
+            }
         }
         for last in [&self.attacked, &self.spelled] {
             out.u32(last.len() as u32);
@@ -1415,6 +1616,11 @@ impl Watch {
                 dead: life & 2 != 0,
                 hit_at: input.u64()?,
                 damaged_at: Some(input.u64()?).filter(|at| *at != u64::MAX),
+                staged_damage: if life & 4 != 0 {
+                    input.u32()? as i32
+                } else {
+                    0
+                },
             };
             watch.seen.insert(id, watched);
         }
@@ -1517,6 +1723,7 @@ fn decode_cast(input: &mut Reader) -> Result<Option<Cast>, DecodeError> {
         target,
         at,
         caught,
+        rolled: Vec::new(),
     }))
 }
 
@@ -1675,12 +1882,14 @@ fn encode_action(out: &mut Writer, action: &Action) {
             dialog,
             asker,
             cue,
+            after_talk,
         } => {
             out.u8(10);
             out.u32(with.0);
             out.string(dialog);
             out.u32(asker.map_or(u32::MAX, |id| id.0));
             encode_cue(out, *cue);
+            out.u32(after_talk.unwrap_or(u32::MAX));
         }
         Action::Hold { talk } => {
             out.u8(11);
@@ -1710,6 +1919,10 @@ fn encode_action(out: &mut Writer, action: &Action) {
         Action::Bark { strref } => {
             out.u8(BARK);
             out.u32(*strref);
+        }
+        Action::Sound { resref } => {
+            out.u8(SOUND);
+            out.string(resref);
         }
         Action::FollowOwner { range } => {
             out.u8(FOLLOW_OWNER);
@@ -1743,6 +1956,8 @@ const PAUSE: u8 = 58;
 const FOLLOW: u8 = 59;
 const PICK_UP: u8 = 60;
 const PUT_DOWN: u8 = 61;
+/// A queued `PlaySound`'s code in a save.
+const SOUND: u8 = 62;
 
 fn decode_action(input: &mut Reader) -> Result<Action, DecodeError> {
     let at = input.at();
@@ -1806,6 +2021,11 @@ fn decode_action(input: &mut Reader) -> Result<Action, DecodeError> {
             dialog: input.string()?,
             asker: optional_id(input)?,
             cue: decode_cue(input)?,
+            after_talk: if input.since(crate::since::save::FIX_STORY_BUGS_2026_12_01) {
+                optional_talk(input)?
+            } else {
+                None
+            },
         },
         11 => Action::Hold {
             talk: optional_talk(input)?,
@@ -1833,6 +2053,9 @@ fn decode_action(input: &mut Reader) -> Result<Action, DecodeError> {
         46 => Action::Surrender,
         BARK => Action::Bark {
             strref: input.u32()?,
+        },
+        SOUND => Action::Sound {
+            resref: input.string()?,
         },
         FOLLOW_OWNER => Action::FollowOwner {
             range: input.f32()?,
@@ -1912,6 +2135,16 @@ fn encode_pendings(out: &mut Writer, pendings: &[Pending]) {
         out.u32(pending.leads.map_or(u32::MAX, |id| id.0));
         out.u32(pending.asker.map_or(u32::MAX, |id| id.0));
         out.u32(pending.script_var as u32);
+        match &pending.params {
+            None => out.u8(0),
+            Some(call) => {
+                out.u8(1);
+                for number in call.ints {
+                    out.u32(number as u32);
+                }
+                out.string(&fmt_odyssey::code_page(&call.string));
+            }
+        }
     }
 }
 
@@ -1921,7 +2154,7 @@ fn decode_pendings(input: &mut Reader) -> Result<Vec<Pending>, DecodeError> {
             let script = input.string()?;
             let caller = ObjectId(input.u32()?);
             let entering = optional_id(input)?;
-            Ok(Pending {
+            let mut pending = Pending {
                 script,
                 caller,
                 entering,
@@ -1935,9 +2168,39 @@ fn decode_pendings(input: &mut Reader) -> Result<Vec<Pending>, DecodeError> {
                 } else {
                     0
                 },
-            })
+                params: None,
+            };
+            if input.since(crate::since::save::CONSOLE_MOD_COMMANDS) {
+                pending.params = decode_params(input, &pending.script)?;
+            }
+            Ok(pending)
         })
         .collect()
+}
+
+/// A waiting script's parameters (`Pending::params`): a flag, then the five
+/// numbers and the text.
+fn decode_params(
+    input: &mut Reader,
+    script: &str,
+) -> Result<Option<Arc<fmt_odyssey::dlg::Call>>, DecodeError> {
+    let at = input.at();
+    match input.u8()? {
+        0 => Ok(None),
+        1 => {
+            let mut ints = [0; 5];
+            for number in &mut ints {
+                *number = input.u32()? as i32;
+            }
+            let string = fmt_odyssey::code_page_bytes(&input.string()?);
+            Ok(Some(Arc::new(fmt_odyssey::dlg::Call {
+                script: script.to_string(),
+                ints,
+                string,
+            })))
+        }
+        _ => Err(input.invalid("script parameters", at)),
+    }
 }
 
 fn encode_delayeds(out: &mut Writer, delayeds: &[Delayed]) {
@@ -2177,17 +2440,10 @@ impl State {
             self.uncommandable.remove(&id);
             left.uncommandable.insert(id);
         }
-        let dead: Vec<u32> = self
-            .corpses
-            .keys()
-            .copied()
-            .filter(|id| ids.contains(id))
-            .collect();
-        for id in dead {
-            if let Some(corpse) = self.corpses.remove(&id) {
-                left.corpses.insert(id, corpse);
-            }
-        }
+        // Every corpse waiting to fade or drop its remains bag belongs to the
+        // module being left, including one whose body `DESTROY_MS` already
+        // removed from `ids` while its bag still waits on `FADE_MS`.
+        left.corpses.extend(std::mem::take(&mut self.corpses));
         let ours: Vec<u32> = self
             .encounters
             .keys()

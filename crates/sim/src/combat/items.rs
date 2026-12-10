@@ -49,8 +49,8 @@ use crate::combat::{Fighter, effects};
 use crate::snapshot::SimId;
 use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
 
-/// How many kinds a character carries.
-pub const KINDS: usize = 4;
+/// How many kinds a character carries (one per [`Shelf`]).
+pub const KINDS: usize = Shelf::ALL.len();
 /// How long a shield and a stim last (ms).
 pub const SHIELD_MS: u64 = rules::items::shields::MS;
 pub const STIM_MS: u64 = rules::items::stims::MS;
@@ -105,6 +105,8 @@ pub enum Use {
         types: u16,
     },
     Stim(Stim),
+    /// A wrist launcher's rocket or dart (`grenades::needs_launcher`).
+    Launcher,
     /// An item equipped in a slot to be used, whose row the engine does not
     /// name (a mod's own `spells.2da` row). It is activated where it is
     /// worn, as an energy shield is, and its row's impact script does
@@ -120,12 +122,19 @@ pub enum Shelf {
     Stim,
     Shield,
     Grenade,
+    Launcher,
 }
 
 impl Shelf {
-    pub const ALL: [Shelf; 4] = [Shelf::Medpac, Shelf::Stim, Shelf::Shield, Shelf::Grenade];
+    pub const ALL: [Shelf; 5] = [
+        Shelf::Medpac,
+        Shelf::Stim,
+        Shelf::Shield,
+        Shelf::Grenade,
+        Shelf::Launcher,
+    ];
 
-    /// The button that uses the kind.
+    /// The button that uses the kind (`0` when it uses [`Shelf::holds`]).
     pub fn button(self) -> u16 {
         use crate::input::buttons;
         match self {
@@ -133,15 +142,30 @@ impl Shelf {
             Shelf::Stim => buttons::STIM,
             Shelf::Shield => buttons::SHIELD,
             Shelf::Grenade => buttons::GRENADE,
+            Shelf::Launcher => 0,
+        }
+    }
+
+    /// The [`crate::input::holds`] bit that uses the kind.
+    pub fn holds(self) -> u8 {
+        match self {
+            Shelf::Launcher => crate::input::holds::LAUNCHER,
+            _ => 0,
         }
     }
 }
 
 impl Use {
+    /// Whether the item is thrown or launched (`Use::Grenade | Use::Launcher`).
+    pub fn thrown(self) -> bool {
+        matches!(self, Use::Grenade | Use::Launcher)
+    }
+
     /// The key that uses it.
     pub fn shelf(self) -> Shelf {
         match self {
             Use::Grenade => Shelf::Grenade,
+            Use::Launcher => Shelf::Launcher,
             Use::Heal { .. } | Use::Antidote | Use::Squad { .. } => Shelf::Medpac,
             Use::Shield { .. } | Use::Activated => Shelf::Shield,
             Use::Stim(_) => Shelf::Stim,
@@ -166,6 +190,11 @@ impl Use {
 /// button takes it, and what it does where no impact script runs; `None`
 /// for a row no button takes.
 pub fn use_of(row: u16) -> Option<Use> {
+    use_of_with_rules(row, &rules::DEFAULTS)
+}
+
+/// [`use_of`] reading a live [`rules::RuleBook`].
+pub fn use_of_with_rules(row: u16, book: &rules::RuleBook) -> Option<Use> {
     use crate::combat::sheet::damage_types as t;
     const ELECTRICAL: u16 = 128;
     const COLD: u16 = 32;
@@ -179,70 +208,68 @@ pub fn use_of(row: u16) -> Option<Use> {
     };
     let adrenal = |ability: Ability, amount| Use::Stim(Stim::Ability(ability as u8, amount));
     let battle = |bonus, vitality| Use::Stim(Stim::Battle { bonus, vitality });
-    if crate::combat::grenades::is_grenade(row) {
+    if crate::combat::grenades::needs_launcher(row) {
+        return Some(Use::Launcher);
+    }
+    if crate::combat::grenades::is_grenade_with_rules(row, book) {
         return Some(Use::Grenade);
     }
     use crate::combat::spells::*;
-    use rules::items::medpacs;
-    use rules::items::repair_kits;
-    use rules::items::shields;
-    use rules::items::squad_stim;
-    use rules::items::stims;
+    let medpacs = &book.items.medpacs;
+    let repair_kits = &book.items.repair_kits;
+    let shields = &book.items.shields;
+    let squad_stim = &book.items.squad_stim;
+    let stims = &book.items.stims;
     let hazard = t::ENERGY | t::SONIC | COLD | FIRE | ELECTRICAL;
     Some(match row {
-        ITEM_ABILITY_MED_PACK => heal(medpacs::POINTS[0], medpacs::PER_RANK[0], false),
-        ITEM_ABILITY_ADVANCED_MED_PACK => heal(medpacs::POINTS[1], medpacs::PER_RANK[1], false),
-        ITEM_ABILITY_LIFE_SUPPORT_KIT => heal(medpacs::POINTS[2], medpacs::PER_RANK[2], false),
+        ITEM_ABILITY_MED_PACK => heal(medpacs.points[0], medpacs.per_rank[0], false),
+        ITEM_ABILITY_ADVANCED_MED_PACK => heal(medpacs.points[1], medpacs.per_rank[1], false),
+        ITEM_ABILITY_LIFE_SUPPORT_KIT => heal(medpacs.points[2], medpacs.per_rank[2], false),
         ITEM_ABILITY_REMOVE_POISON => Use::Antidote,
-        ITEM_ABILITY_DROID_REPAIR_KIT => {
-            heal(repair_kits::POINTS[0], repair_kits::PER_RANK[0], true)
-        }
+        ITEM_ABILITY_DROID_REPAIR_KIT => heal(repair_kits.points[0], repair_kits.per_rank[0], true),
         ITEM_ABILITY_DROID_REPAIR_KIT_ADV => {
-            heal(repair_kits::POINTS[1], repair_kits::PER_RANK[1], true)
+            heal(repair_kits.points[1], repair_kits.per_rank[1], true)
         }
         ITEM_ABILITY_DROID_CONSTRUCTION_KIT => {
-            heal(repair_kits::POINTS[2], repair_kits::PER_RANK[2], true)
+            heal(repair_kits.points[2], repair_kits.per_rank[2], true)
         }
         ITEM_ABILITY_RECOVERY_STIM => Use::Squad {
-            points: squad_stim::POINTS,
+            points: squad_stim.points,
         },
-        ITEM_ABILITY_ADRENAL_SHOT_STRENGTH => adrenal(Ability::Strength, stims::ADRENAL),
-        ITEM_ABILITY_ADRENAL_SHOT_ALACRITY => adrenal(Ability::Dexterity, stims::ADRENAL),
-        ITEM_ABILITY_ADRENAL_SHOT_STAMINA => adrenal(Ability::Constitution, stims::ADRENAL),
-        ITEM_ABILITY_HYPER_ADRENAL_SHOT_STRENGTH => {
-            adrenal(Ability::Strength, stims::HYPER_ADRENAL)
-        }
+        ITEM_ABILITY_ADRENAL_SHOT_STRENGTH => adrenal(Ability::Strength, stims.adrenal),
+        ITEM_ABILITY_ADRENAL_SHOT_ALACRITY => adrenal(Ability::Dexterity, stims.adrenal),
+        ITEM_ABILITY_ADRENAL_SHOT_STAMINA => adrenal(Ability::Constitution, stims.adrenal),
+        ITEM_ABILITY_HYPER_ADRENAL_SHOT_STRENGTH => adrenal(Ability::Strength, stims.hyper_adrenal),
         ITEM_ABILITY_HYPER_ADRENAL_SHOT_ALACRITY => {
-            adrenal(Ability::Dexterity, stims::HYPER_ADRENAL)
+            adrenal(Ability::Dexterity, stims.hyper_adrenal)
         }
         ITEM_ABILITY_HYPER_ADRENAL_SHOT_STAMINA => {
-            adrenal(Ability::Constitution, stims::HYPER_ADRENAL)
+            adrenal(Ability::Constitution, stims.hyper_adrenal)
         }
-        ITEM_ABILITY_COMBAT_SHOT_1 => battle(stims::BATTLE_BONUS[0], stims::BATTLE_VITALITY[0]),
-        ITEM_ABILITY_COMBAT_SHOT_2 => battle(stims::BATTLE_BONUS[1], stims::BATTLE_VITALITY[1]),
-        ITEM_ABILITY_COMBAT_SHOT_3 => battle(stims::BATTLE_BONUS[2], stims::BATTLE_VITALITY[2]),
-        ITEM_ABILITY_ENERGY_SHIELD => shield(shields::ENERGY, t::ENERGY | ELECTRICAL),
-        ITEM_ABILITY_SITH_ENERGY_SHIELD => shield(shields::SITH, t::ENERGY | t::SONIC | ELECTRICAL),
-        ITEM_ABILITY_ARKANIAN_ENERGY_SHIELD => shield(shields::ARKANIAN, hazard),
-        ITEM_ABILITY_ECHANI_SHIELD => shield(shields::ECHANI, t::ENERGY | t::SONIC | ELECTRICAL),
-        ITEM_ABILITY_MANDLORIAN_MELEE_SHIELD => shield(shields::MANDALORIAN_MELEE, physical),
-        ITEM_ABILITY_MANDLORIAN_POWER_SHIELD => shield(
-            shields::MANDALORIAN_POWER,
-            t::ENERGY | physical | ELECTRICAL,
-        ),
+        ITEM_ABILITY_COMBAT_SHOT_1 => battle(stims.battle_bonus[0], stims.battle_vitality[0]),
+        ITEM_ABILITY_COMBAT_SHOT_2 => battle(stims.battle_bonus[1], stims.battle_vitality[1]),
+        ITEM_ABILITY_COMBAT_SHOT_3 => battle(stims.battle_bonus[2], stims.battle_vitality[2]),
+        ITEM_ABILITY_ENERGY_SHIELD => shield(shields.energy, t::ENERGY | ELECTRICAL),
+        ITEM_ABILITY_SITH_ENERGY_SHIELD => shield(shields.sith, t::ENERGY | t::SONIC | ELECTRICAL),
+        ITEM_ABILITY_ARKANIAN_ENERGY_SHIELD => shield(shields.arkanian, hazard),
+        ITEM_ABILITY_ECHANI_SHIELD => shield(shields.echani, t::ENERGY | t::SONIC | ELECTRICAL),
+        ITEM_ABILITY_MANDLORIAN_MELEE_SHIELD => shield(shields.mandalorian_melee, physical),
+        ITEM_ABILITY_MANDLORIAN_POWER_SHIELD => {
+            shield(shields.mandalorian_power, t::ENERGY | physical | ELECTRICAL)
+        }
         ITEM_ABILITY_ECHANI_DUELING_SHIELD => {
-            shield(shields::ECHANI_DUELING, t::ENERGY | ELECTRICAL)
+            shield(shields.echani_dueling, t::ENERGY | ELECTRICAL)
         }
-        ITEM_ABILITY_YUSANIS_DUELING_SHIELD => shield(shields::YUSANIS, t::ENERGY | ELECTRICAL),
-        ITEM_ABILITY_VERPINE_ENERGY_SHIELD => shield(shields::VERPINE, hazard),
-        DROID_ITEM_ENERGY_SHIELD_1 => shield(shields::DROID_ENERGY[0], t::ENERGY | ELECTRICAL),
-        DROID_ITEM_ENERGY_SHIELD_2 => shield(shields::DROID_ENERGY[1], t::ENERGY | ELECTRICAL),
-        DROID_ITEM_ENERGY_SHIELD_3 => shield(shields::DROID_ENERGY[2], t::ENERGY | ELECTRICAL),
-        DROID_ITEM_HAZARD_SHIELD_1 => shield(shields::DROID_HAZARD[0], hazard),
-        DROID_ITEM_HAZARD_SHIELD_2 => shield(shields::DROID_HAZARD[1], hazard),
-        DROID_ITEM_HAZARD_SHIELD_3 => shield(shields::DROID_HAZARD[2], hazard),
-        ITEM_ABILITY_HEAT_SHIELD => shield(shields::HEAT, t::ENERGY | t::ION | FIRE),
-        ITEM_ABILITY_DREXL_SHIELD => shield(shields::DREXL, (1 << DAMAGE_TYPES) - 1),
+        ITEM_ABILITY_YUSANIS_DUELING_SHIELD => shield(shields.yusanis, t::ENERGY | ELECTRICAL),
+        ITEM_ABILITY_VERPINE_ENERGY_SHIELD => shield(shields.verpine, hazard),
+        DROID_ITEM_ENERGY_SHIELD_1 => shield(shields.droid_energy[0], t::ENERGY | ELECTRICAL),
+        DROID_ITEM_ENERGY_SHIELD_2 => shield(shields.droid_energy[1], t::ENERGY | ELECTRICAL),
+        DROID_ITEM_ENERGY_SHIELD_3 => shield(shields.droid_energy[2], t::ENERGY | ELECTRICAL),
+        DROID_ITEM_HAZARD_SHIELD_1 => shield(shields.droid_hazard[0], hazard),
+        DROID_ITEM_HAZARD_SHIELD_2 => shield(shields.droid_hazard[1], hazard),
+        DROID_ITEM_HAZARD_SHIELD_3 => shield(shields.droid_hazard[2], hazard),
+        ITEM_ABILITY_HEAT_SHIELD => shield(shields.heat, t::ENERGY | t::ION | FIRE),
+        ITEM_ABILITY_DREXL_SHIELD => shield(shields.drexl, (1 << DAMAGE_TYPES) - 1),
         _ => return None,
     })
 }
@@ -250,10 +277,16 @@ pub fn use_of(row: u16) -> Option<Use> {
 /// How long a heal takes a user of rank `rank` in its skill (ms): less a
 /// step a rank, down to the quickest (`rules::items::using`).
 pub fn heal_ms(rank: u8) -> u64 {
-    use rules::items::using;
-    using::HEAL_MS
-        .saturating_sub(using::PER_RANK_MS * u64::from(rank))
-        .max(using::LEAST_MS)
+    heal_ms_with_rules(rank, &rules::DEFAULTS)
+}
+
+/// [`heal_ms`] reading a live [`rules::RuleBook`].
+pub fn heal_ms_with_rules(rank: u8, book: &rules::RuleBook) -> u64 {
+    let using = &book.items.using;
+    using
+        .heal_ms
+        .saturating_sub(using.per_rank_ms * u64::from(rank))
+        .max(using.least_ms)
 }
 
 /// What a heal restores `sheet` (whole points).
@@ -589,6 +622,9 @@ impl Pack {
     /// which it is; else the one the key takes by itself (a medpac's: an
     /// antidote if `afflicted`, a heal for its race, then a squad stim).
     pub fn keyed(&self, sheet: &Sheet, shelf: Shelf, now: u64) -> Option<(usize, Carried)> {
+        if shelf == Shelf::Launcher && !sheet.gear.has(super::gear::traits::WRIST_LAUNCHER) {
+            return None;
+        }
         let items = &sheet.items;
         let droid = sheet.race == races::DROID;
         let of_shelf = |u: Use| u.shelf() == shelf;
@@ -596,6 +632,7 @@ impl Pack {
             .picks
             .item(shelf)
             .and_then(|row| self.left_of(items, row))
+            .filter(|(_, carried)| of_shelf(carried.kind()))
             .or_else(|| match shelf {
                 Shelf::Medpac => self
                     .next(items, |u| u == Use::Antidote)
@@ -609,6 +646,34 @@ impl Pack {
                     .or_else(|| self.next(items, |u| matches!(u, Use::Squad { .. }))),
                 _ => self.next(items, of_shelf),
             })
+    }
+
+    /// The grenade row this character is about to throw. It is the row its
+    /// mind queued, or else the row its charge will throw when the button
+    /// is let go (`grenades::pull`). A player's charge throws the kind the player
+    /// picked, else the first kind left.
+    pub fn throwing(&self, sheet: &Sheet, now: u64) -> Option<u16> {
+        let thrown = |row: &u16| use_of(*row).is_some_and(Use::thrown);
+        self.queued.filter(thrown).or_else(|| {
+            self.charging_from?;
+            let (_, carried) = self.keyed(sheet, Shelf::Grenade, now)?;
+            Some(carried.row)
+        })
+    }
+
+    /// How many items of `row` this character has used or is about to
+    /// throw that its holder's goods still count. A use leaves `used` and
+    /// the goods together (`world::item_uses`), so the two never count the
+    /// same item. A throw about to leave the hand is counted until it does.
+    pub fn not_yet_taken(&self, sheet: &Sheet, row: u16, now: u64) -> u8 {
+        let used = sheet
+            .items
+            .iter()
+            .zip(self.used)
+            .filter(|(carried, _)| carried.is_some_and(|carried| carried.row == row))
+            .map(|(_, used)| used)
+            .fold(0, u8::saturating_add);
+        used.saturating_add(u8::from(self.throwing(sheet, now) == Some(row)))
     }
 
     /// The kind of `items` of `row`, if it has one left, and which it is.
@@ -665,9 +730,9 @@ impl Pack {
     }
 
     /// What a battle stim's vitality takes of `damage` hundredths: the part
-    /// it takes, spent from it.
+    /// it takes, spent from it. Vitality below 0 takes nothing.
     pub fn soak(&mut self, damage: i32) -> i32 {
-        let taken = damage.clamp(0, self.vitality);
+        let taken = damage.clamp(0, self.vitality.max(0));
         self.vitality -= taken;
         taken
     }
@@ -737,8 +802,17 @@ impl Pack {
 
     /// Everything `decode` reads before the readied grenade.
     fn decode_before_grenade(input: &mut Reader) -> Result<Pack, DecodeError> {
+        let mut used = [0; KINDS];
+        let count = if input.since(crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05) {
+            KINDS
+        } else {
+            KINDS - 1
+        };
+        for slot in &mut used[..count] {
+            *slot = input.u8()?;
+        }
         Ok(Pack {
-            used: input.array()?,
+            used,
             last: (input.u16()?, input.u64()?),
             charging_from: read_fixed(input, &0, |input| input.u64(), "throw flag")?,
             using: read_fixed(
@@ -838,17 +912,20 @@ pub struct Pressed {
 /// How long the use of the item of `row` takes a user with `sheet` (ms): a
 /// heal less with each rank of its skill (`heal_ms`), anything else its
 /// row's conjure and cast time (`USE_MS`).
-fn use_ms(sheet: &Sheet, row: u16) -> u64 {
-    match use_of(row) {
+fn use_ms_with_rules(sheet: &Sheet, row: u16, book: &rules::RuleBook) -> u64 {
+    match use_of_with_rules(row, book) {
         Some(Use::Heal { .. }) => {
             let skill = if sheet.race == races::DROID {
                 skills::REPAIR
             } else {
                 skills::TREAT_INJURY
             };
-            heal_ms(sheet.skill(skill).clamp(0, 255) as u8)
+            heal_ms_with_rules(
+                sheet.skill_with_rules(skill, book).clamp(0, 255) as u8,
+                book,
+            )
         }
-        _ => USE_MS,
+        _ => book.items.using.use_ms,
     }
 }
 
@@ -871,6 +948,27 @@ pub fn press(
     authority: bool,
     scripted: impl Fn(u16) -> bool,
 ) -> Pressed {
+    press_with_rules(
+        fighter,
+        sheet,
+        held,
+        now,
+        authority,
+        scripted,
+        &rules::DEFAULTS,
+    )
+}
+
+/// [`press`] reading a live [`rules::RuleBook`].
+pub fn press_with_rules(
+    fighter: &mut Fighter,
+    sheet: &Sheet,
+    held: u16,
+    now: u64,
+    authority: bool,
+    scripted: impl Fn(u16) -> bool,
+    book: &rules::RuleBook,
+) -> Pressed {
     use crate::input::buttons;
     let alive = fighter.alive();
     let items = buttons::MEDPAC | buttons::SHIELD | buttons::STIM;
@@ -882,7 +980,7 @@ pub fn press(
         } else if until <= now {
             fighter.pack.using = None;
             let ordered = std::mem::take(&mut fighter.pack.ordered);
-            let landed = land(fighter, sheet, row, now, authority, scripted(row));
+            let landed = land_with_rules(fighter, sheet, row, now, authority, scripted(row), book);
             return Pressed {
                 spent: ordered.then_some(row),
                 ..landed
@@ -892,14 +990,14 @@ pub fn press(
     }
     let pack = &mut fighter.pack;
     if let Some((row, kind)) = (pack.queued)
-        .and_then(|row| Some((row, use_of(row)?)))
-        .filter(|(_, kind)| alive && *kind != Use::Grenade)
+        .and_then(|row| Some((row, use_of_with_rules(row, book)?)))
+        .filter(|(_, kind)| alive && !kind.thrown())
     {
         pack.queued = None;
         fighter.pack.ordered = true;
         return Pressed {
             spent: None,
-            ..begin(fighter, sheet, (row, kind), now)
+            ..begin_with_rules(fighter, sheet, (row, kind), now, book)
         };
     }
     let found = (pressed & buttons::MEDPAC != 0)
@@ -919,17 +1017,23 @@ pub fn press(
         return Pressed::default();
     };
     pack.spend(at, carried.row, now);
-    begin(fighter, sheet, (carried.row, carried.kind()), now)
+    begin_with_rules(fighter, sheet, (carried.row, carried.kind()), now, book)
 }
 
 /// The use of the item of `row`, which does `kind`, begun by `fighter`
 /// (with `sheet`): its clip played for its time, landing at its end. A
 /// grenade is thrown, not used so: nothing.
-fn begin(fighter: &mut Fighter, sheet: &Sheet, (row, kind): (u16, Use), now: u64) -> Pressed {
-    if kind == Use::Grenade {
+fn begin_with_rules(
+    fighter: &mut Fighter,
+    sheet: &Sheet,
+    (row, kind): (u16, Use),
+    now: u64,
+    book: &rules::RuleBook,
+) -> Pressed {
+    if kind.thrown() {
         return Pressed::default();
     }
-    let ms = use_ms(sheet, row);
+    let ms = use_ms_with_rules(sheet, row, book);
     fighter.pack.using = Some((row, now + ms));
     fighter.pack.last = (row, now);
     fighter.acting = Some(Acting {
@@ -965,16 +1069,17 @@ pub fn break_off(fighter: &mut Fighter, now: u64) {
 /// say (on the authority where they heal), a shield or a stim in place of
 /// one up. A row the engine does not name began only as `Use::Activated`,
 /// which its script alone does.
-fn land(
+fn land_with_rules(
     fighter: &mut Fighter,
     sheet: &Sheet,
     row: u16,
     now: u64,
     authority: bool,
     scripted: bool,
+    book: &rules::RuleBook,
 ) -> Pressed {
-    match use_of(row) {
-        Some(Use::Grenade) => Pressed::default(),
+    match use_of_with_rules(row, book) {
+        Some(Use::Grenade | Use::Launcher) => Pressed::default(),
         _ if scripted => Pressed {
             cast: Some(row),
             ..Pressed::default()
@@ -1002,13 +1107,18 @@ fn land(
         },
         Some(Use::Shield { points, types }) => {
             drop_shield(fighter, now);
-            fighter.pack.shield = Some(Shielded::item(row, types, points, now + SHIELD_MS));
+            fighter.pack.shield = Some(Shielded::item(
+                row,
+                types,
+                points,
+                now + book.items.shields.ms,
+            ));
             Pressed::default()
         }
         Some(Use::Stim(stim)) => {
             fighter.pack.stim = Some(Stimmed {
                 row,
-                until: now + STIM_MS,
+                until: now + book.items.stims.ms,
             });
             fighter.pack.vitality = match stim {
                 Stim::Battle { vitality, .. } => i32::from(vitality) * 100,
@@ -1048,6 +1158,16 @@ pub fn drop_shield(fighter: &mut Fighter, now: u64) {
 /// times `items.shields.vulnerable_drain` for a type it is vulnerable to,
 /// none for one with no end. The part it absorbs.
 pub fn absorb(pack: &mut Pack, row: Option<usize>, damage: i32) -> i32 {
+    absorb_with_rules(pack, row, damage, &rules::DEFAULTS)
+}
+
+/// [`absorb`] reading a live [`rules::RuleBook`].
+pub fn absorb_with_rules(
+    pack: &mut Pack,
+    row: Option<usize>,
+    damage: i32,
+    book: &rules::RuleBook,
+) -> i32 {
     let Some(shield) = pack.shield.as_mut() else {
         return 0;
     };
@@ -1059,7 +1179,7 @@ pub fn absorb(pack: &mut Pack, row: Option<usize>, damage: i32) -> i32 {
     if !shield.endless {
         absorbed = absorbed.min(i32::from(shield.left) * 100);
         let rate = if has(shield.vulnerable) {
-            i32::from(rules::items::shields::VULNERABLE_DRAIN)
+            i32::from(book.items.shields.vulnerable_drain)
         } else {
             1
         };

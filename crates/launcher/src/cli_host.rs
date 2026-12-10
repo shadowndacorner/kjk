@@ -109,6 +109,16 @@ pub(crate) struct HostArgs {
     /// (`kjk join --lobby-script`). Three seats; guests play companions
     #[arg(long)]
     lobby: Option<usize>,
+    /// Headless zero-GPU server duration in seconds (used with `--headless`)
+    #[arg(long)]
+    seconds: Option<u64>,
+    /// Minimum percent (1-100) of joined seats loaded before stepping after an
+    /// install when `seats > 4`
+    #[arg(long)]
+    quorum: Option<u8>,
+    /// Virtual mod-staging and runtime rulebook profile (`profiles/<name>.toml`)
+    #[arg(long)]
+    profile: Option<std::path::PathBuf>,
 }
 
 pub(crate) fn parse_seats(text: &str) -> Result<u8, String> {
@@ -190,6 +200,35 @@ pub(crate) fn run(args: HostArgs, size: (u32, u32)) -> ExitCode {
         eprintln!("--seats: 1 to {}", sim::MAX_SEATS);
         return ExitCode::from(2);
     }
+    let profile = match crate::cli_profile::load_flag(args.profile.as_deref()) {
+        Ok(loaded) => loaded,
+        Err(code) => return code,
+    };
+    if args.lobby.is_some() && args.load.is_none() {
+        eprintln!("--lobby: the lobby needs the save --load names");
+        return ExitCode::from(2);
+    }
+    if args.headless
+        && args.cmds.is_none()
+        && args.lobby.is_none()
+        && args.load.is_none()
+        && (seats > 4 || args.seconds.is_some())
+    {
+        return crate::headless_net::run_host(&crate::headless_net::HostRun {
+            stage,
+            arrive: args.arrive.as_deref(),
+            seats,
+            guests,
+            address: std::net::SocketAddr::new(ip, args.port),
+            sheet,
+            conditions,
+            seconds: args.seconds.unwrap_or(60),
+            quorum: args.quorum,
+            aim: args.aim.as_deref(),
+            password: args.password.as_deref(),
+            profile,
+        });
+    }
     let spec = HostSpec {
         stage,
         arrive: args.arrive.as_deref(),
@@ -216,11 +255,8 @@ pub(crate) fn run(args: HostArgs, size: (u32, u32)) -> ExitCode {
         status: &|_| {},
         // The command line hosts straight into the game, with no lobby.
         lobby: None,
+        profile,
     };
-    if args.lobby.is_some() && args.load.is_none() {
-        eprintln!("--lobby: the lobby needs the save --load names");
-        return ExitCode::from(2);
-    }
     let (lobby, id, port) = (args.lobby, args.load.clone(), args.port);
     launch(
         args.cmds.as_deref().unwrap_or(""),

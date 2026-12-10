@@ -60,7 +60,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use asset_odyssey::texture::TextureIr;
 use bevy::asset::RenderAssetUsages;
-use bevy::camera::visibility::NoFrustumCulling;
+use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::{DynamicSkinnedMeshBounds, NoAutoAabb, NoFrustumCulling};
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
@@ -172,6 +173,9 @@ pub struct Mark(pub u32);
 #[derive(Component)]
 pub struct Glowing;
 
+#[derive(Component)]
+struct ClothMark(AssetId<Mesh>);
+
 /// A mark laid: on whom, which (`Mark`), how many meshes it covers, when it
 /// goes (the view's ms).
 struct Laid {
@@ -251,7 +255,8 @@ impl Plugin for BodyMarksPlugin {
             mark.run_if(resource_exists::<Looks>)
                 .run_if(resource_exists::<PresentedSnapshot>)
                 .after(crate::combat_fx::FightDrawn)
-                .after(crate::scene::BladesDrawn),
+                .after(crate::scene::BladesDrawn)
+                .after(crate::loose_parts::Draped),
         );
     }
 }
@@ -395,18 +400,40 @@ type MarkPieces = (
     Option<&'static SkinnedMesh>,
 );
 
+type ClothMarkPieces = (
+    Entity,
+    &'static Mesh3d,
+    &'static ChildOf,
+    &'static ClothMark,
+);
+
 #[allow(clippy::too_many_arguments)]
 fn mark(
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
-    (mut state, mut looks): (ResMut<State>, ResMut<Looks>),
+    (mut state, mut looks, draping): (
+        ResMut<State>,
+        ResMut<Looks>,
+        Option<Res<crate::loose_parts::Draping>>,
+    ),
     (roots, wielders, drawn, records, hitboxes): FightReads,
     (children, scene_meshes, places): (Query<&'static Children>, SceneMeshes, Places),
     (mut meshes, bindposes, mut materials): MarkAssets,
-    marks: Query<MarkPieces>,
+    (marks, cloth_marks): (Query<MarkPieces>, Query<ClothMarkPieces>),
     mut facts: ResMut<console::DumpFacts>,
     mut commands: Commands,
 ) {
+    for (entity, mesh3d, child_of, cloth_mark) in &cloth_marks {
+        if !draping
+            .as_deref()
+            .is_some_and(|d| d.is_draped_mesh(child_of.parent(), cloth_mark.0))
+        {
+            if let Some(mut mesh) = meshes.get_mut(&mesh3d.0) {
+                mesh.remove_attribute(crate::dangly::SLOT);
+            }
+            commands.entity(entity).remove::<ClothMark>();
+        }
+    }
     let state = &mut *state;
     // The marks gone this frame, every piece of each (by `Mark`).
     let mut gone = BTreeSet::new();
@@ -472,28 +499,40 @@ fn mark(
         places: &places,
         bindposes: &bindposes,
         hitboxes: &hitboxes,
+        draping: draping.as_deref(),
     };
+    // Each struck body's meshes as posed now, worked out once this frame
+    // however many blades, marks and burns meet it.
+    let mut posed: BTreeMap<SimId, Vec<Posed>> = BTreeMap::new();
     for &(by, victim, _) in &state.hits {
-        let posed = world.posed_of(victim, &meshes);
-        for &(_, _, index) in wielders.0.iter().filter(|(who, ..)| *who == by) {
-            let Some(Some([hilt, tip])) = drawn.0.get(index) else {
-                continue;
-            };
-            if let Some(at) = touched(&posed, (*hilt, *tip)) {
+        let blades = (wielders.0.iter())
+            .filter(|(who, ..)| *who == by)
+            .filter_map(|&(_, _, index)| *drawn.0.get(index)?)
+            .collect::<Vec<_>>();
+        if blades.is_empty() {
+            continue;
+        }
+        let body = posed
+            .entry(victim)
+            .or_insert_with(|| world.posed_of(victim, &meshes));
+        for [hilt, tip] in blades {
+            if let Some(at) = touched(body, (hilt, tip)) {
                 wanted.push(Asked {
                     who: victim,
                     at,
-                    ray: *tip - *hilt,
+                    ray: tip - hilt,
                 });
             }
         }
     }
     for asked in wanted {
-        let posed = world.posed_of(asked.who, &meshes);
+        let body = posed
+            .entry(asked.who)
+            .or_insert_with(|| world.posed_of(asked.who, &meshes));
         lay(
             (state, &mut gone),
             (asked, None),
-            posed,
+            body,
             now,
             &mut looks,
             (&mut meshes, &mut materials),
@@ -510,8 +549,10 @@ fn mark(
         }
         let body = crate::cast::entity(presented.0.current(), hit.victim).and_then(|e| e.player);
         let aim = bolt_aim(hit.node, body.as_ref(), hit.from);
-        let posed = world.posed_of(hit.victim, &meshes);
-        let Some(at) = burn_place(&posed, &meshes, (hit.from, hit.way), aim) else {
+        let struck = posed
+            .entry(hit.victim)
+            .or_insert_with(|| world.posed_of(hit.victim, &meshes));
+        let Some(at) = burn_place(struck, &meshes, (hit.from, hit.way), aim) else {
             continue;
         };
         let asked = Asked {
@@ -523,7 +564,7 @@ fn mark(
         let laid = lay(
             (state, &mut gone),
             (asked, Some(size)),
-            posed,
+            struck,
             now,
             &mut looks,
             (&mut meshes, &mut materials),
@@ -564,35 +605,36 @@ fn mark(
         return;
     }
     // A dump's check: how far the middle of a mark's triangle is drawn off
-    // the bodies' skin (the nearest point of their nearest triangle), the
-    // most of any. A mark across a cut, run from the body to the limb, spans
-    // open air.
-    let off_skin_cm = {
-        let skin: Vec<[Vec3; 3]> = roots
-            .0
-            .values()
-            .flat_map(|&root| std::iter::once(root).chain(children.iter_descendants(root)))
-            .filter_map(|entity| {
-                let (mesh3d, _, skin, _) = scene_meshes.get(entity).ok()?;
-                as_drawn(&world, &meshes, (entity, mesh3d, skin))
-            })
-            .flat_map(|drawn| triangles_of(&drawn))
-            .collect();
-        marks
-            .iter()
-            .filter_map(|(entity, _, _, mesh3d, skin)| {
-                as_drawn(&world, &meshes, (entity, mesh3d, skin))
-            })
-            .flat_map(|drawn| triangles_of(&drawn))
-            .map(|[a, b, c]| {
-                let middle = (a + b + c) / 3.0;
-                skin.iter()
-                    .map(|&triangle| nearest_on_triangle(middle, triangle).distance(middle))
-                    .fold(f32::MAX, f32::min)
-            })
-            .fold(0.0, f32::max)
-            * 100.0
-    };
+    // the skin of the bodies that bear marks (the nearest point of their
+    // nearest triangle), the most of any. A mark across a cut, run from the
+    // body to the limb, spans open air. Only those bodies are read, because
+    // each mark lies on its own body. The marks going this frame are left
+    // out.
+    let marked: BTreeSet<SimId> = state.laid.iter().map(|laid| laid.who).collect();
+    let skin: Vec<[Vec3; 3]> = (marked.iter())
+        .filter_map(|who| roots.0.get(who))
+        .flat_map(|&root| std::iter::once(root).chain(children.iter_descendants(root)))
+        .filter_map(|entity| {
+            let (mesh3d, _, skin, ..) = scene_meshes.get(entity).ok()?;
+            as_drawn(&world, &meshes, (entity, mesh3d, skin))
+        })
+        .flat_map(|drawn| triangles_of(&drawn))
+        .collect();
+    let off_skin_cm = marks
+        .iter()
+        .filter(|(_, mark, material, ..)| !gone.contains(&mark.0) && !dark.contains(&material.id()))
+        .filter_map(|(entity, _, _, mesh3d, skin)| {
+            as_drawn(&world, &meshes, (entity, mesh3d, skin))
+        })
+        .flat_map(|drawn| triangles_of(&drawn))
+        .map(|[a, b, c]| {
+            let middle = (a + b + c) / 3.0;
+            skin.iter()
+                .map(|&triangle| nearest_on_triangle(middle, triangle).distance(middle))
+                .fold(f32::MAX, f32::min)
+        })
+        .fold(0.0, f32::max)
+        * 100.0;
     facts.0.insert(
         "body_marks".into(),
         serde_json::json!({
@@ -619,7 +661,7 @@ fn as_drawn(
     let Some(VertexAttributeValues::Float32x3(positions)) = read(Mesh::ATTRIBUTE_POSITION) else {
         return None;
     };
-    let at = match skin {
+    let mut at = match skin {
         Some(skin) => world.skinned(
             skin,
             positions,
@@ -636,6 +678,7 @@ fn as_drawn(
                 .collect()
         }
     };
+    apply_cloth_slots(world.draping, entity, mesh, &mut at);
     let corners = match mesh.try_indices_option().ok().flatten()? {
         Indices::U16(list) => list.iter().map(|&v| usize::from(v)).collect(),
         Indices::U32(list) => list.iter().map(|&v| v as usize).collect(),
@@ -699,6 +742,33 @@ struct Bodies<'a, 'w, 's> {
     places: &'a Places<'w, 's>,
     bindposes: &'a Assets<SkinnedMeshInverseBindposes>,
     hitboxes: &'a Hitboxes,
+    draping: Option<&'a crate::loose_parts::Draping>,
+}
+
+fn apply_cloth_slots(
+    draping: Option<&crate::loose_parts::Draping>,
+    entity: Entity,
+    mesh: &Mesh,
+    at: &mut [Vec3],
+) {
+    let Some((first, places)) = draping.and_then(|d| d.world_places_of(entity)) else {
+        return;
+    };
+    let Some(VertexAttributeValues::Uint32(slots)) = mesh
+        .try_attribute_option(crate::dangly::SLOT)
+        .ok()
+        .flatten()
+    else {
+        return;
+    };
+    for (pos, &slot) in at.iter_mut().zip(slots.iter()) {
+        if slot != crate::dangly::NO_SLOT && slot >= first {
+            let idx = ((slot - first) / 2) as usize;
+            if let Some(&world_pos) = places.get(idx) {
+                *pos = world_pos;
+            }
+        }
+    }
 }
 
 /// A mesh of a body as posed now: the mesh entity, its asset, its skin,
@@ -708,6 +778,8 @@ struct Posed {
     mesh: Handle<Mesh>,
     skin: Option<SkinnedMesh>,
     at: Vec<Vec3>,
+    source_bound: Option<Aabb>,
+    follow_bones: bool,
     /// Whether the mesh hangs under the body's head node (a head model's).
     head_mesh: bool,
     /// Whether each vertex is the head's: skinned with a weight of 0.5 or
@@ -744,7 +816,10 @@ impl Bodies<'_, '_, '_> {
         std::iter::once(root)
             .chain(self.children.iter_descendants(root))
             .filter_map(|entity| {
-                let (mesh3d, _, skin, _) = self.scene_meshes.get(entity).ok()?;
+                let (mesh3d, _, skin, _, fixed_box, aabb, dyn_bounds) =
+                    self.scene_meshes.get(entity).ok()?;
+                let source_bound = fixed_box.map(|b| b.0).or_else(|| aabb.copied());
+                let follow_bones = dyn_bounds.is_some() && skin.is_some();
                 let mesh = meshes.get(&mesh3d.0)?;
                 let read = |id| mesh.try_attribute_option(id).ok().flatten();
                 let Some(VertexAttributeValues::Float32x3(positions)) =
@@ -756,7 +831,7 @@ impl Bodies<'_, '_, '_> {
                     read(Mesh::ATTRIBUTE_JOINT_INDEX),
                     read(Mesh::ATTRIBUTE_JOINT_WEIGHT),
                 );
-                let at = match skin {
+                let mut at = match skin {
                     Some(skin) => self.skinned(skin, positions, joints)?,
                     None => {
                         let place = self.places.get(entity).ok()?;
@@ -766,6 +841,7 @@ impl Bodies<'_, '_, '_> {
                             .collect()
                     }
                 };
+                apply_cloth_slots(self.draping, entity, mesh, &mut at);
                 let head_vertex = match (skin, joints) {
                     (
                         Some(skin),
@@ -788,6 +864,8 @@ impl Bodies<'_, '_, '_> {
                     mesh: mesh3d.0.clone(),
                     skin: skin.cloned(),
                     at: at.into_iter().map(|point| to_game * point).collect(),
+                    source_bound,
+                    follow_bones,
                     head_mesh: head.contains(&entity),
                     head_vertex,
                 })
@@ -867,7 +945,7 @@ fn touched(posed: &[Posed], (hilt, tip): (Vec3, Vec3)) -> Option<Vec3> {
 fn lay(
     (state, gone): (&mut State, &mut BTreeSet<u32>),
     (asked, bolt): (Asked, Option<BurnSize>),
-    posed: Vec<Posed>,
+    posed: &[Posed],
     now: f32,
     looks: &mut Looks,
     (meshes, materials): (&mut Assets<Mesh>, &mut Assets<GlowMaterial>),
@@ -929,6 +1007,10 @@ fn lay(
     let id = state.count;
     let records = covered.len();
     for (posed, gore) in covered {
+        let cloth_mark = gore
+            .attribute(crate::dangly::SLOT)
+            .is_some()
+            .then_some(posed.mesh.id());
         let gore = meshes.add(gore);
         for (stage, glows) in &stages {
             let mut spawned = commands.spawn((
@@ -936,13 +1018,29 @@ fn lay(
                 MeshMaterial3d(stage.clone()),
                 Mark(id),
                 Transform::IDENTITY,
-                NoFrustumCulling,
             ));
+            if cloth_mark.is_some() {
+                spawned.insert(NoFrustumCulling);
+            } else if let Some(bound) = posed.source_bound {
+                let expanded = Aabb {
+                    center: bound.center,
+                    half_extents: (Vec3::from(bound.half_extents) + Vec3::splat(0.05)).into(),
+                };
+                spawned.insert((expanded, NoAutoAabb));
+                if posed.follow_bones {
+                    spawned.insert(DynamicSkinnedMeshBounds);
+                }
+            } else {
+                spawned.insert(NoFrustumCulling);
+            }
             if let Some(skin) = &posed.skin {
                 spawned.insert(skin.clone());
             }
             if *glows {
                 spawned.insert(Glowing);
+            }
+            if let Some(source_mesh) = cloth_mark {
+                spawned.insert(ClothMark(source_mesh));
             }
             let spawned = spawned.id();
             commands.entity(posed.entity).add_child(spawned);
@@ -1052,6 +1150,7 @@ fn gore(
         Mesh::ATTRIBUTE_NORMAL,
         Mesh::ATTRIBUTE_JOINT_INDEX,
         Mesh::ATTRIBUTE_JOINT_WEIGHT,
+        crate::dangly::SLOT,
     ] {
         if let Some(values) = mesh
             .attribute(attribute)
@@ -1112,16 +1211,16 @@ fn head_weighted(indices: &[[u16; 4]], weights: &[[f32; 4]], head_joints: &[bool
 /// burn), a mesh that hangs under the head node is never marked, nor is a
 /// triangle with a corner that is the head's. A lightsaber's mark may reach
 /// the head.
-fn cover(
-    posed: Vec<Posed>,
+fn cover<'a>(
+    posed: &'a [Posed],
     meshes: &Assets<Mesh>,
     hit: (Vec3, Vec3),
     axes: (Vec3, Vec3),
     depth: (f32, f32),
     spare_head: bool,
-) -> Vec<(Posed, Mesh)> {
+) -> Vec<(&'a Posed, Mesh)> {
     posed
-        .into_iter()
+        .iter()
         .filter(|posed| !(spare_head && posed.head_mesh))
         .filter_map(|posed| {
             let mesh = meshes.get(&posed.mesh)?;
@@ -1257,6 +1356,7 @@ fn picked(values: &VertexAttributeValues, order: &[usize]) -> Option<VertexAttri
         VertexAttributeValues::Float32x3(all) => VertexAttributeValues::Float32x3(pick(all, order)),
         VertexAttributeValues::Float32x4(all) => VertexAttributeValues::Float32x4(pick(all, order)),
         VertexAttributeValues::Uint16x4(all) => VertexAttributeValues::Uint16x4(pick(all, order)),
+        VertexAttributeValues::Uint32(all) => VertexAttributeValues::Uint32(pick(all, order)),
         _ => return None,
     })
 }

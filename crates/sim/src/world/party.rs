@@ -10,8 +10,8 @@
 //!   hostile (`keepers`); or, with friendly fire on, a party member struck
 //!   another within `COMBAT_MS` (a duel is a fight) (`in_combat`).
 //! - **A break** (`breaks`, the step's first system): any seat calls one
-//!   (`Action::Break`) unless the party is in combat or one holds (a break
-//!   called during another is dropped); its caller or seat 0 ends it
+//!   (`Action::Break`), in combat too, unless one holds (a break called
+//!   during another is dropped); its caller or seat 0 ends it
 //!   (`Resume`). While it holds, a step moves its tick and nothing else
 //!   (`running` gates the rest).
 //! - **The ready check** (`ready`, after `interact`): a walk into an exit
@@ -47,6 +47,9 @@ use crate::world::Level;
 pub(super) struct PartyState {
     pub(super) paused_by: Option<Seat>,
     pub(super) ready: Option<ReadyCheck>,
+    /// This step runs whole although a break holds, because it carries a
+    /// leader or solo mode change (`passes_break`). Set by `breaks` each step.
+    pub(super) through: bool,
 }
 
 /// A character as the in-combat test sees it.
@@ -283,13 +286,38 @@ pub fn may_resume(by: Seat, seat: Seat) -> bool {
     seat == by || seat == Seat(0)
 }
 
-/// The step runs: no break holds.
-pub(super) fn running(party: Res<PartyState>) -> bool {
-    party.paused_by.is_none()
+/// Whether `seat`'s `action` is taken while a break holds, as KOTOR lets
+/// the player change the party leader and solo mode while the game is
+/// paused: the first seat's leader change (`Action::Lead`, the leader key
+/// and the portrait clicks) and solo mode (`Action::Solo`). Another seat's
+/// portrait click and leader key take a free companion (`Action::Play`),
+/// and a break lets that through for the same reason. The step that
+/// carries one runs whole (`breaks`), and the break holds again after it.
+pub fn passes_break(seat: Seat, action: &Action) -> bool {
+    match action {
+        Action::Lead(_) | Action::Solo(_) => seat == super::LEADER_SEAT,
+        Action::Play(_) => seat != super::LEADER_SEAT,
+        _ => false,
+    }
 }
 
-/// Breaks called and ended (the authority's actions, in seat order), as
-/// the previous step left the fight. While one holds, the step's clock
+/// As `passes_break`, also letting through `Action::Mod` when that mod
+/// declared `during_pause = true` in `mod.toml`.
+pub fn passes_break_with(seat: Seat, action: &Action, hooks: &crate::hooks::Hooks) -> bool {
+    match action {
+        Action::Mod { mod_index, tag, .. } => hooks.action_passes_break(*mod_index, *tag),
+        _ => passes_break(seat, action),
+    }
+}
+
+/// The step runs: no break holds, or the step carries an action that
+/// passes one (`passes_break`).
+pub(super) fn running(party: Res<PartyState>) -> bool {
+    party.paused_by.is_none() || party.through
+}
+
+/// Breaks called and ended (the authority's actions, in seat order), in
+/// combat or out of it. While one holds, the step's clock
 /// stands still and the rest of the step does not run (`running`): a
 /// paused step changes its tick and nothing else, but that the module it
 /// asked for last step is asked no more (an ask lasts one step). A break
@@ -298,26 +326,32 @@ pub(super) fn running(party: Res<PartyState>) -> bool {
 pub(super) fn breaks(
     mut clock: ResMut<Clock>,
     inputs: Res<super::Inputs>,
-    fight: Res<InCombat>,
     mut party: ResMut<PartyState>,
     mut module: ResMut<super::Module>,
     mut notices: ResMut<crate::notice::Notices>,
+    hooks: Res<crate::hooks::Hooks>,
 ) {
     let held = party.paused_by.is_some();
+    party.through = false;
     if clock.reason != StepReason::Predict {
         for (seat, action) in inputs.0.actions() {
             let seat = *seat;
             match (action, party.paused_by) {
                 (Action::Break, _) if held => {}
-                (Action::Break, None) if fight.0 => notices.0.push((seat, Notice::InCombat)),
                 (Action::Break, None) => party.paused_by = Some(seat),
                 (Action::Resume, Some(by)) if may_resume(by, seat) => party.paused_by = None,
                 (Action::Resume, Some(_)) => notices.0.push((seat, Notice::NotYourBreak)),
                 _ => {}
             }
         }
+        party.through = party.paused_by.is_some()
+            && inputs
+                .0
+                .actions()
+                .iter()
+                .any(|(seat, action)| passes_break_with(*seat, action, &hooks));
     }
-    if party.paused_by.is_some() {
+    if party.paused_by.is_some() && !party.through {
         clock.time_ms -= u64::from(clock.msec);
         clock.msec = 0;
         module.pending = None;
@@ -395,7 +429,13 @@ pub fn bit(seat: Seat) -> u64 {
 /// trigger's or an open doorway's tenant, or within a door's reach
 /// (`script::DOOR_REACH`) of the door's shape, open or closed, wherever
 /// along it (a door is run into or used, not stood in).
-fn at_exit(level: &Level, object: &Object, seat: Seat, body: &MotionState) -> bool {
+fn at_exit(
+    level: &Level,
+    object: &Object,
+    seat: Seat,
+    body: &MotionState,
+    book: &rules::RuleBook,
+) -> bool {
     let tenant = object.state.tenants & bit(seat) != 0;
     match object.kind {
         ObjectKind::Trigger => tenant,
@@ -406,7 +446,7 @@ fn at_exit(level: &Level, object: &Object, seat: Seat, body: &MotionState) -> bo
                     object.index,
                     body.origin,
                     body.maxs_z,
-                    crate::script::DOOR_REACH / UNIT,
+                    book.scripts.moves.door_reach / UNIT,
                 )
         }
         _ => false,
@@ -434,6 +474,7 @@ pub(super) fn ready(
     mut module: ResMut<super::Module>,
     mut notices: ResMut<crate::notice::Notices>,
     level: Res<super::Static>,
+    rulebook: Res<super::RuleBookRes>,
     (scripts, talking, holding, tabled, mut leaving): (
         Res<super::scripts::Scripts>,
         Res<super::Talking>,
@@ -522,7 +563,8 @@ pub(super) fn ready(
         let there: Vec<Seat> = standing
             .iter()
             .filter(|(seat, _, body)| {
-                walked.contains(&(proposal.via, *seat)) || at_exit(&level.0, exit, *seat, body)
+                walked.contains(&(proposal.via, *seat))
+                    || at_exit(&level.0, exit, *seat, body, &rulebook.0)
             })
             .map(|(seat, ..)| *seat)
             .collect();
@@ -563,7 +605,8 @@ pub(super) fn ready(
                 }
                 (Action::Force, _) if in_combat => notices.0.push((seat, Notice::InCombat)),
                 (Action::Force, Some(proposal))
-                    if seat == Seat(0) && now >= proposal.since_ms + FORCE_AFTER_MS =>
+                    if seat == Seat(0)
+                        && now >= proposal.since_ms + rulebook.0.party.exits.force_after_ms =>
                 {
                     forced = true;
                 }

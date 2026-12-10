@@ -15,13 +15,16 @@ use crate::snapshot::{EntityState, Kind, SimId, Snapshot};
 use crate::{Guests, Level, StepReason, WorldConfig};
 use std::sync::Arc;
 
+mod takes;
+pub use takes::droid_take;
+
 /// The companions' templates, in the party's joining order.
 const COMPANIONS: [&str; 2] = ["probe_comp_a", "probe_comp_b"];
 
-/// The party check's script (`pcs_script`).
-const PCS: &str = "probe_pcs";
+/// The party check's script (`party_script`).
+const PARTY: &str = "probe_party";
 /// The first companion's end-of-round hook, and a story's script: each
-/// moves the first companion to the second (`pcs_script`).
+/// moves the first companion to the second (`party_script`).
 const AI: &str = "probe_ai";
 const STORY: &str = "probe_story";
 /// The first companion's heartbeat (an AI hook) and a story's script: each
@@ -50,6 +53,10 @@ const LED: &str = "probe_led";
 /// The area's OnEnter counting who enters (`ENTERED`, a global).
 const ENTERED_SCRIPT: &str = "probe_area_enter";
 const ENTERED: &str = "probe_entered";
+/// A trigger script calling `AssignCommand(GetFirstPC(), ActionResumeConversation())`,
+/// modeling Taris Undercity's `k_ptar_opengate` resuming a guest's paused
+/// private conversation.
+const RESUME_FIRST_PC: &str = "probe_resume_first_pc";
 /// A trigger's OnEnter and OnExit: the global `CAME`, `WENT` set to
 /// `GetIsPC(who) + 2 * (GetPartyMemberByIndex(0) == who)` for the one
 /// entering, leaving (`guest_comings`).
@@ -75,6 +82,7 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
         leader_blows_on_a_tank_count(),
     ));
     checks.push(("leader_by_body_seat_0s_only", leader_by_body()));
+    checks.push(("leader_while_paused", leader_while_paused()));
     checks.push(("leader_keeps_the_view", leader_view()));
     checks.push(("leader_uses_from_its_body", leader_uses()));
     checks.push(("leader_walks_out", leader_walks_out()));
@@ -84,7 +92,12 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
     checks.push(("guest_leads_its_acts", guest_leads()));
     checks.push(("guest_comings_are_a_pcs", guest_comings()));
     checks.push(("guest_companion_pushes_in_scenes", guest_pushes()));
+    checks.push((
+        "guest_private_scene_walks_and_resumes",
+        guest_private_scene_walks_and_resumes(),
+    ));
     checks.extend(kept_for_seats());
+    checks.extend(takes::takes());
     match scenario() {
         Ok(ran) => {
             checks.extend(assigned(&ran));
@@ -122,7 +135,7 @@ fn companion(template: &str, at: [f32; 3]) -> ObjectData {
     ObjectData::creature(template, template, at, Sheet::dev_soldier())
 }
 
-/// The probes' scripts (the party check, `PCS`) and the companions'
+/// The probes' scripts (the party check, `PARTY`) and the companions'
 /// templates (what an install makes them again from).
 fn library() -> crate::script::Library {
     let creatures = COMPANIONS
@@ -134,15 +147,16 @@ fn library() -> crate::script::Library {
             )
         })
         .collect();
-    pcs_script().with_creatures(creatures)
+    party_script().with_creatures(creatures)
 }
 
-/// The party check, run by the module (`PCS`): three message boxes for
-/// every player, numbered `GetIsPC(GetPartyMemberByIndex(1))`,
+/// The party check, run by the module (`PARTY`): three message boxes for
+/// every seat, numbered `GetIsPC(GetPartyMemberByIndex(1))`,
 /// `GetPartyMemberCount()` and `GetIsObjectValid(GetNextPC())` after
-/// `GetFirstPC()`: 0, 3 and 0 when the scripts see one player and two
-/// companions.
-fn pcs_script() -> crate::script::Library {
+/// `GetFirstPC()`: 0, 3 and 1 when the scripts see one main character
+/// and two companions (companions are walked by `GetNextPC`, though
+/// `GetIsPC` remains false for un-driven companions).
+fn party_script() -> crate::script::Library {
     use fmt_odyssey::ncs::{Const, Op};
     const CATALOG: &str = r#"
 // 0
@@ -187,6 +201,10 @@ object SpawnAvailableNPC(int nNPC, location lPosition);
 int AddPartyMember(int nNPC, object oCreature);
 // 20
 int RemovePartyMember(int nNPC);
+// 21
+void ActionResumeConversation();
+// 22
+void AssignCommand(object oActionSubject, action aActionToAssign);
 "#;
     let call = |routine: u16, args: u8| Op::Action { routine, args };
     let icon = || Op::Const(Const::String(Vec::new()));
@@ -294,10 +312,22 @@ int RemovePartyMember(int nNPC);
             .op(Op::Retn);
         asm.build()
     };
+    // `AssignCommand(GetFirstPC(), ActionResumeConversation())`: models a
+    // gate trigger resuming a guest's paused private conversation.
+    let mut resume_first_pc = script_ncs::probes::Asm::default();
+    resume_first_pc
+        .op(Op::StoreState { bp: 0, sp: 0 })
+        .to(Op::Jmp, "assign")
+        .op(call(21, 0))
+        .op(Op::Retn)
+        .label("assign")
+        .op(call(4, 0))
+        .op(call(22, 2))
+        .op(Op::Retn);
     crate::probe::library(
         CATALOG,
         [
-            (PCS, asm.build()),
+            (PARTY, asm.build()),
             (ENTERED_SCRIPT, entered.build()),
             (CAME_SCRIPT, comings(13, CAME)),
             (WENT_SCRIPT, comings(14, WENT)),
@@ -310,6 +340,7 @@ int RemovePartyMember(int nNPC);
             (AI_DELAY, delays.build()),
             (STORY_DELAY, delays.build()),
             (SHOUT, shout.build()),
+            (RESUME_FIRST_PC, resume_first_pc.build()),
         ],
     )
 }
@@ -507,6 +538,8 @@ fn hosted_save() -> Result<String, String> {
         snapshot: alone.snapshot(),
         script: alone.script_state().clone(),
         stances: alone.stance_ids(),
+        power_labels: alone.power_labels(),
+        feat_labels: alone.feat_labels(),
     };
     let mut hosted = save.world(&level, 3, None)?;
     let host = save
@@ -1079,12 +1112,13 @@ fn led_own_walked() -> Result<String, String> {
     )
 }
 
-/// The area's OnEnter runs for the player and for each companion the
-/// party brings in: arriving in a module whose area counts its entries,
-/// the player and the two companions make three, as the executables raise
-/// the area's entered event for every creature added to it (TSL's
-/// `k_232_enter` gives the Exile back when the one entering is the leader
-/// `GetFirstPC` names, Bao-Dur after the landing pad).
+/// The area's OnEnter runs for the main character and for each companion
+/// the party brings in. Arriving in a module whose area counts its entries,
+/// the main character and the two companions make three. The executables
+/// raise the area's entered event for every creature added to it. TSL's
+/// `k_232_enter` gives the Exile back when the creature entering is the
+/// main character that `GetFirstPC` names, whoever leads. This happens
+/// after the landing pad, where Bao-Dur leads.
 fn entered_by_the_party() -> Result<String, String> {
     let (mut world, ..) = party_world(Guests::Companions, 1)?;
     let ground = exit_ground()?;
@@ -1349,6 +1383,130 @@ fn guest_pushes() -> Result<String, String> {
     )
 }
 
+/// Co-op private conversation (`party: false`, so the world is not held):
+/// a guest's companion (`Seat(1)`) given a scripted walk through a narrow lane
+/// blocked by both the host (`Seat(0)`) and an unpushable bystander still
+/// drives through via `kotor_step` (stage-2 crowd pass-through, no host
+/// body-block), and a trigger script calling
+/// `AssignCommand(GetFirstPC(), ActionResumeConversation())` resumes the
+/// guest's paused conversation cleanly (Taris Undercity gate rescue).
+fn guest_private_scene_walks_and_resumes() -> Result<String, String> {
+    const FROM: [f32; 2] = [-2.5, -3.5];
+    const HOST_BLOCK: [f32; 2] = [-2.5, -1.5];
+    const BYSTANDER: [f32; 2] = [-2.5, 0.0];
+    const GOAL: [f32; 2] = [-2.5, 3.5];
+    const STEPS: usize = 600;
+    let at = |[x, y]: [f32; 2]| crate::determinism::ground_point(x, y, 0.0);
+    let body = crate::module::Body {
+        appearance: 0,
+        size: 3,
+        movement: 4,
+        walk_mps: 1.7,
+        run_mps: 5.4,
+        head_arc_h: 0.0,
+        bag: 0,
+        destroy_ms: 0,
+        fade_ms: None,
+        bulk: None,
+    };
+    let immobile_body = crate::module::Body {
+        movement: crate::module::Body::NOMOVE,
+        ..body
+    };
+    let (level, numbers) = ground()?;
+    let mut data = (**level.module().ok_or("no module")?).clone();
+    if let Some(Placement::Own(first)) = data.placements.get_mut(numbers[0] as usize) {
+        first.body = Some(body);
+    }
+    let tag = "probe_unpushable_bystander";
+    let sheet = Sheet {
+        faction: crate::combat::sheet::factions::NEUTRAL,
+        ..Sheet::dev_soldier()
+    };
+    data.placements.push(Placement::Own(ObjectData {
+        body: Some(immobile_body),
+        ..ObjectData::creature(tag, tag, at(BYSTANDER), sheet)
+    }));
+    let nav = lane_nav(&level);
+    let level = level.with_module(data).with_nav(nav);
+    let (mut world, _, [a, b]) = party_on((level, numbers), Guests::Companions, 2)?;
+    let stand = [(0u8, 0i8), (1, 0)];
+    let first = run(&mut world, &stand);
+    let own = first
+        .own(Seat(0))
+        .map(|entity| entity.id)
+        .ok_or("seat 0 has no own character")?;
+    for (who, spot) in [(a, FROM), (own, HOST_BLOCK), (b, GOAL)] {
+        let [x, y, _] = at(spot);
+        poke(&mut world, who, |_, ps| {
+            ps.origin[0] = x / collision::UNIT;
+            ps.origin[1] = y / collision::UNIT;
+        });
+    }
+    let first = run(&mut world, &stand);
+    let driver = first
+        .get(a)
+        .and_then(|entity| entity.fighter)
+        .and_then(|f| f.mind.driver);
+    let mut state = world.script_state().clone();
+    let talk = &mut state.talk;
+    let owner = script_ncs::vm::ObjectId(b.0);
+    let pc = script_ncs::vm::ObjectId(own.0);
+    let guest_listener = script_ncs::vm::ObjectId(a.0);
+    talk.conversations
+        .push(crate::script::dialogue::Conversation {
+            id: talk.next,
+            dialog: "probe_private_gate".into(),
+            owner,
+            pc,
+            speaker: owner,
+            listener: guest_listener,
+            party: false,
+            paused: true,
+            until_ms: u64::MAX,
+            ..Default::default()
+        });
+    talk.next += 1;
+    world.set_script_state(state);
+    scripts_of(&mut world)
+        .state
+        .pending
+        .push(Pending::new(STORY, guest_listener));
+    let mut last = first.clone();
+    for _ in 0..STEPS {
+        last = run(&mut world, &stand);
+    }
+    let short = last.get(a).zip(last.get(b)).map_or(f32::MAX, |(a, b)| {
+        crate::math::flat_distance(a.position, b.position)
+    });
+    // Now run the gate trigger's `AssignCommand(GetFirstPC(), ActionResumeConversation())`.
+    scripts_of(&mut world)
+        .state
+        .pending
+        .push(Pending::new(RESUME_FIRST_PC, owner));
+    let mut after_resume = last.clone();
+    for _ in 0..4 {
+        after_resume = run(&mut world, &stand);
+    }
+    let resumed = after_resume
+        .talk
+        .conversations
+        .first()
+        .is_some_and(|c| !c.paused);
+    check(
+        driver == Some(Seat(1)) && short < 2.0 && resumed,
+        format!(
+            "driver={driver:?}, guest distance to goal={short:.2} m, resumed={resumed} (convs={:?})",
+            after_resume
+                .talk
+                .conversations
+                .iter()
+                .map(|c| (c.id, c.paused))
+                .collect::<Vec<_>>()
+        ),
+    )
+}
+
 /// A portrait click hands the first seat's view on: the companion made
 /// leader looks the way its player looked (not where its own aim, a
 /// half turn away, would turn it), and the player's own character, leading
@@ -1432,6 +1590,51 @@ fn leader_by_body() -> Result<String, String> {
         format!(
             "seat 0 picked {b:?}: leading {:?}; a guest's picks of {a:?} and {own:?}: {guest:?}; seat 0 its own again: {back:?}",
             picked.leading
+        ),
+    )
+}
+
+/// The leader changed while the game is paused, as KOTOR allows: with a
+/// guest's break holding, seat 0 makes the second companion lead, and the
+/// break still holds after it. A guest's pick changes nothing then either,
+/// and the steps without a pick move no time.
+fn leader_while_paused() -> Result<String, String> {
+    let (mut world, _, [a, b]) = party_world(Guests::Companions, 2)?;
+    let mut step = |actions: &[(u8, crate::action::Action)]| {
+        let mut input = TickInput::default();
+        for seat in 0..2 {
+            input.insert(Seat(seat), command(0));
+        }
+        for (seat, action) in actions {
+            input.act(Seat(*seat), action.clone());
+        }
+        let tick = world.tick() + 1;
+        crate::step(&mut world, tick, &input, 8, StepReason::Authority)
+    };
+    use crate::action::Action::{Break, Lead};
+    let paused = step(&[(1, Break)]);
+    let guest = step(&[(1, Lead(a))]);
+    let picked = step(&[(0, Lead(b))]);
+    let held = step(&[]);
+    let after = step(&[]);
+    check(
+        paused.paused_by == Some(Seat(1))
+            && guest.leading.is_none()
+            && guest.time_ms == paused.time_ms
+            && picked.leading == Some(b)
+            && picked.paused_by == Some(Seat(1))
+            && held.paused_by == Some(Seat(1))
+            && after.time_ms == held.time_ms,
+        format!(
+            "paused by {:?}; a guest's pick: leading {:?}; seat 0's pick of {b:?}: leading {:?}, paused by {:?}; time {} → {} → {} → {}",
+            paused.paused_by,
+            guest.leading,
+            picked.leading,
+            picked.paused_by,
+            paused.time_ms,
+            picked.time_ms,
+            held.time_ms,
+            after.time_ms
         ),
     )
 }
@@ -1676,7 +1879,7 @@ fn drive(snapshot: &mut Snapshot, id: SimId, seat: Seat) {
 struct Ran {
     /// The snapshot after each tick, the first after tick 1.
     snapshots: Vec<Snapshot>,
-    /// The message boxes the party check (`PCS`) showed seat 0.
+    /// The message boxes the party check (`PARTY`) showed seat 0.
     boxes: Vec<i32>,
     /// Whether seat 2's companion still carried `Avatar` after tick 52.
     kept_avatar: bool,
@@ -1759,7 +1962,7 @@ fn right_of_entry(level: &Level) -> [f32; 3] {
 /// cases name the ticks):
 /// - tick 1: seat 0 alone;
 /// - ticks 2–31: seats 1 and 2 too, seat 1 running; the party check
-///   (`PCS`) runs at tick 30;
+///   (`PARTY`) runs at tick 30;
 /// - ticks 32–51: the same, with a scripted move on seat 1's companion (no
 ///   route on the ground: its mind stands it still, and it slows to a stop
 ///   while seat 1 runs);
@@ -1775,7 +1978,7 @@ fn scenario() -> Result<Ran, String> {
     let mut boxes = Vec::new();
     for tick in 2..=51 {
         if tick == 30 {
-            let check = Pending::new(PCS, MODULE);
+            let check = Pending::new(PARTY, MODULE);
             scripts_of(&mut world).state.pending.push(check);
         }
         if tick >= 32 {
@@ -1926,7 +2129,7 @@ fn assigned(ran: &Ran) -> Vec<(&'static str, Result<String, String>)> {
         (
             "scripts_see_one_pc",
             check(
-                ran.boxes == [0, 3, 0],
+                ran.boxes == [0, 3, 1],
                 format!(
                     "GetIsPC(member 1), GetPartyMemberCount, GetNextPC valid: {:?}",
                     ran.boxes

@@ -60,7 +60,7 @@
 use fmt_odyssey::gui::{Control, Gui, Rect, align};
 
 use crate::draw::{DrawList, Quad, TextureId, Textures};
-use crate::paint::{ControlState, Painter, rect_of};
+use crate::paint::{ControlState, Look, Painter, rect_of};
 use crate::screen::{is_picture, stretched};
 use crate::screens::tab::hidden;
 use crate::skin::Source;
@@ -156,7 +156,10 @@ pub fn level_up_mark(on: bool) -> ControlState {
     if on {
         ControlState {
             fill: Some(LEVEL_UP_ARROW.into()),
-            pulsing: true,
+            look: Look {
+                pulsing: true,
+                ..Look::default()
+            },
             ..ControlState::default()
         }
     } else {
@@ -177,7 +180,7 @@ fn level_up_control(tag: &str) -> Option<(usize, bool)> {
 }
 
 /// The status icons, each shown while lit (`HudView::lit`).
-const STATUS: [&str; 8] = [
+pub const STATUS: [&str; 8] = [
     "LBL_JOURNAL",
     "LBL_CASH",
     "LBL_PLOTXP",
@@ -766,7 +769,7 @@ pub fn dot_at(middle: [f32; 2], tall: f32, radius: f32, pixel: f32, tint: [f32; 
 
 /// The shape of a blaster's crosshair: it tells the kind of gun apart, and
 /// its gap is the spread the next shot may stray by (`gap_px`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Family {
     /// A dot and four bars: pistols and rifles.
     Cross,
@@ -1071,11 +1074,11 @@ pub fn block_arcs(frame: (i32, i32), view: BlockReticleView) -> Vec<Quad> {
     quads
 }
 
-/// What a blaster shot the player landed did, as the mark flashed about
+/// What a blaster shot the main character landed did, as the mark flashed about
 /// the crosshair shows it: the colour tells a hit from a strong one, a
 /// kill adds red ticks, a bolt a blade turned a grey mark.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mark {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum HitMark {
     Turned,
     Hit,
     Strong,
@@ -1090,7 +1093,7 @@ const MARK_FADE_MS: f32 = 80.0;
 /// is `gap` at the middle of a layout `frame` big: four strokes on the
 /// diagonals outside the gap, growing a little and fading; none once
 /// `MARK_SHOWN_MS` has passed.
-pub fn hitmarker(frame: (i32, i32), mark: Mark, gap: f32, age_ms: f32) -> Vec<Quad> {
+pub fn hitmarker(frame: (i32, i32), mark: HitMark, gap: f32, age_ms: f32) -> Vec<Quad> {
     if !(0.0..=MARK_SHOWN_MS).contains(&age_ms) {
         return Vec::new();
     }
@@ -1101,9 +1104,9 @@ pub fn hitmarker(frame: (i32, i32), mark: Mark, gap: f32, age_ms: f32) -> Vec<Qu
     let alpha = ((MARK_SHOWN_MS - age_ms) / MARK_FADE_MS).min(1.0);
     let tint = |[r, g, b]: [f32; 3]| [r, g, b, alpha];
     let (color, long) = match mark {
-        Mark::Turned => (MARK_GREY, 4.0),
-        Mark::Hit | Mark::Kill { strong: false } => (MARK_WHITE, 8.0),
-        Mark::Strong | Mark::Kill { strong: true } => (MARK_GOLD, 8.0),
+        HitMark::Turned => (MARK_GREY, 4.0),
+        HitMark::Hit | HitMark::Kill { strong: false } => (MARK_WHITE, 8.0),
+        HitMark::Strong | HitMark::Kill { strong: true } => (MARK_GOLD, 8.0),
     };
     let diagonals = [45.0f32, 135.0, 225.0, 315.0];
     let ring = |(from, to): (f32, f32), color: [f32; 3]| -> Vec<Quad> {
@@ -1121,7 +1124,7 @@ pub fn hitmarker(frame: (i32, i32), mark: Mark, gap: f32, age_ms: f32) -> Vec<Qu
             .collect()
     };
     let mut quads = ring((6.0, 6.0 + long), color);
-    if matches!(mark, Mark::Kill { .. }) {
+    if matches!(mark, HitMark::Kill { .. }) {
         quads.extend(ring((18.0, 24.0), MARK_RED));
     }
     quads
@@ -1739,6 +1742,37 @@ pub fn busy(gui: &Gui, vm: &ViewModel, painter: &mut Painter, out: &mut DrawList
     }
 }
 
+/// Where each companion portrait played by another player names that
+/// player, and the name: the portrait's bottom left, "P2" for the second
+/// seat's player, as co-op games name their players.
+pub fn player_marks(gui: &Gui, vm: &ViewModel) -> Vec<([f32; 4], Vec<u8>)> {
+    (1..=2usize)
+        .filter_map(|place| {
+            let seat = vm.party.get(place)?.played_by?;
+            let portrait = gui.find(&format!("LBL_CHAR{}", place + 1))?;
+            let [left, top, width, height] = rect_of(portrait);
+            let tall = BADGE_TALL.min(height);
+            let rect = [left + 2.0, top + height - tall, width - 2.0, tall];
+            Some((rect, format!("P{}", u16::from(seat) + 1).into_bytes()))
+        })
+        .collect()
+}
+
+/// The players' names over their portraits drawn (`player_marks`).
+pub fn players(gui: &Gui, vm: &ViewModel, painter: &mut Painter, out: &mut DrawList) {
+    let color = painter.palette.hilight;
+    for (rect, name) in player_marks(gui, vm) {
+        ringed(
+            painter,
+            &name,
+            rect,
+            align::LEFT | align::MIDDLE,
+            color,
+            out,
+        );
+    }
+}
+
 /// A pad's buttons' height over an action slot (layout pixels).
 pub(crate) const BADGE_TALL: f32 = 14.0;
 
@@ -2008,6 +2042,24 @@ pub(crate) fn slot_marks<'a>(
                 out,
             );
         }
+        // The key that fires what the slot holds, at the slot's bottom.
+        match &slot.fire {
+            Some(KeyLabel {
+                badge: Some(badge), ..
+            }) => badges.push((
+                badge,
+                [x + 2.0, y + h - 2.0 - BADGE_TALL, w - 4.0, BADGE_TALL],
+            )),
+            Some(key) => ringed(
+                painter,
+                &key.words,
+                [x + 2.0, y + h - 20.0, w - 4.0, 18.0],
+                align::CENTRE | align::BOTTOM,
+                palette.hilight,
+                out,
+            ),
+            None => {}
+        }
     }
     for (badge, area) in badges {
         painter.badge(badge, area, out);
@@ -2236,7 +2288,10 @@ pub fn state(control: &Control, vm: &ViewModel) -> ControlState {
             }) if label => ControlState {
                 fill: Some(icon.clone()),
                 text: Some(Vec::new()),
-                dimmed: *dim,
+                look: Look {
+                    dimmed: *dim,
+                    ..Look::default()
+                },
                 ..ControlState::default()
             },
             Some(_) if !label => ControlState::default(),
@@ -2261,7 +2316,10 @@ pub fn state(control: &Control, vm: &ViewModel) -> ControlState {
             }) => ControlState {
                 fill: Some(icon.clone()),
                 text: Some(Vec::new()),
-                dimmed: *dim,
+                look: Look {
+                    dimmed: *dim,
+                    ..Look::default()
+                },
                 ..ControlState::default()
             },
             _ => hidden,

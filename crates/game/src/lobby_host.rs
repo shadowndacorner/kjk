@@ -395,15 +395,17 @@ pub fn open(
 }
 
 /// The lobby on `chosen` as it opens: the host in its slot, the saber
-/// rules and the collision as the host's settings have them, and the save's
-/// companions.
+/// rules, the collision, "Show chosen replies" and the Cheats row as the
+/// host's settings have them, and the save's companions.
 pub fn lobby_of(chosen: &Chosen) -> Lobby {
     let settings = crate::settings::Settings::read();
     let saber_rules = settings
         .value("game.saber_rules")
-        .unwrap_or("ja")
+        .unwrap_or("advanced")
         .to_string();
     let mut lobby = Lobby::new(host_name(), saber_rules, settings.collision());
+    lobby.show_replies = settings.on(ui::screens::options::SHOW_REPLIES);
+    lobby.cheats = crate::console_view::coop_rule(Some(&settings));
     lobby.reset(
         chosen.summary.clone(),
         chosen.companions.clone(),
@@ -676,6 +678,8 @@ pub fn view(lobby: &Lobby, own_slot: usize) -> LobbyView {
         save,
         saber_rules: lobby.saber_rules.clone(),
         collision: collision_key(lobby.collision),
+        show_replies: lobby.show_replies,
+        cheats: crate::console_view::rule_key(lobby.cheats).to_string(),
         hero,
         companions,
         slots,
@@ -703,6 +707,20 @@ fn apply(host: &mut LobbyHost, intent: &LobbyIntent, intents: &mut Vec<Intent>) 
                     mode.clone(),
                 ));
             }
+        }
+        LobbyIntent::ShowReplies(on) => {
+            host.lobby.show_replies = *on;
+            intents.push(Intent::Setting(
+                ui::screens::options::SHOW_REPLIES.into(),
+                on.to_string(),
+            ));
+        }
+        LobbyIntent::Cheats(key) => {
+            host.lobby.cheats = crate::console_view::rule_named(key);
+            intents.push(Intent::Setting(
+                ui::screens::options::CHEATS.into(),
+                key.clone(),
+            ));
         }
         LobbyIntent::Invite => {
             if let Some(net) = &host.net {
@@ -1154,7 +1172,7 @@ mod probes {
                     lobby.choose(1, Pick::Companion(1), true);
                     lobby.choose(2, Pick::Companion(2), false);
                 },
-                &[("RemovePartyMember", 0), ("AddPartyMember", 2)],
+                &[(sim::script::calls::DISMISS, 0), ("AddPartyMember", 2)],
                 &[(1, 1), (2, 2)],
                 3,
             ),
@@ -1170,7 +1188,7 @@ mod probes {
             (
                 "lobby_start_seats_no_guest_who_left",
                 |lobby| lobby.leave(2),
-                &[("RemovePartyMember", 1)],
+                &[(sim::script::calls::DISMISS, 1)],
                 &[(1, 0)],
                 2,
             ),

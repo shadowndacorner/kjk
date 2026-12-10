@@ -56,6 +56,17 @@ impl<const WORDS: usize> Rows<WORDS> {
         (0..Self::ROWS).filter(|row| self.has(*row))
     }
 
+    /// Rebuilds the set by mapping each row through `map`, dropping unmapped rows.
+    pub(crate) fn remap(self, mut map: impl FnMut(u16) -> Option<u16>) -> Self {
+        let mut out = Self::default();
+        for row in self.rows() {
+            if let Some(new_row) = map(row) {
+                out.insert(new_row);
+            }
+        }
+        out
+    }
+
     /// How many of `rows` are in the set (a feat line's tier).
     pub fn count(&self, rows: &[u16]) -> u8 {
         rows.iter().filter(|row| self.has(**row)).count() as u8
@@ -110,12 +121,9 @@ pub mod feats {
     pub const FLURRY: [u16; 2] = [11, 91];
     /// Master Flurry (`WHIRLWIND_ATTACK`), Flurry's third line.
     pub const MASTER_FLURRY: u16 = 53;
-    /// Flurry's three ranks, as the `successor` column of `feat.2da` chains
-    /// them in both games. The choice of a feat attack (`combat::picks`)
-    /// and a script's talent match a feat against all three ranks.
-    /// `FLURRY` keeps two ranks because the fast style's offence level
-    /// counts its ranks, and Master Flurry does not raise that level.
-    pub const FLURRY_RANKS: [u16; 3] = [FLURRY[0], FLURRY[1], MASTER_FLURRY];
+    pub const FLURRY_RANKS: [u16; 3] = [11, 91, 53];
+    /// Force Camouflage (KOTOR 1 row 97, cut in KOTOR 2).
+    pub const FORCE_CAMOUFLAGE: u16 = 97;
     pub const POWER_ATTACK: [u16; 3] = [28, 17, 83];
     pub const POWER_BLAST: [u16; 3] = [29, 18, 82];
     pub const RAPID_SHOT: [u16; 3] = [30, 92, 26];
@@ -213,15 +221,40 @@ pub mod feats {
     /// Regenerate Force Points (`force::REGENERATE_FEAT`) and Regenerate
     /// Vitality Points.
     pub const REGENERATE_FORCE_POINTS: u16 = 143;
+    /// Sith Marauder Ignore Pain I to III (`rules::feats::damage_reduction`).
+    pub const IGNORE_PAIN: [u16; 3] = [150, 151, 152];
+    /// Sith Marauder Increase Combat Damage I to III.
+    pub const INCREASE_COMBAT_DAMAGE: [u16; 3] = [153, 154, 155];
+    /// Weapon Master and Sith Marauder Superior Weapon Focus: Lightsaber I to III.
+    pub const SUPERIOR_WEAPON_FOCUS_LIGHTSABER: [u16; 3] = [156, 157, 158];
+    /// Jedi Weapon Master Deflect.
+    pub const DEFLECT: u16 = 168;
+    /// Jedi Weapon Master Inner Strength I to III (`rules::feats::damage_reduction`).
+    pub const INNER_STRENGTH: [u16; 3] = [169, 170, 171];
+    /// Jedi Weapon Master Increase Melee Damage I to III.
+    pub const INCREASE_MELEE_DAMAGE: [u16; 3] = [172, 173, 174];
     pub const REGENERATE_VITALITY_POINTS: u16 = 196;
+    pub const DROID_INTERFACE: u16 = 182;
     /// Dual Strike, Improved and Master.
     pub const DUAL_STRIKE: [u16; 3] = [190, 191, 192];
     pub const FINESSE_LIGHTSABERS: u16 = 193;
     pub const FINESSE_MELEE_WEAPONS: u16 = 194;
     pub const STEALTH_RUN: u16 = 197;
+    pub const PERSONAL_CLOAKING_SHIELD: u16 = 201;
     pub const MENTOR: u16 = 202;
+    pub const IMPLANT_SWITCHING: u16 = 203;
+    /// Echani Strike I to III (Handmaiden).
+    pub const ECHANI_STRIKE: [u16; 3] = [209, 210, 211];
     /// Unarmed Specialist I to VIII.
     pub const UNARMED_SPECIALIST: [u16; 8] = [212, 213, 214, 215, 216, 217, 218, 219];
+    /// Repulsor, Electrical and Gravitonic Strike (Bao-Dur).
+    pub const REPULSOR_STRIKE: [u16; 3] = [221, 222, 223];
+    /// Assassin Protocols I to III (HK-47).
+    pub const ASSASSIN_PROTOCOLS: [u16; 3] = [228, 229, 230];
+    /// Wookiee Rage I to III (Rage, Fury, Frenzy).
+    pub const WOOKIEE_RAGE: [u16; 3] = [231, 232, 233];
+    pub const DROID_TRICK: u16 = 234;
+    pub const SCRAMBLE_DROID: u16 = 235;
     /// Precise Shot I to V (KOTOR 2's rows in use; its unused `XXX` rows
     /// of the same names are left alone).
     pub const PRECISE_SHOT: [u16; 5] = [240, 241, 242, 243, 244];
@@ -254,6 +287,58 @@ pub mod flags {
     /// `EffectAssuredHit` on it now (`effects::sheet_now`): its attacks a
     /// script asked for land (`script::actions`).
     pub const ASSURED_HIT: u8 = 8;
+}
+
+/// Alignment mastery eligibility and Force/prestige class bits
+/// (`Sheet::mastery`), packed into one byte so `Sheet` stays `Copy`.
+pub mod mastery {
+    /// Character may receive alignment mastery bonuses (player character in
+    /// both games; party companions in TSL).
+    pub const ELIGIBLE: u8 = 1;
+    /// Jedi Guardian (`classes.2da` row 3).
+    pub const GUARDIAN: u8 = 2;
+    /// Jedi Consular (`classes.2da` row 4).
+    pub const CONSULAR: u8 = 4;
+    /// Jedi Sentinel (`classes.2da` row 5).
+    pub const SENTINEL: u8 = 8;
+    /// Jedi Weapon Master (11) or Sith Marauder (14).
+    pub const WARRIOR_PRESTIGE: u8 = 16;
+    /// Jedi Master (12) or Sith Lord (15).
+    pub const MYSTIC_PRESTIGE: u8 = 32;
+    /// Jedi Watchman (13) or Sith Assassin (16).
+    pub const SHADOW_PRESTIGE: u8 = 64;
+
+    /// Maps `(class_row, levels)` pairs to their alignment mastery bitmask,
+    /// keeping `ELIGIBLE` when `eligible` is set.
+    pub fn of_classes(classes: &[(u8, u8)], eligible: bool) -> u8 {
+        with_classes(if eligible { ELIGIBLE } else { 0 }, classes)
+    }
+
+    /// Recomputes the class mastery bits from `classes` while preserving
+    /// `ELIGIBLE` on `existing`.
+    pub fn with_classes(existing: u8, classes: &[(u8, u8)]) -> u8 {
+        let mut mask = existing & ELIGIBLE;
+        for &(class, levels) in classes {
+            if levels == 0 {
+                continue;
+            }
+            mask |= match class {
+                3 => GUARDIAN,
+                4 => CONSULAR,
+                5 => SENTINEL,
+                11 | 14 => WARRIOR_PRESTIGE,
+                12 | 15 => MYSTIC_PRESTIGE,
+                13 | 16 => SHADOW_PRESTIGE,
+                _ => 0,
+            };
+        }
+        mask
+    }
+
+    /// Counts how many bits in `pair` are set in `mask`.
+    pub(super) fn count(mask: u8, pair: u8) -> u8 {
+        (mask & pair).count_ones() as u8
+    }
 }
 
 /// Abilities, in `ABILITY_*` order.
@@ -356,8 +441,9 @@ impl WeaponColumns {
 
 /// The `baseitems.2da` rows of the melee weapons held in both hands
 /// (`weaponwield` 3 in K1 and TSL): the quarterstaff, the double-bladed
-/// sword and vibro double blade, the gaffi stick, the Wookiee warblade.
-pub const TWO_HANDED_MELEE: [u16; 5] = [0, 6, 7, 78, 79];
+/// sword and vibro double blade, the gaffi stick, the Wookiee warblade,
+/// and TSL's force pike.
+pub const TWO_HANDED_MELEE: [u16; 6] = [0, 6, 7, 78, 79, 93];
 
 impl Delivery {
     /// The delivery of a `baseitems.2da` row (the rows K1 and TSL share for
@@ -661,7 +747,7 @@ impl Weapon {
     /// the table (a test's); a game's weapons read its columns.
     pub fn build_of(row: u16) -> u8 {
         let (wield, size) = match row {
-            0 | 6 | 7 | 9 | 78 | 79 => (3, 4),
+            0 | 6 | 7 | 9 | 78 | 79 | 93 => (3, 4),
             1 => (1, 1),
             2 | 3 | 8 => (2, 3),
             4 | 5 | 10 => (2, 2),
@@ -753,10 +839,15 @@ pub enum Side {
 /// character sheet's pose), as NWN's good and evil (reone's thresholds
 /// too: `rules::combat::sheet::LIGHT_LEAST`, `DARK_MOST`).
 pub fn side(good_evil: u8) -> Side {
-    use rules::combat::sheet;
-    if good_evil >= sheet::LIGHT_LEAST {
+    side_with_rules(good_evil, &rules::DEFAULTS)
+}
+
+/// [`side`] reading a live [`rules::RuleBook`].
+pub fn side_with_rules(good_evil: u8, book: &rules::RuleBook) -> Side {
+    let sheet = &book.combat.sheet;
+    if good_evil >= sheet.light_least {
         Side::Light
-    } else if good_evil <= sheet::DARK_MOST {
+    } else if good_evil <= sheet.dark_most {
         Side::Dark
     } else {
         Side::Neutral
@@ -821,6 +912,13 @@ pub struct Sheet {
     /// TSL's Form in use (`CurrentForm`, `combat::forms`): a `spells.2da`
     /// row, 0 for none.
     pub form: u16,
+    /// Class levels held in Jedi Weapon Master (`classes::2da` row
+    /// `levels::JEDI_WEAPON_MASTER`), used by `passive::deflect_bonus`.
+    /// Encoded beside the sheet in snapshots and saved party entries.
+    pub weapon_master_level: u8,
+    /// Alignment mastery eligibility and Force/prestige class bits
+    /// (`mastery`), encoded beside the sheet after the bump.
+    pub mastery: u8,
     /// The feat attacks its weapons carry (`combat::picks`), encoded beside
     /// the sheet.
     pub picks: crate::combat::picks::Picks,
@@ -849,24 +947,116 @@ impl Sheet {
     /// and feat specials (`combat::specials`), and refills as the Force does
     /// (C13).
     pub fn pool(&self) -> u16 {
-        use rules::combat::sheet;
+        self.pool_with_rules(&rules::DEFAULTS)
+    }
+
+    /// [`Sheet::pool`] reading a live [`rules::RuleBook`].
+    pub fn pool_with_rules(&self, book: &rules::RuleBook) -> u16 {
+        let sheet = &book.combat.sheet;
         if self.max_fp > 0 {
-            self.force_points()
+            self.force_points_with_rules(book)
         } else {
-            (sheet::STAMINA_BASE + sheet::STAMINA_PER_CON * self.modifier(Ability::Constitution))
-                .max(sheet::STAMINA_LEAST) as u16
+            (sheet.stamina_base + sheet.stamina_per_con * self.modifier(Ability::Constitution))
+                .max(sheet.stamina_least) as u16
         }
+    }
+
+    /// Whether `self` is eligible for and currently has full Light Side
+    /// (`Some(true)`) or full Dark Side (`Some(false)`) alignment mastery.
+    pub fn mastery_side_with_rules(&self, book: &rules::RuleBook) -> Option<bool> {
+        let m = &book.progression.mastery;
+        if self.mastery & mastery::ELIGIBLE == 0 || self.mastery & !mastery::ELIGIBLE == 0 {
+            return None;
+        }
+        if self.good_evil >= m.light_min {
+            Some(true)
+        } else if self.good_evil <= m.dark_max {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// Ability score bonuses (`[STR, DEX, CON, INT, WIS, CHA]`) granted by
+    /// `self`'s active alignment mastery.
+    pub fn mastery_abilities_with_rules(&self, book: &rules::RuleBook) -> [u8; 6] {
+        let mut bonus = [0u8; 6];
+        let Some(light) = self.mastery_side_with_rules(book) else {
+            return bonus;
+        };
+        let step = book.progression.mastery.ability_bonus;
+        let tsl = self.flags & flags::TSL != 0;
+        if light {
+            bonus[Ability::Strength as usize] = step.saturating_mul(mastery::count(
+                self.mastery,
+                mastery::GUARDIAN | mastery::WARRIOR_PRESTIGE,
+            ));
+            bonus[Ability::Constitution as usize] = step.saturating_mul(mastery::count(
+                self.mastery,
+                mastery::SENTINEL | mastery::SHADOW_PRESTIGE,
+            ));
+            let mystic = step.saturating_mul(mastery::count(
+                self.mastery,
+                mastery::CONSULAR | mastery::MYSTIC_PRESTIGE,
+            ));
+            let target = if tsl {
+                Ability::Wisdom
+            } else {
+                Ability::Charisma
+            };
+            bonus[target as usize] = mystic;
+        } else if tsl {
+            bonus[Ability::Dexterity as usize] = step.saturating_mul(mastery::count(
+                self.mastery,
+                mastery::SENTINEL | mastery::SHADOW_PRESTIGE,
+            ));
+        }
+        bonus
+    }
+
+    /// Whether Dark Side Sentinel mastery grants poison immunity (KOTOR 1).
+    pub fn mastery_poison_immune_with_rules(&self, book: &rules::RuleBook) -> bool {
+        self.mastery_side_with_rules(book) == Some(false)
+            && self.flags & flags::TSL == 0
+            && self.mastery & (mastery::SENTINEL | mastery::SHADOW_PRESTIGE) != 0
+    }
+
+    /// Extra `1d8` physical weapon damage dice granted by Dark Side
+    /// Guardian/Weapon Master/Marauder mastery.
+    pub fn mastery_damage_dice_with_rules(&self, book: &rules::RuleBook) -> u8 {
+        if self.mastery_side_with_rules(book) != Some(false) {
+            return 0;
+        }
+        let classes = mastery::count(self.mastery, mastery::GUARDIAN | mastery::WARRIOR_PRESTIGE);
+        book.progression
+            .mastery
+            .guardian_dark_dice
+            .saturating_mul(classes)
+    }
+
+    /// Maximum Force points added by Dark Side Consular/Master/Sith Lord
+    /// mastery.
+    pub fn mastery_fp_with_rules(&self, book: &rules::RuleBook) -> i32 {
+        if self.mastery_side_with_rules(book) != Some(false) {
+            return 0;
+        }
+        let classes = mastery::count(self.mastery, mastery::CONSULAR | mastery::MYSTIC_PRESTIGE);
+        book.progression.mastery.consular_dark_fp * i32::from(classes)
     }
 
     /// Its most FP (`GetMaxForcePoints`), worked out as both executables
     /// do each time it is asked: the sheet's own (`max_fp`: the force dice
     /// its levels rolled, a template's `ForcePoints`, Force Sensitive's)
     /// plus the Wisdom modifier a level, and in K1 the Charisma modifier a
-    /// level too (TSL counts Wisdom alone), plus TSL's bonus (`bonus_fp`);
-    /// never below its level. So an ability raised, by a level or an
-    /// item, moves it at once, as it does there. It counts only for a
-    /// Force user: anyone else's bar is stamina (`pool`).
+    /// level too (TSL counts Wisdom alone), plus TSL's bonus (`bonus_fp`)
+    /// and Dark Side Consular mastery; never below its level. It counts only
+    /// for a Force user: anyone else's bar is stamina (`pool`).
     pub fn force_points(&self) -> u16 {
+        self.force_points_with_rules(&rules::DEFAULTS)
+    }
+
+    /// [`Sheet::force_points`] reading a live [`rules::RuleBook`].
+    pub fn force_points_with_rules(&self, book: &rules::RuleBook) -> u16 {
         if self.max_fp == 0 {
             return 0;
         }
@@ -875,9 +1065,12 @@ impl Sheet {
             per_level += self.modifier(Ability::Charisma);
         }
         let level = i32::from(self.level);
-        (i32::from(self.max_fp) + per_level * level + i32::from(self.bonus_fp))
-            .max(level)
-            .clamp(0, i32::from(u16::MAX)) as u16
+        (i32::from(self.max_fp)
+            + per_level * level
+            + i32::from(self.bonus_fp)
+            + self.mastery_fp_with_rules(book))
+        .max(level)
+        .clamp(0, i32::from(u16::MAX)) as u16
     }
 
     /// The weapon in the right hand, else fists.
@@ -928,13 +1121,15 @@ impl Sheet {
     /// with nothing in the left): a gun's shot clip goes by it.
     pub fn right_class(&self) -> u8 {
         let main = self.main_weapon();
-        // Held in one hand by its `weaponwield` (`build::of`).
+        // Held in one hand or two hands by its `weaponwield` (`build::of`).
         let one_handed = main.build & build::ONE_HANDED != 0;
+        let two_handed = main.build & build::DOUBLE != 0
+            || (main.build == 0 && TWO_HANDED_MELEE.contains(&main.base_item));
         match (main.delivery, main.base_item) {
             (Delivery::Unarmed, _) => crate::combat::rounds::UNARMED,
             (Delivery::Baton, _) => 1,
             (Delivery::Saber(SaberShape::Staff), _) => 3,
-            (Delivery::Melee, row) if TWO_HANDED_MELEE.contains(&row) => 3,
+            (Delivery::Melee, _) if two_handed => 3,
             (Delivery::Blaster(Blaster::Repeater), _) => 9,
             (Delivery::Blaster(_), _) if one_handed => 5,
             (Delivery::Blaster(_), _) => 7,
@@ -945,7 +1140,12 @@ impl Sheet {
     /// KOTOR's defence: `rules::combat::sheet::DEFENCE_BASE` + the DEX
     /// modifier (up to the armour's cap) + the rest + Dueling's.
     pub fn defence(&self) -> i32 {
-        rules::combat::sheet::DEFENCE_BASE
+        self.defence_with_rules(&rules::DEFAULTS)
+    }
+
+    /// [`Sheet::defence`] reading a live [`rules::RuleBook`].
+    pub fn defence_with_rules(&self, book: &rules::RuleBook) -> i32 {
+        book.combat.sheet.defence_base
             + self.dex_defence()
             + i32::from(self.defence)
             + passive::dueling(self)
@@ -973,8 +1173,13 @@ impl Sheet {
     /// ability's modifier, and the rule that a skill only the trained may
     /// use is 0 without ranks, are the caller's (`stealth::total`).
     pub fn skill(&self, skill: usize) -> i32 {
+        self.skill_with_rules(skill, &rules::DEFAULTS)
+    }
+
+    /// [`Sheet::skill`] reading a live [`rules::RuleBook`].
+    pub fn skill_with_rules(&self, skill: usize, book: &rules::RuleBook) -> i32 {
         let ranks = self.skills.get(skill).copied().unwrap_or(0);
-        i32::from(ranks) + passive::skill_bonus(&self.feats, skill)
+        i32::from(ranks) + passive::skill_bonus_with_rules(&self.feats, skill, book)
     }
 
     /// What a creature whose sheet could not be read fights as: level 1,
@@ -1004,6 +1209,8 @@ impl Sheet {
             bonus_fp: 0,
             save_bonus: [0; 3],
             form: 0,
+            weapon_master_level: 0,
+            mastery: 0,
             picks: Default::default(),
             bar: Default::default(),
         }
@@ -1070,6 +1277,7 @@ impl Sheet {
                 Some(Carried { row: 89, count: 1 }),
                 Some(Carried { row: 64, count: 2 }),
                 Some(Carried { row: 99, count: 1 }),
+                None,
             ],
             skills: [0; 8],
             gear: Gear::default(),
@@ -1078,6 +1286,8 @@ impl Sheet {
             bonus_fp: 0,
             save_bonus: [0; 3],
             form: 0,
+            weapon_master_level: 0,
+            mastery: 0,
             picks: Default::default(),
             bar: Default::default(),
         }
@@ -1156,6 +1366,7 @@ impl Sheet {
                 Some(Carried { row: 64, count: 1 }),
                 None,
                 None,
+                None,
             ],
             skills: [0; 8],
             gear: Gear::default(),
@@ -1164,6 +1375,8 @@ impl Sheet {
             bonus_fp: 0,
             save_bonus: [0; 3],
             form: 0,
+            weapon_master_level: 0,
+            mastery: 0,
             picks: Default::default(),
             bar: Default::default(),
         }
@@ -1201,7 +1414,14 @@ impl Sheet {
         for weapon in &self.weapons {
             write_fixed(out, weapon.as_ref(), &Weapon::UNARMED, encode_weapon);
         }
-        for carried in &self.items {
+        let kinds = if versions.snapshot
+            >= crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05.1
+        {
+            KINDS
+        } else {
+            KINDS - 1
+        };
+        for carried in &self.items[..kinds] {
             write_fixed(out, carried.as_ref(), &Carried::BLANK, Carried::encode);
         }
         out.bytes(&self.skills);
@@ -1241,7 +1461,12 @@ impl Sheet {
             *weapon = read_fixed(input, &Weapon::UNARMED, decode_weapon, "weapon flag")?;
         }
         let mut items = [None; KINDS];
-        for carried in &mut items {
+        let kinds = if input.since(crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05) {
+            KINDS
+        } else {
+            KINDS - 1
+        };
+        for carried in &mut items[..kinds] {
             *carried = read_fixed(input, &Carried::BLANK, Carried::decode, "item flag")?;
         }
         let skills = input.array()?;
@@ -1275,6 +1500,8 @@ impl Sheet {
             bonus_fp,
             save_bonus,
             form,
+            weapon_master_level: 0,
+            mastery: 0,
             picks: Default::default(),
             bar: Default::default(),
         })

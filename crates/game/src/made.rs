@@ -121,6 +121,9 @@ pub struct Guise {
     /// The item in its body slot (a row of model type `B` dresses its body
     /// by it).
     pub armour: Option<String>,
+    /// Whether that item, or an empty slot, is what its template made it
+    /// with (`creature::Dressing`).
+    pub dressing: asset_odyssey::creature::Dressing,
     /// The head a script gave it (a `heads.2da` row; else the row's own).
     pub head: Option<u8>,
     /// The item in its head slot, drawn on its head unless hidden.
@@ -133,6 +136,7 @@ pub struct Guise {
 struct Worn<'s> {
     appearance: u16,
     armour: Option<&'s str>,
+    dressing: asset_odyssey::creature::Dressing,
     head: Option<u8>,
     headgear: Option<&'s str>,
     aligned: asset_odyssey::creature::Aligned,
@@ -142,6 +146,7 @@ impl Worn<'_> {
     fn is(&self, guise: &Guise) -> bool {
         self.appearance == guise.appearance
             && same_item(self.armour, guise.armour.as_deref())
+            && self.dressing == guise.dressing
             && self.head == guise.head
             && same_item(self.headgear, guise.headgear.as_deref())
             && self.aligned == guise.aligned
@@ -151,6 +156,7 @@ impl Worn<'_> {
         Guise {
             appearance: self.appearance,
             armour: self.armour.map(str::to_ascii_lowercase),
+            dressing: self.dressing,
             head: self.head,
             headgear: self.headgear.map(str::to_ascii_lowercase),
             aligned: self.aligned,
@@ -219,8 +225,15 @@ struct Prop {
 
 /// A made placeable the scene has: its template, and its model's root and
 /// indices (`None`: not drawn; not tried again).
+struct PropLoading {
+    template: String,
+    yaw: f32,
+    task: Task<Result<Prop, String>>,
+}
+
 struct PropDrawn {
     template: String,
+    yaw: f32,
     models: Option<(Entity, Range<usize>)>,
 }
 
@@ -247,9 +260,9 @@ pub struct Made {
     loading: BTreeMap<u32, Loading>,
     drawn: BTreeMap<u32, Drawn>,
     present: Vec<(u32, (&'static EntityState, &'static str))>,
-    /// Made placeables, by object index: loading (with their template),
-    /// and those the scene has.
-    props_loading: BTreeMap<u32, (String, Task<Result<Prop, String>>)>,
+    /// Made placeables, by object index: loading (with their template and
+    /// initial bearing), and those the scene has.
+    props_loading: BTreeMap<u32, PropLoading>,
     props: BTreeMap<u32, PropDrawn>,
     /// Detected traps' models, by object index: loading (with their model's
     /// name and tint), and those the scene has.
@@ -366,6 +379,7 @@ impl Made {
         let kept = level
             .template(ObjectKind::Creature, template)
             .and_then(|facts| viewer::Kept::of(&facts));
+        let installer = self.setup.installer.clone();
         let (has, template) = (template.to_string(), template.to_string());
         self.read(
             level,
@@ -373,7 +387,11 @@ impl Made {
             move |load, resolver| load.has(resolver, &has),
             move |load, source, models| match kept {
                 Some(kept) if !load.has(source.0, &template) => {
-                    load.place_kept(source, (index, &template, &kept), at, models)
+                    let owners = kept
+                        .items()
+                        .map(|item| owner_of(installer.as_deref(), item));
+                    let owners = owners.each_ref().map(Option::as_ref);
+                    load.place_kept(source, (index, &template, &kept), owners, at, models)
                 }
                 _ => load.place(source, (index, &template), at, models),
             },
@@ -389,19 +407,21 @@ impl Made {
             format!("appearance {}", guise.appearance),
             |_, _| true,
             move |load, source, models| {
-                // A module's own headgear is read from that module.
-                let owner = (guise.headgear.as_deref())
-                    .and_then(sim::inventory::module_of)
-                    .zip(installer.as_deref())
-                    .and_then(|(module, installer)| installer.resolver(module).ok());
+                // A module's own armour and headgear are read from that
+                // module.
+                let owners = (
+                    owner_of(installer.as_deref(), guise.armour.as_deref()),
+                    owner_of(installer.as_deref(), guise.headgear.as_deref()),
+                );
                 let at = ([0.0; 3], 0.0);
                 let body = (
                     u32::from(guise.appearance),
-                    guise.armour.as_deref(),
+                    (guise.armour.as_deref(), guise.dressing),
                     guise.head,
                     guise.headgear.as_deref(),
                 );
-                load.place_appearance(source, body, owner.as_ref(), guise.aligned, at, models)
+                let owners = (owners.0.as_ref(), owners.1.as_ref());
+                load.place_appearance(source, body, owners, guise.aligned, at, models)
             },
         )
     }
@@ -448,7 +468,14 @@ impl Made {
                     .ok_or_else(|| format!("{name}: {}", load.why_not_drawn(noted)))?
             };
             let (mut blades, mut notes) = (Vec::new(), Vec::new());
-            let arms = weapons::arm(&mut models, &mut blades, view.weapons, &sabers, &mut notes);
+            let arms = weapons::arm(
+                &mut models,
+                &mut blades,
+                view.weapons,
+                view.weapon_sabers,
+                &sabers,
+                &mut notes,
+            );
             let (mut textures, missing) = viewer::textures(resolver, &models);
             if !blades.is_empty() {
                 textures.extend(blade_textures);
@@ -511,11 +538,12 @@ impl Made {
                 ),
                 None => prop_model(resolver, &template)?,
             };
-            let parsed =
-                viewer::parsed(resolver, &model)?.ok_or(format!("{template}: no model {model}"))?;
+            let parsed = viewer::parsed_arc(resolver, &model)?
+                .ok_or(format!("{template}: no model {model}"))?;
             let ir = asset_odyssey::model::ModelIr::from_model(&parsed);
             let own = viewer::placeable_fx(
                 (&mut BTreeMap::new(), resolver, installer.game),
+                &model,
                 &parsed,
                 &ir,
                 (index, placed),
@@ -606,7 +634,8 @@ impl Made {
                     .ok_or(format!("{template}: no item model"))?;
             let parsed =
                 viewer::parsed(resolver, &model)?.ok_or(format!("{template}: no model {model}"))?;
-            let ir = asset_odyssey::model::ModelIr::from_model(&parsed);
+            let mut ir = asset_odyssey::model::ModelIr::from_model(&parsed);
+            strip_floor_saber_planes(&mut ir);
             let models = vec![Placed {
                 facing: lying.yaw.to_radians(),
                 attach: Some(asset_odyssey::item::ground_turn(turn)),
@@ -639,9 +668,9 @@ impl Made {
         }));
     }
 
-    /// Starts reading the hologram filter texture, once a session.
+    /// Starts reading the hologram filter texture once a KOTOR 2 level runs.
     fn load_hologram_filter(&mut self, level: &sim::Level) {
-        if self.hologram_tried {
+        if self.hologram_tried || level.game() != sim::combat::passive::Game::Tsl {
             return;
         }
         let Some(installer) = self.setup.installer.clone() else {
@@ -788,6 +817,7 @@ pub fn track(
         Option<Res<crate::settings::Settings>>,
         Res<crate::headgear::TalkHides>,
     ),
+    mut transforms: Query<&mut Transform>,
 ) {
     let made = &mut *made;
     if swap.generation != made.generation {
@@ -929,7 +959,7 @@ pub fn track(
             made,
             (snapshot, &objects, level),
             (scene, root),
-            (&mut assets, &mut commands, &mut animated),
+            (&mut assets, &mut commands, &mut animated, &mut transforms),
         );
         track_mines(
             made,
@@ -1134,19 +1164,9 @@ fn guise<'s>(
         .or_else(|| look.head.and_then(|_| own()));
     let aligned =
         crate::alignment_look::in_level(level, crate::cast::sheet(entity, objects).good_evil);
-    let guise = |appearance, head| Worn {
-        appearance,
-        armour: body,
-        head,
-        headgear,
-        aligned,
-    };
-    if let Some(row) = row {
-        return Some(guise(row, look.head));
-    }
-    // A player's own body is the wardrobe's to dress (`wardrobe`).
-    let Kind::Object(ObjectKind::Creature, index) = entity.kind else {
-        return None;
+    let creature = match entity.kind {
+        Kind::Object(ObjectKind::Creature, index) => Some(index),
+        _ => None,
     };
     let composed = |slot| {
         facts?
@@ -1159,6 +1179,41 @@ fn guise<'s>(
     // template's item still.
     let worn = |item: Option<&'s str>| item.map(sim::inventory::resref_of);
     use sim::inventory::slots;
+    // A creature made with nothing on its body that still wears nothing
+    // there took nothing off (`creature::Dressing`).
+    let dressing = if creature.is_some() && body.is_none() && composed(slots::BODY).is_none() {
+        asset_odyssey::creature::Dressing::AsMade
+    } else {
+        asset_odyssey::creature::Dressing::Changed
+    };
+    let guise = |appearance, head| Worn {
+        appearance,
+        armour: body,
+        dressing,
+        head,
+        headgear,
+        aligned,
+    };
+    if let Some(row) = row {
+        return Some(guise(row, look.head));
+    }
+    // A player's own body is the wardrobe's to dress (`wardrobe`).
+    let index = creature?;
+    // On the arrival frame or tick 0 before the scripts have gathered the new
+    // module's creatures into `snapshot.goods`, `snapshot.worn` is still empty
+    // for every non-party NPC. Skip comparing against `composed` until `goods`
+    // reflects this module so we don't fire spurious `wearing None` disguise
+    // reloads for every clothed NPC on module entry.
+    let awaiting_goods = snapshot.world_fade_in == sim::WorldFadeIn::AfterArrival
+        || (snapshot.tick == 0
+            && !snapshot
+                .goods
+                .items
+                .iter()
+                .any(|(_, item)| item.holder == entity.id.0));
+    if awaiting_goods {
+        return None;
+    }
     let redressed = !same_item(worn(body), composed(slots::BODY))
         || !same_item(worn(headgear), composed(slots::HEAD))
         || drawn(index).is_some_and(|was| was != aligned);
@@ -1200,6 +1255,15 @@ fn track_disguises(
             Kind::Avatar(_) | Kind::Object(ObjectKind::Creature, _)
         )
     }) {
+        // Departing creatures (`DestroyObject(..., bNoFade = FALSE)`) have
+        // already left `snapshot.goods`, so skip re-evaluating `guise` and
+        // keep any already-loaded guise until they finish fading out.
+        if snapshot.get(entity.id).is_none() {
+            if made.worn.contains_key(&entity.id) {
+                made.wearing.push(entity.id);
+            }
+            continue;
+        }
         let Some(worn) = guise(snapshot, (objects, level), entity, hidden, &drawn) else {
             continue;
         };
@@ -1278,6 +1342,15 @@ fn track_disguises(
     }
 }
 
+/// The archives of the module whose own template `item` is
+/// (`sim::inventory::module_of`), opened from `installer`. There are none
+/// for an item that is not a module's own, or for a module that does not
+/// open.
+fn owner_of(installer: Option<&Installer>, item: Option<&str>) -> Option<Resolver> {
+    let module = sim::inventory::module_of(item?)?;
+    installer?.resolver(module).ok()
+}
+
 /// The first of `names`' modules (each one's resolver opened the first time
 /// it is asked) that `has` the template, else the first (its refusal is
 /// noted).
@@ -1348,10 +1421,11 @@ fn track_props(
     made: &mut Made,
     (snapshot, objects, level): (&sim::Snapshot, &Instances, &sim::Level),
     (scene, root): (&mut LoadedScene, Entity),
-    (assets, commands, animated): (
+    (assets, commands, animated, transforms): (
         &mut ModelAssets,
         &mut Commands,
         &mut crate::scene::AnimatedMaterials,
+        &mut Query<&mut Transform>,
     ),
 ) {
     let present: BTreeMap<u32, (&EntityState, &Spawned)> = snapshot
@@ -1378,36 +1452,70 @@ fn track_props(
         made.depart_prop(index, scene, commands);
     }
     made.props_loading
-        .retain(|index, (template, _)| same(index, template));
+        .retain(|index, loading| same(index, &loading.template));
     for (&index, &(entity, spawned)) in &present {
-        if !made.props.contains_key(&index) && !made.props_loading.contains_key(&index) {
+        if let Some(drawn) = made.props.get_mut(&index) {
+            if (drawn.yaw - spawned.yaw).abs() > 1e-3 {
+                drawn.yaw = spawned.yaw;
+                let facing = spawned.yaw.to_radians();
+                if let Some((prop_root, models)) = &drawn.models {
+                    if let Some(placed) = scene.models.get_mut(models.start) {
+                        placed.facing = facing;
+                    }
+                    if let Ok(mut transform) = transforms.get_mut(*prop_root) {
+                        transform.rotation = Quat::from_rotation_z(facing);
+                    }
+                }
+            }
+        } else if !made.props_loading.contains_key(&index) {
             let task = made.load_prop(
                 (index, &spawned.template, entity.position, spawned.yaw),
                 level,
             );
-            made.props_loading
-                .insert(index, (spawned.template.clone(), task));
+            made.props_loading.insert(
+                index,
+                PropLoading {
+                    template: spawned.template.clone(),
+                    yaw: spawned.yaw,
+                    task,
+                },
+            );
         }
     }
     let done: Vec<u32> = made
         .props_loading
         .iter()
-        .filter(|(_, (_, task))| task.is_finished())
+        .filter(|(_, loading)| loading.task.is_finished())
         .map(|(&index, _)| index)
         .collect();
     for index in done {
-        let Some((template, task)) = made.props_loading.remove(&index) else {
+        let Some(PropLoading {
+            template,
+            mut yaw,
+            task,
+        }) = made.props_loading.remove(&index)
+        else {
             continue;
         };
         let Some(read) = block_on(poll_once(task)) else {
             continue;
         };
         let models = match read {
-            Ok(prop) => Some(Made::spawn_prop(
-                prop,
-                (scene, root),
-                (assets, commands, animated),
-            )),
+            Ok(mut prop) => {
+                if let Some(&(_, spawned)) = present.get(&index)
+                    && (spawned.yaw - yaw).abs() > 1e-3
+                {
+                    yaw = spawned.yaw;
+                    if let Some(placed) = prop.models.first_mut() {
+                        placed.facing = yaw.to_radians();
+                    }
+                }
+                Some(Made::spawn_prop(
+                    prop,
+                    (scene, root),
+                    (assets, commands, animated),
+                ))
+            }
             Err(error) => {
                 made.notes.push(format!("#{index} {error}"));
                 None
@@ -1421,7 +1529,14 @@ fn track_props(
                 "not drawn"
             }
         );
-        made.props.insert(index, PropDrawn { template, models });
+        made.props.insert(
+            index,
+            PropDrawn {
+                template,
+                yaw,
+                models,
+            },
+        );
     }
 }
 
@@ -1570,6 +1685,7 @@ fn track_mines(
             index,
             PropDrawn {
                 template: model,
+                yaw: 0.0,
                 models,
             },
         );
@@ -1703,7 +1819,14 @@ fn track_floor(
                 "not drawn"
             }
         );
-        made.floor.insert(id, PropDrawn { template, models });
+        made.floor.insert(
+            id,
+            PropDrawn {
+                template,
+                yaw: 0.0,
+                models,
+            },
+        );
     }
 }
 
@@ -1735,4 +1858,19 @@ pub fn light_mines(
         }
         !found
     });
+}
+
+/// Drops saber-textured blade/slash planes from a weapon placed on the floor
+/// (`load_floor_item`) so dropped lightsabers and modded vibroweapons with
+/// `FLAG_SABER` slash planes lie unlit on the ground.
+fn strip_floor_saber_planes(ir: &mut asset_odyssey::model::ModelIr) {
+    let textures: Vec<String> = ir.saber_textures().map(str::to_string).collect();
+    if !textures.is_empty() {
+        ir.meshes.retain(|mesh| {
+            !mesh
+                .texture
+                .as_ref()
+                .is_some_and(|texture| textures.contains(texture))
+        });
+    }
 }

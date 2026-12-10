@@ -80,6 +80,7 @@ fn job(base: &Arc<Snapshot>, level: &Level, full_from: u64, generation: u64) -> 
         generation,
         base: base.clone(),
         level: level.clone(),
+        rules: Arc::new(sim::RuleBook::defaults()),
         worked: Some(worked),
         seat,
         own_id: base.body(seat).map(|entity| entity.id),
@@ -90,6 +91,7 @@ fn job(base: &Arc<Snapshot>, level: &Level, full_from: u64, generation: u64) -> 
         to: base.tick + DEPTH,
         rate,
         full_from,
+        spare: None,
         die: false,
     }
 }

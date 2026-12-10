@@ -6,13 +6,18 @@
 //! (`seen`).
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use bevy::prelude::Resource;
 
 /// The panic's report in a run's folder.
 pub const CRASH: &str = "crash.txt";
+/// Persisted breadcrumbs snapshot for runs killed without triggering the panic hook.
+pub const BREADCRUMBS: &str = "breadcrumbs.txt";
+/// Main-thread stall report written by the hang watchdog when updates stop.
+pub const HANG: &str = "hang.txt";
 /// Written when a run ends through the app's exit.
 pub const ENDED: &str = "ended";
 /// Written once the player was told about the run's end.
@@ -111,10 +116,32 @@ pub fn set_adapter(adapter: &str) {
     }
 }
 
+/// What the run learned on its way that a crash and a report carry, a line
+/// each (`note_fact`).
+static LEARNED: Mutex<String> = Mutex::new(String::new());
+
+/// Adds a line to the facts a crash and a bug report carry, such as a
+/// graphics feature that failed and why.
+pub fn note_fact(line: &str) {
+    if let Ok(mut learned) = LEARNED.lock() {
+        learned.push_str(line);
+        learned.push('\n');
+    }
+    if let Ok(mut hooked) = HOOKED.lock()
+        && let Some((_, facts)) = hooked.as_mut()
+    {
+        facts.push_str(line);
+        facts.push('\n');
+    }
+}
+
 /// The facts of this build and machine a crash and a report carry.
 pub fn facts() -> String {
+    let learned = LEARNED
+        .lock()
+        .map_or_else(|_| String::new(), |learned| learned.clone());
     format!(
-        "kjk {} ({})\nos {} {}\n",
+        "kjk {} ({})\nos {} {}\n{learned}",
         env!("KJK_VERSION"),
         env!("KJK_GIT_SHA"),
         std::env::consts::OS,
@@ -136,16 +163,22 @@ pub fn install_hook(folder: PathBuf, facts: String) {
     if !first {
         return;
     }
+    native::install();
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        if CAUGHT.with(|caught| caught.borrow().is_some()) {
+            let said = format!(
+                "{} at {}",
+                panic_text(info.payload()),
+                info.location()
+                    .map_or_else(|| "an unknown place".into(), ToString::to_string)
+            );
+            CAUGHT.with(|caught| *caught.borrow_mut() = Some(Some(said)));
+            return;
+        }
         let hooked = HOOKED.try_lock().ok().and_then(|hooked| hooked.clone());
         if let Some((folder, facts)) = hooked {
-            let message = info
-                .payload()
-                .downcast_ref::<&str>()
-                .map(|text| (*text).to_owned())
-                .or_else(|| info.payload().downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "a panic with no message".into());
+            let message = panic_text(info.payload());
             let location = info
                 .location()
                 .map_or_else(|| "unknown".into(), ToString::to_string);
@@ -176,22 +209,56 @@ pub fn install_hook(folder: PathBuf, facts: String) {
             if let Err(error) = written {
                 eprintln!("cannot write {}: {error}", folder.join(CRASH).display());
             }
-            // A Mac shows a dialog only from its main thread, and the render
-            // world may run on another. It tells the player on the next
-            // start (`notice`).
-            if lost.is_some() && cfg!(not(target_os = "macos")) {
-                tell_player();
+            if lost.is_some() {
+                default(info);
+                end_process();
             }
         }
         default(info);
     }));
 }
 
-/// What the player is told when the graphics driver stopped responding.
-pub const DRIVER_STOPPED: &str = "The graphics driver stopped responding, so kjk had to close. Updating the graphics driver may fix this. If it happens again, set Shadows to Low or Off in the options.";
+thread_local! {
+    /// Set while `catch_panic` runs work on this thread. The inner value is
+    /// the caught panic's message and place, once the hook has seen it.
+    static CAUGHT: std::cell::RefCell<Option<Option<String>>> =
+        const { std::cell::RefCell::new(None) };
+}
 
-/// What the main menu says once after a run that ended that way. `{report}`
-/// is the key bound to the bug report.
+/// A panic's message, or a note that it has none.
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic with no message".into())
+}
+
+/// Runs `work` and turns a panic inside it into an error. The error holds
+/// the panic's message and the place in the source where it happened. A
+/// caught panic writes no `crash.txt`, because the game goes on without the
+/// work. The caller logs the error.
+pub fn catch_panic<R>(work: impl FnOnce() -> R) -> Result<R, String> {
+    CAUGHT.with(|caught| *caught.borrow_mut() = Some(None));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+    let said = CAUGHT.with(|caught| caught.borrow_mut().take().flatten());
+    result.map_err(|payload| said.unwrap_or_else(|| panic_text(&*payload)))
+}
+
+/// Ends the process at once, once the render device is lost. The other
+/// threads are not waited for. A lost device can make every later call into
+/// the driver hang, for example after the computer wakes from sleep, and the
+/// window would then stay on the screen and ignore all input. A dialog is not
+/// shown, because it could open behind a borderless window. The main menu
+/// tells the player what happened on the next start (`notice`).
+fn end_process() -> ! {
+    use std::io::Write;
+    let _ = std::io::stderr().flush();
+    std::process::exit(1)
+}
+
+/// What the main menu says once after a run that ended because the graphics
+/// driver stopped responding. `{report}` is the key bound to the bug report.
 pub const DRIVER_NOTICE: &str = "kjk closed last time because the graphics driver stopped responding. Updating the graphics driver may fix this. If it happens again, set Shadows to Low or Off in the options. Press {report} to create a bug report.";
 
 /// How `crash.txt` begins when the render device was lost. The notice looks
@@ -200,18 +267,6 @@ const LOST_MARK: &str = "the graphics driver stopped responding (render device l
 
 /// The driver's reason, once the render device was lost (`watch_device`).
 static LOST: Mutex<Option<String>> = Mutex::new(None);
-
-/// Whether the player was told already, by the panic hook or by
-/// `end_on_lost_device`.
-static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Whether this run is a player's, who is shown a dialog (`PlayerRun`).
-static PLAYER_DIALOG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Makes a lost render device show a dialog in this run (a player's).
-pub fn dialog_on_lost_device(player: PlayerRun) {
-    PLAYER_DIALOG.store(player.0, std::sync::atomic::Ordering::Relaxed);
-}
 
 /// Records that the render device was lost, and why.
 pub fn lose_device(reason: String) {
@@ -235,33 +290,120 @@ pub fn lost_device_in(folder: &Path) -> bool {
     std::fs::read_to_string(folder.join(CRASH)).is_ok_and(|text| text.contains(LOST_MARK))
 }
 
-/// Shows `DRIVER_STOPPED` in a dialog, once, in a player's run.
-fn tell_player() {
-    use std::sync::atomic::Ordering;
-    if !PLAYER_DIALOG.load(Ordering::Relaxed) || TOLD.swap(true, Ordering::Relaxed) {
-        return;
-    }
-    rfd::MessageDialog::new()
-        .set_title("kjk")
-        .set_description(DRIVER_STOPPED)
-        .set_level(rfd::MessageLevel::Error)
-        .show();
+/// Ends the game when the render device is lost. Bevy's own callback for a
+/// lost device is replaced by `watch_device`, which writes the report and
+/// ends the process before anything calls the driver again.
+pub struct DeviceLostPlugin;
+
+/// How long the main thread must fail to tick before the hang watchdog writes
+/// `hang.txt` into the run folder.
+const HANG_THRESHOLD: Duration = Duration::from_secs(15);
+const WATCHDOG_POLL: Duration = Duration::from_secs(2);
+
+static WATCHDOG_EPOCH: OnceLock<Instant> = OnceLock::new();
+/// Monotonic ms of the last main-thread `Update` tick, or `0` before the first
+/// `Update` has run (so slow cold startup never triggers a false hang report).
+static LAST_HEARTBEAT_MS: AtomicU64 = AtomicU64::new(0);
+static WATCHDOG_STOP: AtomicBool = AtomicBool::new(false);
+static WATCHDOG_STARTED: AtomicBool = AtomicBool::new(false);
+
+fn now_epoch_ms() -> u64 {
+    let epoch = WATCHDOG_EPOCH.get_or_init(Instant::now);
+    epoch.elapsed().as_millis().min(u64::MAX as u128) as u64
 }
 
-/// Ends the game when the render device is lost. Bevy's own callback for a
-/// lost device is replaced by `watch_device`, which records the loss for
-/// the panic hook. A loss that no panic follows ends the game here, with
-/// the same report.
-pub struct DeviceLostPlugin;
+/// Records that the main thread is alive on this frame (`>= 1` so `0` stays
+/// reserved for "not yet armed").
+pub fn heartbeat() {
+    LAST_HEARTBEAT_MS.store(now_epoch_ms().max(1), Ordering::Relaxed);
+}
+
+/// Starts a lightweight background watchdog thread for interactive player runs
+/// that periodically persists `breadcrumbs.txt` off the main thread and writes
+/// `hang.txt` (with breadcrumbs and render facts) if the main thread stops
+/// ticking for `HANG_THRESHOLD` after the first `Update` has run.
+pub fn start_watchdog(folder: PathBuf) {
+    WATCHDOG_STOP.store(false, Ordering::Relaxed);
+    LAST_HEARTBEAT_MS.store(0, Ordering::Relaxed);
+    if WATCHDOG_STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("kjk-hang-watchdog".into())
+        .spawn(move || {
+            let mut stalled_since_beat: Option<u64> = None;
+            let mut last_crumbs = String::new();
+            while !WATCHDOG_STOP.load(Ordering::Relaxed) {
+                std::thread::sleep(WATCHDOG_POLL);
+                if WATCHDOG_STOP.load(Ordering::Relaxed) {
+                    break;
+                }
+                if let Some(current) = crumbs() {
+                    let text = current.to_string();
+                    if text != last_crumbs {
+                        // Update `last_crumbs` unconditionally so a read-only
+                        // or full disk never causes a retry storm.
+                        let _ = store::write_atomically(&folder.join(BREADCRUMBS), text.as_bytes());
+                        last_crumbs = text;
+                    }
+                }
+                let beat = LAST_HEARTBEAT_MS.load(Ordering::Relaxed);
+                if beat == 0 {
+                    // Still in cold startup before the first `Update` frame.
+                    continue;
+                }
+                let elapsed_ms = now_epoch_ms().saturating_sub(beat);
+                if elapsed_ms >= HANG_THRESHOLD.as_millis() as u64 {
+                    if stalled_since_beat != Some(beat) {
+                        stalled_since_beat = Some(beat);
+                        let secs = elapsed_ms as f64 / 1000.0;
+                        bevy::log::warn!(
+                            target: "hang",
+                            stalled_secs = secs,
+                            "main thread unresponsive for {secs:.1} s; writing {HANG}"
+                        );
+                        let crumbs = crumbs()
+                            .map_or_else(|| "breadcrumbs: unavailable\n".into(), |c| c.to_string());
+                        let text = format!(
+                            "main thread stalled for {secs:.1} s\n\n{}\n{crumbs}",
+                            with_render_facts(&facts()),
+                        );
+                        let _ = store::write_atomically(&folder.join(HANG), text.as_bytes());
+                    }
+                } else if let Some(prev_beat) = stalled_since_beat.take() {
+                    let secs = beat.saturating_sub(prev_beat) as f64 / 1000.0;
+                    bevy::log::warn!(
+                        target: "hang",
+                        stalled_secs = secs,
+                        "main thread recovered after {secs:.1} s stall"
+                    );
+                }
+            }
+            WATCHDOG_STARTED.store(false, Ordering::Release);
+        });
+    if spawned.is_err() {
+        WATCHDOG_STARTED.store(false, Ordering::Release);
+    }
+}
+
+/// Stops the hang watchdog during normal shutdown.
+pub fn stop_watchdog() {
+    WATCHDOG_STOP.store(true, Ordering::Relaxed);
+}
+
+/// Updates the main-thread heartbeat every frame (zero disk I/O).
+fn heartbeat_system() {
+    heartbeat();
+}
 
 impl bevy::app::Plugin for DeviceLostPlugin {
     fn build(&self, app: &mut bevy::app::App) {
-        app.add_systems(bevy::app::First, end_on_lost_device);
+        app.add_systems(bevy::app::Update, heartbeat_system);
     }
 
     fn finish(&self, app: &mut bevy::app::App) {
         if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
-            render_app.add_systems(bevy::render::RenderStartup, watch_device);
+            render_app.add_systems(bevy::render::RenderStartup, (watch_device, hold_queue));
             #[cfg(feature = "probes")]
             render_app.add_systems(bevy::render::Render, probe_lose_device);
         }
@@ -269,51 +411,83 @@ impl bevy::app::Plugin for DeviceLostPlugin {
 }
 
 /// Replaces Bevy's callback for a lost device, which it set as it made the
-/// device. Bevy's callback logs the loss and quits at the next frame's extract, but
-/// the render systems still run before that and panic on the first buffer
-/// they write. This one logs the loss too, and records it before any of
-/// that, so the panic's report and the player are told what happened.
+/// device. Bevy's callback logs the loss and quits at the next frame's
+/// extract. The render systems still run before that, and they call into a
+/// driver that may no longer answer. This one writes `crash.txt` and ends
+/// the process at once. A device that the game destroys itself, as it quits,
+/// is not a loss.
 fn watch_device(device: bevy::prelude::Res<bevy::render::renderer::RenderDevice>) {
     device
         .wgpu_device()
-        .set_device_lost_callback(|reason, text| on_device_lost(format!("{reason:?} {text}")));
+        .set_device_lost_callback(|reason, text| {
+            if reason == wgpu::DeviceLostReason::Destroyed {
+                bevy::log::info!("the render device was destroyed: {text}");
+                return;
+            }
+            on_device_lost(format!("{reason:?} {text}"));
+        });
 }
 
-fn on_device_lost(reason: String) {
+/// How long the game waits for the graphics card to finish its last frames
+/// as it closes (`QueueAtExit`).
+const EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The render queue, held so that the game closes without a crash when the
+/// graphics card has not finished its last frames.
+///
+/// As the render world is dropped, wgpu waits up to 6.3 seconds for the last
+/// frame the game sent, and then panics if the frame is still not done. On
+/// macOS this happens when the game closes while its window is hidden behind
+/// another app: about two closes in five ended in that panic. The resource
+/// holds its own handle to the queue. When it is dropped, it waits up to
+/// `EXIT_WAIT` for the graphics card. If the card finishes, the handle is let
+/// go and wgpu closes the queue as usual. If it does not, the handle is never
+/// let go, so wgpu never closes the queue and never panics. The program ends
+/// right after, and the system frees what the queue kept.
+#[derive(bevy::prelude::Resource)]
+struct QueueAtExit(Option<(wgpu::Device, wgpu::Queue)>);
+
+fn hold_queue(
+    mut commands: bevy::prelude::Commands,
+    device: bevy::prelude::Res<bevy::render::renderer::RenderDevice>,
+    queue: bevy::prelude::Res<bevy::render::renderer::RenderQueue>,
+) {
+    let held = (device.wgpu_device().clone(), (**queue).clone());
+    commands.insert_resource(QueueAtExit(Some(held)));
+}
+
+impl Drop for QueueAtExit {
+    fn drop(&mut self) {
+        let Some((device, queue)) = self.0.take() else {
+            return;
+        };
+        let waited = device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(EXIT_WAIT),
+        });
+        if let Err(error) = waited {
+            bevy::log::warn!(
+                "the graphics card did not finish its last frames within {} s as the game \
+                 closed ({error}), so the game leaves the render queue open",
+                EXIT_WAIT.as_secs()
+            );
+            std::mem::forget(queue);
+        }
+    }
+}
+
+fn on_device_lost(reason: String) -> ! {
     bevy::log::error!("Caught DeviceLost error: {reason}");
     bevy::log::error!("{}", crate::render_facts::text());
-    lose_device(reason);
-}
-
-/// `facts` with the render facts of the last frames below them
-/// (`render_facts`), for the crash of a lost render device.
-pub fn with_render_facts(facts: &str) -> String {
-    format!("{facts}{}", crate::render_facts::text())
-}
-
-/// Ends the game once the render device is lost, with `crash.txt` and the
-/// dialog, unless a panic did so first.
-fn end_on_lost_device(
-    folder: Option<bevy::prelude::Res<console::RunFolder>>,
-    mut exit: bevy::prelude::MessageWriter<bevy::app::AppExit>,
-    mut ended: bevy::prelude::Local<bool>,
-) {
-    let Some(reason) = device_lost().filter(|_| !*ended) else {
-        return;
-    };
-    *ended = true;
+    lose_device(reason.clone());
     bevy::log::error!("the render device was lost, so the game ends");
-    if let Some(folder) = folder
-        && !folder.0.join(CRASH).exists()
+    let hooked = HOOKED.try_lock().ok().and_then(|hooked| hooked.clone());
+    if let Some((folder, facts)) = hooked
+        && !folder.join(CRASH).exists()
     {
-        let facts = HOOKED
-            .try_lock()
-            .ok()
-            .and_then(|hooked| hooked.as_ref().map(|(_, facts)| facts.clone()))
-            .unwrap_or_else(facts);
         let thread = std::thread::current();
         if let Err(error) = write_crash(
-            &folder.0,
+            &folder,
             &lost_line(&reason),
             "the render device",
             thread.name().unwrap_or("unnamed"),
@@ -321,11 +495,16 @@ fn end_on_lost_device(
             &with_render_facts(&facts),
             crumbs().as_ref(),
         ) {
-            bevy::log::error!("cannot write {}: {error}", folder.0.join(CRASH).display());
+            eprintln!("cannot write {}: {error}", folder.join(CRASH).display());
         }
     }
-    tell_player();
-    exit.write(bevy::app::AppExit::error());
+    end_process()
+}
+
+/// `facts` with the render facts of the last frames below them
+/// (`render_facts`), for the crash of a lost render device.
+pub fn with_render_facts(facts: &str) -> String {
+    format!("{facts}{}", crate::render_facts::text())
 }
 
 /// What the player is told when the only graphics adapter that Vulkan,
@@ -376,14 +555,10 @@ pub fn refuse_software_adapter(
 }
 
 /// `KJK_LOSE_DEVICE=N` (probes only): loses the render device on the render
-/// world's Nth frame, as a driver that stops responding loses it. wgpu then
-/// calls the callback at once and makes the device invalid. Here the
-/// callback is called first, and destroying the device makes it invalid.
+/// world's Nth frame, as a driver that stops responding loses it: the
+/// callback that wgpu calls then runs, and it ends the process.
 #[cfg(feature = "probes")]
-fn probe_lose_device(
-    device: bevy::prelude::Res<bevy::render::renderer::RenderDevice>,
-    mut frames: bevy::prelude::Local<u32>,
-) {
+fn probe_lose_device(mut frames: bevy::prelude::Local<u32>) {
     let Some(at) = std::env::var("KJK_LOSE_DEVICE")
         .ok()
         .and_then(|value| value.parse::<u32>().ok())
@@ -394,7 +569,6 @@ fn probe_lose_device(
     if *frames == at {
         bevy::log::warn!("KJK_LOSE_DEVICE: the render device is lost");
         on_device_lost("Unknown KJK_LOSE_DEVICE".into());
-        device.wgpu_device().destroy();
     }
 }
 
@@ -440,6 +614,29 @@ pub fn unexpected_end(runs: &Path, current: &Path) -> Option<PathBuf> {
             && !folder.join(SEEN).exists()
             && (folder.join(CRASH).exists() || !folder.join(ENDED).exists())
     })
+}
+
+/// The immediately preceding player's run in `runs` strictly older than
+/// `before` that crashed or never ended and was not yet `SEEN`. Stops as soon
+/// as a cleanly ended player run is encountered so an unrelated crash from
+/// earlier sessions is never attached.
+pub fn earlier_unexpected_end(runs: &Path, before: &Path) -> Option<PathBuf> {
+    let mut folders = run_folders(runs);
+    folders.sort();
+    for folder in folders.into_iter().rev() {
+        if folder.as_path() >= before || !folder.join(PLAYER).exists() {
+            continue;
+        }
+        let crashed_or_killed = folder.join(CRASH).exists() || !folder.join(ENDED).exists();
+        if !crashed_or_killed {
+            // A clean exit separates `before` from any older failures.
+            return None;
+        }
+        if !folder.join(SEEN).exists() {
+            return Some(folder);
+        }
+    }
+    None
 }
 
 /// What the main menu says once after a player's run that crashed or was
@@ -534,6 +731,7 @@ pub(crate) fn kept(mut folders: Vec<PathBuf>, keep: usize, now: SystemTime) -> V
     crashed
 }
 
+pub mod native;
 #[cfg(feature = "probes")]
 mod probes;
 #[cfg(feature = "probes")]

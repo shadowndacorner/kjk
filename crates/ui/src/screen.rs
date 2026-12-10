@@ -19,6 +19,16 @@
 //!   them.
 //! - A list whose rows roll (the credits) rises with the frames' time; the
 //!   screen hears when its last row has gone.
+//! - A screen may move in or out (`Screen::motion`, the graphics menu's
+//!   datapad). While it moves, the stack takes no click or pointer move for
+//!   it. A key pressed while it arrives is kept and handled once the move
+//!   ends. A key pressed while it leaves for the screen under it is kept,
+//!   and that screen handles it once the move ends. A key pressed while it
+//!   leaves for play is dropped. A press of a control by its name made
+//!   while the screen leaves goes with the screen. Kept keys are handled
+//!   one a frame, before any press, and a click while they are handled is
+//!   dropped. A press waits for the next frame once a key, a click or
+//!   another press has opened or closed a screen.
 //! - A double click on a list's row presses the screen's button for it
 //!   (`Screen::primary`).
 //! - The controls sound as K1's (`GuiSound`): a click clicks, the focus
@@ -30,12 +40,14 @@ use fmt_odyssey::gui::{Control, Gui, Kind, Rect};
 
 use crate::assets::Assets;
 use crate::draw::{
-    DrawList, MenuWidth, Quad, Sizing, SmallFonts, TextScale, Textures, fit, image_aspect, sized,
-    window_to_layout,
+    DrawList, MenuWidth, Quad, Sizing, SmallFonts, TextScale, Textures, fit, fit_placed,
+    image_aspect, sized, window_to_layout,
 };
 use crate::edit::EditBox;
 use crate::input::{Key, UiInput};
 use crate::intent::{GuiSound, Intent};
+use crate::layout_files::Dock;
+use crate::motion::{Motion, Move};
 use crate::paint::{
     ControlState, Hint, ListView, Painter, Palette, arrow_at, flow_cell_at, proto_height,
     row_height, rows_that_fit,
@@ -48,6 +60,22 @@ use crate::vm::ViewModel;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ScreenId(pub &'static str);
 
+/// How a list box responds to pointer hover and clicks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ListMode {
+    /// Click-to-select list (saves, inventory, store, journal, equip items,
+    /// chargen feats): hovering washes the row without changing selection;
+    /// clicking selects it; double-clicking or primary button commits.
+    #[default]
+    Select,
+    /// Instant hover-follows-highlight list (dialog replies, container loot,
+    /// computer terminal, key mapping, options): hovering moves highlight and
+    /// sounds Entered; single click activates immediately.
+    Instant,
+    /// Display/scroll-only list: pointer hover does not alter selection.
+    Scroll,
+}
+
 /// One KOTOR layout and what its controls mean.
 pub trait Screen: Send + Sync {
     fn id(&self) -> ScreenId;
@@ -57,16 +85,21 @@ pub trait Screen: Send + Sync {
     fn state(&self, _control: &Control, _vm: &ViewModel) -> ControlState {
         ControlState::default()
     }
+    /// How the list box `list` responds to pointer hover and clicks.
+    fn list_mode(&self, _list: &str) -> ListMode {
+        ListMode::Select
+    }
     /// A control was activated.
     fn press(&mut self, tag: &str, vm: &ViewModel, out: &mut Vec<Intent>);
     /// A list box's row was activated.
     fn row(&mut self, _list: &str, _index: usize, _vm: &ViewModel, _out: &mut Vec<Intent>) {}
-    /// A list box's cursor moved to `index` (what the screen's buttons act
-    /// on).
-    fn pointed(&mut self, _list: &str, _index: usize, _vm: &ViewModel) {}
-    /// A list box's cursor moved to cell `cell` of row `index`, a chain
-    /// row's (heard after `pointed`).
-    fn cell(&mut self, _list: &str, _index: usize, _cell: usize, _vm: &ViewModel) {}
+    /// A list box's selected row changed to `index`.
+    fn select(&mut self, _list: &str, _index: usize, _vm: &ViewModel) {}
+    /// A list box's selected cell changed to `cell` of row `index`.
+    fn select_cell(&mut self, _list: &str, _index: usize, _cell: usize, _vm: &ViewModel) {}
+    /// The pointer hovered cell `cell` of row `index` in a chain list without
+    /// changing its chosen selection.
+    fn hover_cell(&mut self, _list: &str, _index: usize, _cell: usize, _vm: &ViewModel) {}
     /// A click, before the stack acts on it; true when the screen took it
     /// (a line that a click skips).
     fn clicked(&mut self, _vm: &ViewModel, _out: &mut Vec<Intent>) -> bool {
@@ -103,6 +136,11 @@ pub trait Screen: Send + Sync {
     fn cancels(&self) -> bool {
         false
     }
+    /// The button whose words the pad's hint for Back shows, when Back does
+    /// what that button does. None shows Back or Cancel (`cancels`).
+    fn back_button(&self) -> Option<&str> {
+        None
+    }
     /// The button a pad's Menu presses: its OK, Done or Accept; none found
     /// (`ACCEPTS`), Menu closes it as Back does.
     fn accept(&self) -> Option<&str> {
@@ -128,7 +166,7 @@ pub trait Screen: Send + Sync {
         None
     }
     /// Whether the list `list` chooses its row as the cursor moves to it
-    /// (`pointed`: the save picked): Activate on a row then does its
+    /// (`select`: the save picked): Activate on a row then does its
     /// primary (Load), as a double click does, not choose it again.
     fn activates_primary(&self, _list: &str) -> bool {
         false
@@ -172,6 +210,11 @@ pub trait Screen: Send + Sync {
     fn under(&self) -> Option<&str> {
         None
     }
+    /// The window's size in pixels, each frame before the stack loads the
+    /// screen's layout. A screen that draws another layout in a window of
+    /// another shape (the graphics menu, which leaves its datapad on a 4:3
+    /// window) changes what `layout` gives here.
+    fn window(&mut self, _window: (f32, f32), _vm: &ViewModel) {}
     /// Adjusts the layout once it is loaded (a box grown for its text).
     fn shape(&self, _gui: &mut Gui) {}
     /// True when the screen's view changed what `shape` makes (the action
@@ -218,6 +261,13 @@ pub trait Screen: Send + Sync {
     fn focus_to(&mut self, _vm: &ViewModel) -> Option<String> {
         None
     }
+    /// Whether the control `tag`, which is shown and enabled, may take the
+    /// focus (from the keys, the pad or the pointer) and be pressed. False
+    /// for a control that only shows something (the opponent's cards at the
+    /// pazaak table), or one the player must not press by accident now.
+    fn takes_focus(&self, _tag: &str, _vm: &ViewModel) -> bool {
+        true
+    }
     /// A rolling list's last row has gone (`ListView::roll`); heard each
     /// frame from then on.
     fn rolled(&mut self, _list: &str, _out: &mut Vec<Intent>) {}
@@ -241,6 +291,79 @@ pub trait Screen: Send + Sync {
     fn grown(&self) -> Vec<(&'static str, Grow)> {
         Vec::new()
     }
+    /// The stack opened it, `over` another screen or over nothing (a
+    /// console's `ui open`, a catalogue's story).
+    fn opened(&mut self, _over: bool) {}
+    /// What the player chose earlier in this visit to the menus. The stack
+    /// gives it when the screen opens and each frame before `window`.
+    fn recall(&mut self, _visit: &Visit) {}
+    /// Moves the screen's move in or out on by `dt` seconds, while it is
+    /// the top screen, and pushes into `out` what the screen does once the
+    /// move ends (closing itself).
+    fn advance(&mut self, _dt: f32, _out: &mut Vec<Intent>) {}
+    /// How the screen is drawn this frame while it moves in or out
+    /// (`crate::motion`). None while it stands still. The stack takes no
+    /// input for it while it moves.
+    fn motion(&self) -> Option<Motion> {
+        None
+    }
+}
+
+/// What the player chose earlier in one visit to the menus, from the first
+/// screen opened to the last one closed, for each screen by its name. The
+/// stack forgets the pages chosen when the last screen closes. The tabs
+/// last until the game closes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Visit {
+    /// The screens whose full-screen page the player chose over their
+    /// datapad (`screens::graphics`).
+    pages: std::collections::BTreeSet<&'static str>,
+    /// The tab that was open last on each screen with tabs.
+    tabs: std::collections::BTreeMap<&'static str, usize>,
+}
+
+impl Visit {
+    /// Whether the player chose `screen`'s full-screen page over its
+    /// datapad.
+    pub fn page(&self, screen: &str) -> bool {
+        self.pages.contains(screen)
+    }
+
+    /// The tab that was open last on `screen`, or its first.
+    pub fn tab(&self, screen: &str) -> usize {
+        self.tabs.get(screen).copied().unwrap_or(0)
+    }
+
+    /// Notes what the player chose on a screen (`Remembered`).
+    pub fn remember(&mut self, chose: Remembered) {
+        if chose.page {
+            self.pages.insert(chose.screen);
+        } else {
+            self.pages.remove(chose.screen);
+        }
+        if chose.tab == 0 {
+            self.tabs.remove(chose.screen);
+        } else {
+            self.tabs.insert(chose.screen, chose.tab);
+        }
+    }
+
+    /// The visit after the last screen closed: only the tabs are kept.
+    fn ended(&self) -> Visit {
+        Visit {
+            tabs: self.tabs.clone(),
+            ..Visit::default()
+        }
+    }
+}
+
+/// What the player chose on one screen in a visit to the menus
+/// (`Intent::Remember`): its full-screen page or its datapad, and its tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Remembered {
+    pub screen: &'static str,
+    pub page: bool,
+    pub tab: usize,
 }
 
 /// The pointer in a frame, as a screen that drags hears it
@@ -259,6 +382,8 @@ pub struct Pointer<'a> {
     pub press: bool,
     /// The main button is held down.
     pub held: bool,
+    /// The wheel's notches this frame, up positive.
+    pub notches: f32,
 }
 
 /// How far a control has grown beyond its extent in the layout
@@ -309,6 +434,13 @@ struct Reach {
     lines: Option<Vec<i32>>,
 }
 
+/// What the pointer is currently hovering on the top screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Hover {
+    tag: String,
+    row: Option<(usize, usize)>,
+}
+
 struct Entry {
     screen: Box<dyn Screen>,
     gui: Option<Gui>,
@@ -330,12 +462,21 @@ struct Entry {
     /// How much wider and taller `stretch` made the layout than it was
     /// read: (1, 1) when it was not stretched.
     stretch: (f32, f32),
+    /// Where its layout file places it in the window, when it says
+    /// (`layout_files::Dock`).
+    dock: Option<Dock>,
+    /// The shares of the window's width and height that a popup over a
+    /// docked screen is centred on. They are the middle of that screen's
+    /// glass, and are set at each step.
+    beside: Option<[f32; 2]>,
     /// `gui` as drawn and hit this frame, with the controls the screen
     /// grows (`Screen::grown`) at their size now; none when it grows none.
     drawn: Option<Gui>,
     /// The extent each control the screen grows has at its largest.
     largest: BTreeMap<&'static str, Rect>,
     focus: Option<String>,
+    hovered: Option<Hover>,
+    nav: bool,
     lists: BTreeMap<String, Cursor>,
     /// The last click: its control, row and cell, and when.
     clicked: Option<((String, usize, usize), f32)>,
@@ -413,11 +554,22 @@ impl Placement {
 pub struct Frame {
     /// One list per open screen, bottom first.
     pub layers: Vec<DrawList>,
+    /// A page drawn over the layers while a screen moves in or out
+    /// (`Screen::motion`): the page it arrives from, fading out, or the
+    /// screen under it it leaves for, fading in.
+    pub over: Option<DrawList>,
     pub intents: Vec<Intent>,
     /// The interface sounds this frame made (`GuiSound`), in order.
     pub sounds: Vec<GuiSound>,
     /// What did not resolve (layouts, textures, fonts).
     pub refusals: Vec<String>,
+}
+
+/// What Back did (`Stack::back`): the screens open after it, top last, and
+/// the intents it raised.
+pub struct Back {
+    pub screens: Vec<ScreenId>,
+    pub intents: Vec<Intent>,
 }
 
 pub type Factory = fn(&str, &ViewModel) -> Option<Box<dyn Screen>>;
@@ -431,14 +583,32 @@ pub struct Stack {
     pub veil_world: bool,
     /// Tags to activate next frame (the console's `ui press`).
     presses: Vec<String>,
-    /// List rows to double-click next frame (the console's `ui double`).
-    doubles: Vec<(String, usize)>,
+    /// Tags to activate later, with the stack's clock at which each is
+    /// activated (`press_at`).
+    later: Vec<(String, f32)>,
+    /// List rows to click next frame, and how many times each: once for a
+    /// click, twice for the console's `ui double`.
+    row_clicks: Vec<(String, usize, usize)>,
     /// Wheel motion not yet a whole notch (a trackpad's small steps).
     wheel: f32,
     /// The player is down (`fell`).
     down: bool,
     /// A screen as big as its frame was open after the last step.
     covered: bool,
+    /// Its frames' layers carry each control's mark (`Stack::mark_controls`).
+    marked: bool,
+    /// What the player chose in this visit to the menus (`Visit`).
+    visit: Visit,
+    /// The window's size at the last step, for a screen opened between
+    /// steps (`Screen::window`).
+    window: (f32, f32),
+    /// How the top screen moves this frame, while it moves (`Screen::motion`).
+    motion: Option<Motion>,
+    /// The keys pressed while the top screen moved, for once it stops.
+    held: Vec<Key>,
+    /// The page the top screen arrives from, as drawn the frame its move
+    /// began (`Move::Arrive`'s `from_page`).
+    before: Option<DrawList>,
 }
 
 const PULSE: f32 = 1.6;
@@ -449,6 +619,11 @@ const PULSING_LOW: f32 = 0.4;
 const PULSING_HALF: f32 = 0.75;
 /// How far a key moves a slider.
 const SLIDE: f32 = 0.05;
+/// The longest step, in seconds, that a screen moving in or out moves by
+/// in one frame (`Screen::advance`). A slow frame, such as the one that
+/// draws the world when the datapad arrives, then holds the move back
+/// rather than skipping part of it.
+const MOTION_STEP: f32 = 0.05;
 /// How dark what is under a popup gets, and the live world under the
 /// in-game screens.
 const VEIL: f32 = 0.8;
@@ -495,8 +670,43 @@ fn beneath(gui: &mut Gui, under: Gui) {
         alpha: under.alpha,
         ..Control::default()
     };
+    // Both layouts number their controls from 0, and a control's `MOVETO`
+    // links name others by that number. KOTOR 2's menu bar numbers its Map
+    // tab 14, and its options page numbers Load Game 14 too. Unless the
+    // numbers differ, the page's Up from Gameplay leads to the Map tab.
+    // `under`'s numbers move past `gui`'s, links and all.
+    let past = gui.walk().map(|control| control.id).max().unwrap_or(-1) + 1;
+    fn renumber(control: &mut Control, past: i32) {
+        let moved = |id: &mut i32| {
+            if *id >= 0 {
+                *id += past;
+            }
+        };
+        moved(&mut control.id);
+        if let Some(links) = control.moveto.as_mut() {
+            for link in [
+                &mut links.up,
+                &mut links.down,
+                &mut links.left,
+                &mut links.right,
+            ] {
+                moved(link);
+            }
+        }
+        for inner in control
+            .children
+            .iter_mut()
+            .chain(control.proto.as_deref_mut())
+            .chain(control.scrollbar.as_deref_mut())
+        {
+            renumber(inner, past);
+        }
+    }
     let mut controls = vec![root];
     controls.extend(under.controls);
+    for control in &mut controls[1..] {
+        renumber(control, past);
+    }
     for control in &mut controls {
         shift(control, dx, dy);
     }
@@ -551,13 +761,12 @@ fn popup_named(gui: &Gui, name: &str) -> bool {
 /// The popups KOTOR 2's executable centres in the window once it has
 /// stretched them (`stretch`), by their layouts' names here: the message
 /// box (its question and message layout, and the datapad's), the save
-/// name box, the resolution list, the container, the skill information box
+/// name box, the container, the skill information box
 /// and the debug menus.
 const CENTRED: &[&str] = &[
     "confirm",
     "datapad",
     "savename",
-    "optresolution",
     "container",
     "skillinfo",
     "debug",
@@ -900,6 +1109,66 @@ fn kept_in_shape(read: Rect, anchor: Rect, by: (f32, f32)) -> Rect {
     }
 }
 
+/// Where `key` moves the focus from `from` among `targets`: along the
+/// control's `MOVETO` link, else to the nearest target that way.
+fn toward<'g>(from: &Control, targets: &[&'g Control], key: Key) -> Option<&'g Control> {
+    let linked = from.moveto.map(|links| match key {
+        Key::Up => links.up,
+        Key::Down => links.down,
+        Key::Left => links.left,
+        _ => links.right,
+    });
+    if let Some(id) = linked.filter(|id| *id >= 0)
+        && let Some(to) = targets.iter().find(|control| control.id == id)
+    {
+        return Some(to);
+    }
+    let direction = match key {
+        Key::Up => [0.0, -1.0],
+        Key::Down => [0.0, 1.0],
+        Key::Left => [-1.0, 0.0],
+        _ => [1.0, 0.0],
+    };
+    let [x, y] = centre(from);
+    targets
+        .iter()
+        .filter(|control| control.tag != from.tag)
+        .filter_map(|control| {
+            let [cx, cy] = centre(control);
+            let (dx, dy) = (cx - x, cy - y);
+            let along = dx * direction[0] + dy * direction[1];
+            let across = (dx * direction[1] - dy * direction[0]).abs();
+            (along > 0.0).then_some((along + 2.0 * across, *control))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, control)| control)
+}
+
+/// A control's tag, and the tags of the controls that up, down, left and
+/// right move the focus to from it.
+pub type FocusLink = (String, [Option<String>; 4]);
+
+/// Where up, down, left and right move the focus from each of `targets`,
+/// by tag, in that order. A list box takes up and down itself row by row
+/// before these apply.
+fn links_among(targets: &[&Control]) -> Vec<FocusLink> {
+    let keys = [Key::Up, Key::Down, Key::Left, Key::Right];
+    targets
+        .iter()
+        .map(|from| {
+            let to = keys.map(|key| toward(from, targets, key).map(|to| to.tag.clone()));
+            (from.tag.clone(), to)
+        })
+        .collect()
+}
+
+/// The focus links (`links_among`) of a layout at rest: every control
+/// the focus can rest on, none hidden or disabled.
+pub fn layout_links(gui: &Gui) -> Vec<FocusLink> {
+    let targets: Vec<&Control> = gui.walk().filter(|control| focusable(control)).collect();
+    links_among(&targets)
+}
+
 fn centre(control: &Control) -> [f32; 2] {
     let e = control.extent;
     [
@@ -925,10 +1194,17 @@ impl Stack {
             palette: Palette::K1,
             veil_world: false,
             presses: Vec::new(),
-            doubles: Vec::new(),
+            later: Vec::new(),
+            row_clicks: Vec::new(),
             wheel: 0.0,
             down: false,
             covered: false,
+            marked: false,
+            visit: Visit::default(),
+            window: (1920.0, 1080.0),
+            motion: None,
+            held: Vec::new(),
+            before: None,
         }
     }
 
@@ -951,9 +1227,13 @@ impl Stack {
             text_size: 0.0,
             stretched: None,
             stretch: (1.0, 1.0),
+            dock: None,
+            beside: None,
             drawn: None,
             largest: BTreeMap::new(),
             focus: None,
+            hovered: None,
+            nav: true,
             lists: BTreeMap::new(),
             clicked: None,
             dragged: None,
@@ -963,10 +1243,37 @@ impl Stack {
 
     pub fn pop(&mut self) {
         self.entries.pop();
+        self.forget_if_closed();
     }
 
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.forget_if_closed();
+    }
+
+    /// The visit to the menus ends when the last screen closes, and what
+    /// the player chose in it is forgotten (`Visit`).
+    fn forget_if_closed(&mut self) {
+        if self.entries.is_empty() {
+            self.visit = self.visit.ended();
+            self.motion = None;
+            self.held.clear();
+            self.before = None;
+            self.later.clear();
+            self.presses.clear();
+            self.row_clicks.clear();
+        }
+    }
+
+    /// What the player chose in this visit to the menus.
+    pub fn visit(&self) -> &Visit {
+        &self.visit
+    }
+
+    /// How the top screen moves in or out this frame, while it moves
+    /// (`crate::motion`).
+    pub fn motion(&self) -> Option<Motion> {
+        self.motion
     }
 
     /// Whether a screen named `name` is open.
@@ -978,6 +1285,7 @@ impl Stack {
     /// those over them stay.
     pub fn close(&mut self, name: &str) {
         self.entries.retain(|entry| entry.screen.id().0 != name);
+        self.forget_if_closed();
     }
 
     /// The screen named `name` open when `want`, closed when not (as
@@ -998,6 +1306,8 @@ impl Stack {
         for entry in &mut self.entries {
             if entry.screen.id().0 == name {
                 entry.focus = None;
+                entry.hovered = None;
+                entry.nav = true;
                 entry.lists.clear();
             }
         }
@@ -1007,7 +1317,10 @@ impl Stack {
     /// screen.
     pub fn open(&mut self, name: &str, vm: &ViewModel) -> bool {
         match (self.factory)(name, vm) {
-            Some(screen) => {
+            Some(mut screen) => {
+                screen.opened(self.is_open());
+                screen.recall(&self.visit);
+                screen.window(self.window, vm);
                 self.push(screen);
                 true
             }
@@ -1019,8 +1332,11 @@ impl Stack {
     /// when there is no such screen.
     pub fn switch(&mut self, name: &str, vm: &ViewModel) -> bool {
         match (self.factory)(name, vm) {
-            Some(screen) => {
-                self.pop();
+            Some(mut screen) => {
+                self.entries.pop();
+                screen.opened(self.is_open());
+                screen.recall(&self.visit);
+                screen.window(self.window, vm);
                 self.push(screen);
                 true
             }
@@ -1041,12 +1357,39 @@ impl Stack {
         self.entries.iter().map(|entry| entry.screen.id())
     }
 
+    /// Each open screen's layout, bottom first, as `Frame::layers` are.
+    pub fn layouts(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().map(|entry| entry.screen.layout())
+    }
+
     pub fn is_open(&self) -> bool {
         !self.entries.is_empty()
     }
 
     pub fn focused(&self) -> Option<&str> {
-        self.entries.last()?.focus.as_deref()
+        let entry = self.entries.last()?;
+        if entry.nav {
+            entry.focus.as_deref()
+        } else {
+            entry
+                .hovered
+                .as_ref()
+                .map(|hover| hover.tag.as_str())
+                .or(entry.focus.as_deref())
+        }
+    }
+
+    pub fn hovered(&self) -> Option<&str> {
+        self.entries
+            .last()?
+            .hovered
+            .as_ref()
+            .map(|hover| hover.tag.as_str())
+    }
+
+    pub fn hovered_row(&self) -> Option<(&str, usize)> {
+        let hover = self.entries.last()?.hovered.as_ref()?;
+        Some((hover.tag.as_str(), hover.row?.0))
     }
 
     /// Whether the top screen's typing goes into an edit box (a name, an
@@ -1067,15 +1410,62 @@ impl Stack {
         entry.screen.edit(tag).map(|edit| edit.text.clone())
     }
 
-    /// Activates `tag` on the top screen next frame.
-    pub fn press(&mut self, tag: &str) {
+    /// The focus links (`links_among`) of the top screen as it is now.
+    pub fn focus_links(&self, vm: &ViewModel) -> Vec<FocusLink> {
+        let Some(entry) = self.entries.last() else {
+            return Vec::new();
+        };
+        let Some(gui) = entry.shown() else {
+            return Vec::new();
+        };
+        links_among(&entry.focusables(gui, vm))
+    }
+
+    /// Back pressed on the top screen for one frame of `quiet` input. The
+    /// stack is left as Back left it.
+    pub fn back(&mut self, assets: &mut dyn Assets, vm: &ViewModel, quiet: &UiInput) -> Back {
+        let pressed = UiInput {
+            keys: vec![Key::Back],
+            ..quiet.clone()
+        };
+        let frame = self.step(assets, vm, &pressed);
+        Back {
+            screens: self.screens().collect(),
+            intents: frame.intents,
+        }
+    }
+
+    /// Activates `tag` on the top screen next frame. With no screen open,
+    /// nothing takes the press, and it is dropped. Returns whether the press
+    /// was kept.
+    pub fn press(&mut self, tag: &str) -> bool {
+        if self.entries.is_empty() {
+            return false;
+        }
         self.presses.push(tag.to_string());
+        true
+    }
+
+    /// Activates `tag` on the top screen once `seconds` have passed. With no
+    /// screen open, the press is dropped, as `press` drops it.
+    pub fn press_after(&mut self, tag: &str, seconds: f32) -> bool {
+        if self.entries.is_empty() {
+            return false;
+        }
+        self.later.push((tag.to_string(), self.clock + seconds));
+        true
     }
 
     /// Double-clicks row `row` of the top screen's list `tag` next frame,
     /// as two clicks on it soon after each other.
     pub fn double(&mut self, tag: &str, row: usize) {
-        self.doubles.push((tag.to_string(), row));
+        self.row_clicks.push((tag.to_string(), row, 2));
+    }
+
+    /// Clicks row `row` of the top screen's list `tag` next frame, as one
+    /// click on it.
+    pub fn click_row(&mut self, tag: &str, row: usize) {
+        self.row_clicks.push((tag.to_string(), row, 1));
     }
 
     /// How the top screen shows `tag` now, before the focus.
@@ -1088,6 +1478,13 @@ impl Stack {
     /// The first row the top screen's list `tag` shows, and its cursor row.
     pub fn list_at(&self, tag: &str) -> Option<(usize, usize)> {
         let cursor = self.entries.last()?.lists.get(tag)?;
+        Some((cursor.first, cursor.row))
+    }
+
+    /// The first row shown and the cursor row of the list `tag` of the
+    /// screen at place `at` from the bottom of the stack.
+    pub fn list_at_in(&self, at: usize, tag: &str) -> Option<(usize, usize)> {
+        let cursor = self.entries.get(at)?.lists.get(tag)?;
         Some((cursor.first, cursor.row))
     }
 
@@ -1132,7 +1529,7 @@ impl Stack {
         let gui = entry.shown()?;
         let (width, height) = entry.frame(gui);
         let size = (width as f32, height as f32);
-        let at = window_to_layout(fit(input.window, size), size, input.pointer?)?;
+        let at = window_to_layout(entry.placed(input.window, size), size, input.pointer?)?;
         let at = [
             at[0] - gui.extent.left as f32,
             at[1] - gui.extent.top as f32,
@@ -1155,6 +1552,18 @@ impl Stack {
         0.2 + 0.8 * rise
     }
 
+    /// From now on each control drawn leaves a mark for a control tree
+    /// (`DrawList::marks`), as the headless renders want.
+    pub fn mark_controls(&mut self) {
+        self.marked = true;
+    }
+
+    /// What this frame's painters paint with: the palette, the pulse and
+    /// the marks (`crate::paint::Brush`).
+    pub fn brush(&self) -> crate::paint::Brush {
+        crate::paint::Brush::new(self.palette, self.pulsing(), self.marked)
+    }
+
     /// A pulsing border's alpha now (`ControlState::pulsing`): KOTOR's, 1
     /// down to 0.4 and back up, 0.75 s each way.
     pub fn pulsing(&self) -> f32 {
@@ -1165,7 +1574,43 @@ impl Stack {
 
     /// Whether a screen as big as its frame (not a popup, not one the game
     /// shows by itself) is open.
-    fn covers(&self) -> bool {
+    pub fn covers_world(&self) -> bool {
+        !self.top_docked() && self.has_full_screen()
+    }
+
+    /// How wide, in window pixels, the docked screen is in a window of
+    /// `window` pixels (`docked`). None when no screen is docked.
+    pub fn docked_width(&self, window: (f32, f32)) -> Option<f32> {
+        let entry = &self.entries[self.docked()?];
+        let (width, height) = entry.frame(entry.gui.as_ref()?);
+        let (scale, _) = fit(window, (width as f32, height as f32));
+        Some(width as f32 * scale)
+    }
+
+    /// The place in the stack of the screen docked to an edge of the window,
+    /// with the world visible beside it (`layout_files::Dock`): the top
+    /// screen, or the one under the popups on top. None when that screen
+    /// is not docked.
+    fn docked(&self) -> Option<usize> {
+        let at = self.entries.iter().rposition(|entry| {
+            entry.dock.is_some()
+                || entry.gui.as_ref().is_some_and(|gui| {
+                    let (width, height) = entry.frame(gui);
+                    gui.extent.width >= width && gui.extent.height >= height
+                })
+        })?;
+        self.entries[at].dock.is_some().then_some(at)
+    }
+
+    fn top_docked(&self) -> bool {
+        self.docked().is_some()
+    }
+
+    /// Whether a screen as big as its frame (not a popup, not one the game
+    /// shows by itself) is open. A docked top screen leaves the world in
+    /// view, and nothing under it is drawn.
+    /// Whether a screen as big as its frame is open, docked or not.
+    fn has_full_screen(&self) -> bool {
         self.entries.iter().any(|entry| {
             !entry.screen.quiet()
                 && entry.gui.as_ref().is_some_and(|gui| {
@@ -1182,7 +1627,14 @@ impl Stack {
     /// window's size or the Interface settings change. A layout is loaded
     /// again when the text size changes, with its screen's focus and its
     /// lists' cursors kept.
-    fn load(&mut self, assets: &mut dyn Assets, placed: Placement, frame: &mut Frame, prune: bool) {
+    fn load(
+        &mut self,
+        assets: &mut dyn Assets,
+        vm: &ViewModel,
+        placed: Placement,
+        frame: &mut Frame,
+        prune: bool,
+    ) {
         let sizing = assets.sizing();
         let text_size = sizing.text / sizing.pixel.max(f32::EPSILON);
         for entry in &mut self.entries {
@@ -1194,6 +1646,8 @@ impl Stack {
                 entry.gui = None;
                 entry.stretched = None;
                 entry.focus = None;
+                entry.hovered = None;
+                entry.nav = true;
                 entry.lists.clear();
                 entry.loaded = wanted;
             }
@@ -1203,6 +1657,8 @@ impl Stack {
                 entry.gui = None;
                 entry.stretched = None;
                 entry.focus = None;
+                entry.hovered = None;
+                entry.nav = true;
             }
             if entry.gui.is_some() && entry.text_size != text_size {
                 entry.gui = None;
@@ -1210,8 +1666,8 @@ impl Stack {
             }
             if entry.gui.is_none() {
                 entry.text_size = text_size;
-                match assets.layout(entry.screen.layout()) {
-                    Ok((mut gui, source)) => {
+                match assets.placed_layout(entry.screen.layout()) {
+                    Ok((mut gui, source, dock)) => {
                         match entry
                             .screen
                             .under()
@@ -1222,6 +1678,7 @@ impl Stack {
                             None => {}
                         }
                         entry.screen.shape(&mut gui);
+                        entry.dock = dock;
                         // The conversation is drawn outside the stack, and
                         // KOTOR 2 does not stretch its box either.
                         let name = entry.screen.layout();
@@ -1268,6 +1725,13 @@ impl Stack {
                 Some(_) => placed.stretch_by(),
                 None => (1.0, 1.0),
             };
+            if let Some((gui, read)) = entry.take_shown() {
+                if entry.screen.lists_anew() {
+                    entry.lists.clear();
+                }
+                entry.sync_lists(&gui, vm);
+                entry.put_back((gui, read));
+            }
         }
         // A screen whose layout does not load closes at once: it would
         // draw nothing and take every key.
@@ -1285,6 +1749,13 @@ impl Stack {
     /// (`TextScale`) multiplies the size of the words, here and outside the
     /// stack too.
     pub fn step(&mut self, assets: &mut dyn Assets, vm: &ViewModel, input: &UiInput) -> Frame {
+        let overrides = crate::draw::kjk_option(&vm.settings, crate::layout_files::OVERRIDES);
+        if assets.set_overrides(overrides) {
+            for entry in &mut self.entries {
+                entry.gui = None;
+                entry.stretched = None;
+            }
+        }
         let window = input.window;
         let small = vm
             .settings
@@ -1303,11 +1774,22 @@ impl Stack {
 
     fn step_at(&mut self, assets: &mut dyn Assets, vm: &ViewModel, input: &UiInput) -> Frame {
         self.clock += input.dt;
+        self.window = input.window;
+        let clock = self.clock;
+        let (due, later) = std::mem::take(&mut self.later)
+            .into_iter()
+            .partition(|(_, at)| *at <= clock);
+        self.later = later;
+        self.presses
+            .extend(due.into_iter().map(|(tag, _): (String, f32)| tag));
         let mut frame = Frame::default();
         let placed = Placement::of(vm, input.window);
-        self.load(assets, placed, &mut frame, true);
-        let presses = std::mem::take(&mut self.presses);
-        let doubles = std::mem::take(&mut self.doubles);
+        let visit = self.visit.clone();
+        for entry in &mut self.entries {
+            entry.screen.recall(&visit);
+            entry.screen.window(input.window, vm);
+        }
+        self.load(assets, vm, placed, &mut frame, true);
         let mut intents = Vec::new();
         self.wheel += input.wheel;
         let notches = self.wheel.trunc();
@@ -1315,17 +1797,65 @@ impl Stack {
         if let Some(entry) = self.entries.last_mut() {
             entry.clock = self.clock;
             entry.regrow();
-            entry.handle(
-                assets,
-                vm,
-                input,
-                notches,
-                (&presses, &doubles),
-                &mut intents,
-            );
-            // As KOTOR 2's panels draw after the frame's input, the screen
-            // moves with the focus the input left.
-            entry.screen.animate(input.dt, entry.focus.as_deref());
+            let moving = entry.screen.motion();
+            entry
+                .screen
+                .advance(input.dt.min(MOTION_STEP), &mut intents);
+            // A screen that its move closes this frame takes none of its
+            // input. Keys kept during the move back to the screen under it
+            // are then that screen's.
+            let closing = moving.filter(|motion| motion.kind.closes());
+            match entry.screen.motion().or(closing) {
+                Some(motion) => {
+                    if motion.kind != Move::ToPlay {
+                        self.held.extend(input.keys.iter().cloned());
+                    }
+                    // Presses and row clicks name the closing screen's
+                    // controls, so they go with it.
+                    if closing.is_some() && entry.screen.motion().is_none() {
+                        self.presses.clear();
+                        self.row_clicks.clear();
+                    }
+                }
+                None => {
+                    // Keys kept through a move are handled one a frame,
+                    // before any press or click, so each reaches the screen
+                    // the one before left on top. A click then is dropped,
+                    // as during the move.
+                    let with_held;
+                    let (input, presses, row_clicks) = if self.held.is_empty() {
+                        (
+                            input,
+                            std::mem::take(&mut self.presses),
+                            std::mem::take(&mut self.row_clicks),
+                        )
+                    } else {
+                        let first = self.held.remove(0);
+                        self.held.extend(input.keys.iter().cloned());
+                        with_held = UiInput {
+                            keys: vec![first],
+                            text: String::new(),
+                            raw: Vec::new(),
+                            click: false,
+                            ..input.clone()
+                        };
+                        (&with_held, Vec::new(), Vec::new())
+                    };
+                    let pressed = entry.handle(
+                        assets,
+                        vm,
+                        input,
+                        notches,
+                        (&presses, &row_clicks),
+                        &mut intents,
+                    );
+                    self.presses.splice(0..0, presses.into_iter().skip(pressed));
+                    // As KOTOR 2's panels draw after the frame's input, the
+                    // screen moves with the focus the input left.
+                    let active = entry.active_tag().map(str::to_string);
+                    entry.screen.animate(input.dt, active.as_deref());
+                }
+            }
         }
         for intent in intents {
             match intent {
@@ -1346,16 +1876,22 @@ impl Stack {
                     }
                 }
                 Intent::CloseAll => self.clear(),
+                Intent::Remember(chose) => self.visit.remember(chose),
                 Intent::Sound(sound) => frame.sounds.push(sound),
                 other => frame.intents.push(other),
             }
         }
         // A screen opened or swapped to this frame is drawn this frame: a
         // tab's swap must not show the world between.
-        self.load(assets, placed, &mut frame, false);
+        self.load(assets, vm, placed, &mut frame, false);
+        self.motion = self.entries.last().and_then(|entry| entry.screen.motion());
+        if self.motion.is_none() {
+            self.before = None;
+        }
         // KOTOR's in-game screens over the world: the first one opened and
-        // the last one closed are heard.
-        let covered = self.covers();
+        // the last one closed are heard. The datapad docked over the options
+        // page counts as a menu still open.
+        let covered = self.has_full_screen();
         if covered != self.covered && self.veil_world {
             frame.sounds.push(if covered {
                 GuiSound::PanelAdded
@@ -1364,12 +1900,40 @@ impl Stack {
             });
         }
         self.covered = covered;
-        let pulse = self.pulse();
-        let pulsing = self.pulsing();
+        let (pulse, brush) = (self.pulse(), self.brush());
         let blink = self.clock % 1.0 < 0.5;
         let count = self.entries.len();
         let stepped = assets.sizing();
+        let docked = self.docked();
+        let beside = self
+            .docked_width(input.window)
+            .map(|width| [width / 2.0 / input.window.0.max(1.0), 0.5]);
+        let motion = self.motion;
+        let from_page =
+            motion.is_some_and(|motion| motion.kind == Move::Arrive { from_page: true });
+        // The screen right under a moving docked screen fades over it. That
+        // is the options page it arrives from or leaves for.
+        let fading = motion
+            .filter(|motion| motion.page > 0.0 && !from_page)
+            .and(docked)
+            .and_then(|docked| docked.checked_sub(1));
+        // The docked screen's glass, in window pixels, and the radius of
+        // its corners, once it is drawn.
+        let mut glass: Option<([f32; 4], f32)> = None;
         for (at, entry) in self.entries.iter_mut().enumerate() {
+            entry.beside = beside.filter(|_| docked.is_some_and(|docked| at > docked));
+            // A popup over a datapad is centred on the datapad's screen.
+            if let (Some(_), Some(([x, y, w, h], _))) = (entry.beside, glass) {
+                entry.beside = Some([
+                    (x + w / 2.0) / input.window.0.max(1.0),
+                    (y + h / 2.0) / input.window.1.max(1.0),
+                ]);
+            }
+            // Under a docked screen the world shows, not the screens under it.
+            if docked.is_some_and(|docked| at < docked) && fading != Some(at) {
+                frame.layers.push(DrawList::default());
+                continue;
+            }
             // A press this frame may have loaded another layout, or changed
             // what the screen grows.
             entry.regrow();
@@ -1386,11 +1950,26 @@ impl Stack {
                 stepped.at(input.window, input.scale_factor, scale).pixel
             });
             assets.set_sizing(Sizing { pixel, ..stepped });
-            let mut painter = Painter::new(assets, self.palette);
+            let mut painter = brush.painter(assets, entry.source);
             painter.pulse = pulse;
-            painter.pulsing = pulsing;
-            painter.source = entry.source;
             entry.draw(vm, at + 1 == count, blink, &mut painter, &mut out);
+            out.left = entry.dock == Some(Dock::Left);
+            out.centre = entry.beside;
+            if docked == Some(at)
+                && let (Some(screen), Some(size)) = (out.glass, size)
+            {
+                let (scale, [x, y]) = fit_placed(input.window, size, out.left, None);
+                let [left, top, width, height] = screen.rect;
+                glass = Some((
+                    [
+                        x + left * scale,
+                        y + top * scale,
+                        width * scale,
+                        height * scale,
+                    ],
+                    screen.radius * scale,
+                ));
+            }
             // A menu narrower or shorter than the window has black bars
             // beside it, and nothing of it shows on them. Nor does anything
             // of a popup stretched in the same frame.
@@ -1401,7 +1980,8 @@ impl Stack {
             if let Some(size) = barred {
                 kept_in_frame(&mut out, size);
             }
-            if let (Some(gui), Some((w, h))) = (&entry.gui, size) {
+            // A docked screen has no veil, so the world shows beside it.
+            if let (Some(gui), Some((w, h)), None) = (&entry.gui, size, entry.dock) {
                 // Past the frame, to the window's edges whatever its shape
                 // and size: a frame is drawn at its own size, so a window
                 // can be many frames wide. A popup's veil over a menu with
@@ -1415,8 +1995,28 @@ impl Stack {
                         .insert(0, Quad::solid(veil(VEIL_REACH), [0.0, 0.0, 0.0, 1.0]));
                 } else if at > 0 && at + 1 == count {
                     let reach = if barred.is_some() { 0.0 } else { VEIL_REACH };
-                    out.quads
-                        .insert(0, Quad::solid(veil(reach), [0.0, 0.0, 0.0, VEIL]));
+                    // Over a datapad the veil covers its screen only, to the
+                    // rounded corners of its glass, so its frame and the
+                    // world beside it stay as bright.
+                    let quads = match (entry.beside, glass) {
+                        (Some(_), Some(([left, top, width, height], radius))) => {
+                            let (scale, [x, y]) =
+                                fit_placed(input.window, (w, h), false, entry.beside);
+                            crate::draw::rounded(
+                                [
+                                    (left - x) / scale,
+                                    (top - y) / scale,
+                                    width / scale,
+                                    height / scale,
+                                ],
+                                radius / scale,
+                                1.0 / scale,
+                                [0.0, 0.0, 0.0, VEIL],
+                            )
+                        }
+                        _ => vec![Quad::solid(veil(reach), [0.0, 0.0, 0.0, VEIL])],
+                    };
+                    out.quads.splice(0..0, quads);
                 } else if at == 0 && self.veil_world {
                     out.quads.insert(
                         0,
@@ -1438,11 +2038,48 @@ impl Stack {
                     .filter_map(|control| control.text.as_ref())
                     .find(|text| text.strref.is_some() || !text.text.is_empty())
                     .and_then(|text| text.color);
-                let reach = if barred.is_some() { 0.0 } else { VEIL_REACH };
+                let reach = if barred.is_some() || entry.dock.is_some() {
+                    0.0
+                } else {
+                    VEIL_REACH
+                };
+                // A docked screen's hints run along the whole window's
+                // foot, over the world beside it, so that they fit.
+                let size = match (entry.dock, size) {
+                    (Some(_), (width, height)) => (
+                        width.max(input.window.0 * height / input.window.1.max(1.0)),
+                        height,
+                    ),
+                    (None, size) => size,
+                };
                 painter.hint_bar((&vm.pad_kind, tint), &hints, size, reach, &mut out);
             }
             frame.refusals.append(&mut painter.refusals);
+            if let Some(motion) = motion {
+                if docked == Some(at) {
+                    crate::motion::place(&mut out, &motion);
+                }
+                if from_page && at + 1 == count && self.before.is_none() {
+                    self.before = Some(out.clone());
+                }
+                if fading == Some(at) {
+                    crate::motion::fade(&mut out, motion.page);
+                    frame.over = Some(out);
+                    frame.layers.push(DrawList::default());
+                    continue;
+                }
+            }
             frame.layers.push(out);
+        }
+        // The page the docked screen arrives from, as it was drawn the
+        // frame the move began, fading over it.
+        if let (Some(motion), Some(before)) = (motion, &self.before)
+            && docked.is_some_and(|docked| docked + 1 == count)
+            && motion.page > 0.0
+        {
+            let mut over = before.clone();
+            crate::motion::fade(&mut over, motion.page);
+            frame.over = Some(over);
         }
         assets.set_sizing(stepped);
         frame
@@ -1493,6 +2130,12 @@ impl Entry {
     /// controls (`drawn`), else as read.
     fn shown(&self) -> Option<&Gui> {
         self.drawn.as_ref().or(self.gui.as_ref())
+    }
+
+    /// Where its layout's frame of `size` sits in a window of `window`
+    /// pixels: its scale and its top left corner (`draw::fit_at`).
+    fn placed(&self, window: (f32, f32), size: (f32, f32)) -> (f32, [f32; 2]) {
+        fit_placed(window, size, self.dock == Some(Dock::Left), self.beside)
     }
 
     /// The frame its layout `gui` is drawn and hit in, in the layout's
@@ -1557,9 +2200,35 @@ impl Entry {
             .filter(|control| focusable(control))
             .filter(|control| {
                 let state = self.state(control, vm);
-                !state.hidden && !state.disabled && !read(control, &state)
+                !state.hidden
+                    && !state.disabled
+                    && !read(control, &state)
+                    && self.screen.takes_focus(&control.tag, vm)
             })
             .collect()
+    }
+
+    fn active_tag(&self) -> Option<&str> {
+        if self.nav {
+            self.focus.as_deref()
+        } else {
+            self.hovered.as_ref().map(|hover| hover.tag.as_str())
+        }
+    }
+
+    fn instant_row(&self, gui: &Gui) -> Option<(String, usize)> {
+        let tag = self.active_tag()?;
+        let is_instant = gui.find(tag).is_some_and(|c| c.kind == Kind::ListBox)
+            && self.screen.list_mode(tag) == ListMode::Instant;
+        if !is_instant {
+            return None;
+        }
+        let row = if self.nav {
+            self.lists.get(tag).map_or(0, |cursor| cursor.row)
+        } else {
+            self.hovered.as_ref()?.row?.0
+        };
+        Some((tag.to_string(), row))
     }
 
     fn handle(
@@ -1568,32 +2237,43 @@ impl Entry {
         vm: &ViewModel,
         input: &UiInput,
         notches: f32,
-        (presses, doubles): (&[String], &[(String, usize)]),
+        (presses, row_clicks): (&[String], &[(String, usize, usize)]),
         out: &mut Vec<Intent>,
-    ) {
+    ) -> usize {
         let Some((gui, read)) = self.take_shown() else {
-            return;
+            return presses.len();
         };
         if self.screen.lists_anew() {
             self.lists.clear();
         }
-        self.follow_selection(&gui, vm);
+        self.sync_lists(&gui, vm);
+        self.normalize_list_cursors(&gui, vm);
         if let Some((tag, row)) = self.screen.cursor_to(vm)
             && let Some((count, shown)) = self.rows(&gui, vm, tag)
             && row < count
+            && !self.is_section(&gui, vm, tag, row)
         {
             self.focus = Some(tag.to_string());
+            self.nav = true;
+            self.hovered = None;
             let cursor = self.lists.entry(tag.to_string()).or_default();
             cursor.row = row;
             Entry::keep_in_view(cursor, shown);
+            if self.screen.list_mode(tag) != ListMode::Scroll {
+                self.screen.select(tag, row, vm);
+            }
         }
         // The focus as it was before the screen's own move of it, so that
         // the screen is told of that move too (`Screen::focused`).
-        let before = self.focus.clone();
+        let before = self.active_tag().map(str::to_string);
+        let before_focus = self.focus.clone();
+        let before_instant = self.instant_row(&gui);
         if let Some(tag) = self.screen.focus_to(vm)
             && gui.find(&tag).is_some()
         {
             self.focus = Some(tag);
+            self.nav = true;
+            self.hovered = None;
         }
         let rows: BTreeMap<String, (usize, usize)> = self
             .lists
@@ -1601,45 +2281,56 @@ impl Entry {
             .map(|(tag, cursor)| (tag.clone(), (cursor.row, cursor.cell)))
             .collect();
         let start = out.len();
-        self.respond(&gui, textures, vm, input, notches, presses, out);
-        for (tag, row) in doubles {
-            self.double_row(&gui, vm, tag, *row, out);
+        let pressed = self.respond(&gui, textures, vm, input, notches, presses, out);
+        for (tag, row, clicks) in row_clicks {
+            self.click_row(&gui, vm, tag, (*row, *clicks), out);
         }
         self.roll(&gui, textures, vm, input.dt, out);
-        // KOTOR's controls sound as the focus comes to them (each list row
-        // is a control of its own there); not the first focus a screen
-        // takes as it opens.
-        let entered = before.is_some() && self.focus != before
-            || self
-                .lists
-                .iter()
-                .any(|(tag, cursor)| rows.get(tag).map_or(0, |(row, _)| *row) != cursor.row);
+        let after = self.active_tag().map(str::to_string);
+        let after_instant = self.instant_row(&gui);
+        // KOTOR's controls sound Entered as focus/hover enters a button or an
+        // Instant list row, or as keyboard/pad navigation moves through any
+        // list — never on screen open, empty space, or Select/Scroll row hover.
+        let entered = if self.nav {
+            (before_focus.is_some() && self.focus != before_focus)
+                || (before.is_some() && after != before)
+                || self
+                    .lists
+                    .iter()
+                    .any(|(tag, cursor)| rows.get(tag).map_or(0, |(row, _)| *row) != cursor.row)
+        } else {
+            let enter_new_control = after != before
+                && after.as_deref().is_some_and(|tag| {
+                    !gui.find(tag).is_some_and(|c| c.kind == Kind::ListBox)
+                        || self.screen.list_mode(tag) == ListMode::Instant
+                });
+            let enter_instant_row = after_instant.is_some() && after_instant != before_instant;
+            enter_new_control || enter_instant_row
+        };
         if entered {
             out.insert(start, Intent::Sound(GuiSound::Entered));
         }
-        if self.focus != before {
+        if after != before {
             if let Some(tag) = &before {
                 self.screen.left(tag);
             }
-            if let Some(tag) = &self.focus {
+            if let Some(tag) = &after {
                 self.screen.focused(tag, vm);
-                // A list taken up again points at where its cursor stands.
-                if let Some(cursor) = self.lists.get(tag) {
-                    self.screen.pointed(tag, cursor.row, vm);
-                    self.screen.cell(tag, cursor.row, cursor.cell, vm);
+                if self.nav
+                    && let Some(cursor) = self.lists.get(tag)
+                    && self.screen.list_mode(tag) != ListMode::Scroll
+                {
+                    self.screen.select(tag, cursor.row, vm);
+                    self.screen.select_cell(tag, cursor.row, cursor.cell, vm);
                 }
             }
         }
-        for (tag, cursor) in &self.lists {
-            let (row, cell) = rows.get(tag).copied().unwrap_or((0, 0));
-            if row != cursor.row {
-                self.screen.pointed(tag, cursor.row, vm);
-            }
-            if (row, cell) != (cursor.row, cursor.cell) {
-                self.screen.cell(tag, cursor.row, cursor.cell, vm);
-            }
+        if self.screen.lists_anew() {
+            self.lists.clear();
         }
+        self.sync_lists(&gui, vm);
         self.put_back((gui, read));
+        pressed
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1652,7 +2343,7 @@ impl Entry {
         notches: f32,
         presses: &[String],
         out: &mut Vec<Intent>,
-    ) {
+    ) -> usize {
         self.forget_scrolled(gui, vm);
         let targets = self.focusables(gui, vm);
         let valid = |tag: &str| targets.iter().any(|control| control.tag == tag);
@@ -1668,7 +2359,7 @@ impl Entry {
         let (width, height) = self.frame(gui);
         let size = (width as f32, height as f32);
         let pointed = input.pointer.and_then(|point| {
-            let at = window_to_layout(fit(input.window, size), size, point)?;
+            let at = window_to_layout(self.placed(input.window, size), size, point)?;
             Some([at[0] - origin[0], at[1] - origin[1]])
         });
         let under = pointed.and_then(|at| {
@@ -1681,6 +2372,7 @@ impl Entry {
             moved: input.moved,
             press: input.click,
             held: input.held,
+            notches,
         };
         self.screen.pointer(pointer, vm, out);
         // A left click on a control is the control's, not a press to bind.
@@ -1689,14 +2381,64 @@ impl Entry {
             .iter()
             .filter(|key| !(key.as_str() == LEFT_CLICK && under.is_some()));
         if raw.into_iter().any(|key| self.screen.raw(key, vm, out)) {
-            return;
+            return presses.len();
         }
-        if input.moved
-            && self.dragged.is_none()
-            && let Some((tag, at)) = &under
-        {
-            self.focus = Some(tag.clone());
-            self.point_row(gui, textures, vm, tag, *at);
+        if input.moved && self.dragged.is_none() {
+            self.nav = false;
+            match &under {
+                Some((tag, at))
+                    if gui
+                        .find(tag)
+                        .is_some_and(|control| control.kind == Kind::ListBox) =>
+                {
+                    match self.row_at(gui, textures, vm, tag, *at) {
+                        Some((row, cell)) => {
+                            let mode = self.screen.list_mode(tag);
+                            self.hovered = Some(Hover {
+                                tag: tag.clone(),
+                                row: Some((row, cell)),
+                            });
+                            let cells = self.cells(gui, vm, tag, row);
+                            if mode == ListMode::Instant {
+                                self.focus = Some(tag.clone());
+                                let cursor = self.lists.entry(tag.clone()).or_default();
+                                let changed = (cursor.row, cursor.cell) != (row, cell);
+                                cursor.row = row;
+                                cursor.cell = cell;
+                                if changed {
+                                    self.screen.select(tag, row, vm);
+                                    self.screen.select_cell(tag, row, cell, vm);
+                                }
+                            } else if mode == ListMode::Select && cells > 0 {
+                                self.focus = Some(tag.clone());
+                                let cursor = self.lists.entry(tag.clone()).or_default();
+                                cursor.row = row;
+                                cursor.cell = cell;
+                                self.screen.hover_cell(tag, row, cell, vm);
+                            }
+                        }
+                        None => self.hovered = None,
+                    }
+                }
+                Some((tag, _)) => {
+                    self.hovered = Some(Hover {
+                        tag: tag.clone(),
+                        row: None,
+                    });
+                }
+                None => self.hovered = None,
+            }
+        }
+        if !input.keys.is_empty() {
+            self.nav = true;
+            if let Some(hover) = self.hovered.take()
+                && (!gui
+                    .find(&hover.tag)
+                    .is_some_and(|control| control.kind == Kind::ListBox)
+                    || self.screen.list_mode(&hover.tag) == ListMode::Instant)
+            {
+                self.focus = Some(hover.tag);
+            }
         }
         for key in &input.keys {
             if self.screen.key(*key, vm, out) {
@@ -1716,7 +2458,7 @@ impl Entry {
                 {
                     Some(tag) => {
                         let row = self.lists.get(&tag).map_or(0, |cursor| cursor.row);
-                        self.double_row(gui, vm, &tag, row, out);
+                        self.click_row(gui, vm, &tag, (row, 2), out);
                         self.clicked = None;
                     }
                     None => {
@@ -1742,7 +2484,7 @@ impl Entry {
                     } else if let Some(tag) = self.focus.clone() {
                         if self.rows(gui, vm, &tag).is_some() {
                             let row = self.lists.get(&tag).map_or(0, |cursor| cursor.row);
-                            self.double_row(gui, vm, &tag, row, out);
+                            self.click_row(gui, vm, &tag, (row, 2), out);
                         } else {
                             self.activate(gui, vm, out);
                             self.screen.double(&tag, vm, out);
@@ -1813,31 +2555,70 @@ impl Entry {
             && !self.screen.clicked(vm, out)
             && let Some((tag, at)) = under
         {
-            self.focus = Some(tag.clone());
-            match gui
-                .find(&tag)
-                .filter(|control| control.kind == Kind::Slider)
-            {
-                Some(slider) => {
-                    let e = slider.extent;
+            let control = gui.find(&tag);
+            match control.map(|c| c.kind) {
+                Some(Kind::Slider) => {
+                    self.focus = Some(tag.clone());
+                    self.hovered = Some(Hover {
+                        tag: tag.clone(),
+                        row: None,
+                    });
+                    let e = control.expect("slider").extent;
                     let value = (at[0] - e.left as f32) / e.width.max(1) as f32;
                     self.screen.slide(&tag, value.clamp(0.0, 1.0), out);
                 }
-                None => {
-                    self.point_row(gui, textures, vm, &tag, at);
+                Some(Kind::ListBox) => {
+                    if let Some((row, cell)) = self.row_at(gui, textures, vm, &tag, at) {
+                        self.focus = Some(tag.clone());
+                        self.hovered = Some(Hover {
+                            tag: tag.clone(),
+                            row: Some((row, cell)),
+                        });
+                        if let Some((_, shown)) = self.rows(gui, vm, &tag) {
+                            let cursor = self.lists.entry(tag.clone()).or_default();
+                            cursor.row = row;
+                            cursor.cell = cell;
+                            Entry::keep_in_view(cursor, shown);
+                        }
+                        let mode = self.screen.list_mode(&tag);
+                        if mode != ListMode::Scroll {
+                            self.screen.select(&tag, row, vm);
+                            self.screen.select_cell(&tag, row, cell, vm);
+                        }
+                        self.sound_click(gui, out);
+                        if mode != ListMode::Scroll {
+                            self.screen.row(&tag, row, vm, out);
+                        }
+                        self.double_click(gui, vm, &tag, out);
+                    }
+                }
+                _ => {
+                    self.focus = Some(tag.clone());
+                    self.hovered = Some(Hover {
+                        tag: tag.clone(),
+                        row: None,
+                    });
                     self.sound_click(gui, out);
                     self.activate(gui, vm, out);
                     self.double_click(gui, vm, &tag, out);
                 }
             }
         }
-        for tag in presses {
+        // A press waits for the next frame once this frame has opened or
+        // closed a screen, so that it reaches the screen then on top.
+        for (at, tag) in presses.iter().enumerate() {
+            if out.iter().any(changes_screens) {
+                return at;
+            }
             if gui.find(tag).is_some() {
                 self.focus = Some(tag.clone());
+                self.nav = true;
+                self.hovered = None;
                 self.sound_click(gui, out);
                 self.activate(gui, vm, out);
             }
         }
+        presses.len()
     }
 
     /// A click on `tag` after the one before it on the same row and cell:
@@ -1864,27 +2645,27 @@ impl Entry {
         }
     }
 
-    /// Two clicks on row `row` of the list `tag`, as the pointer makes
-    /// them (the console's `ui double`).
-    fn double_row(
+    /// `clicks` clicks on row `row` of the list `tag`, as the pointer makes
+    /// them (the console's `ui double` makes two).
+    fn click_row(
         &mut self,
         gui: &Gui,
         vm: &ViewModel,
         tag: &str,
-        row: usize,
+        (row, clicks): (usize, usize),
         out: &mut Vec<Intent>,
     ) {
         let Some((count, shown)) = self.rows(gui, vm, tag) else {
             return;
         };
-        if row >= count {
+        if row >= count || self.is_section(gui, vm, tag, row) {
             return;
         }
         self.focus = Some(tag.to_string());
         let cursor = self.lists.entry(tag.to_string()).or_default();
         cursor.row = row;
         Entry::keep_in_view(cursor, shown);
-        for _ in 0..2 {
+        for _ in 0..clicks {
             self.sound_click(gui, out);
             self.activate(gui, vm, out);
             self.double_click(gui, vm, tag, out);
@@ -1967,27 +2748,85 @@ impl Entry {
         Some((control.clone(), self.state(control, vm).list))
     }
 
-    /// A list without the focus has its cursor on the row its screen has
-    /// selected, so the focus comes back to that row, as KOTOR 2's list
-    /// keeps its selection while another control has the focus. A focused
-    /// list leads instead: its screen's selection follows the cursor
-    /// (`Screen::pointed`).
-    fn follow_selection(&mut self, gui: &Gui, vm: &ViewModel) {
+    /// A list box's `ListView` as the screen shows it.
+    fn list_view(&self, gui: &Gui, vm: &ViewModel, tag: &str) -> Option<ListView> {
+        self.view(gui, vm, tag).and_then(|(_, view)| view)
+    }
+
+    /// Whether row `row` of list `tag` is a non-interactive section header.
+    fn is_section(&self, gui: &Gui, vm: &ViewModel, tag: &str, row: usize) -> bool {
+        self.list_view(gui, vm, tag)
+            .and_then(|view| view.rows.get(row).map(|row| row.section))
+            .unwrap_or(false)
+    }
+
+    /// Ensures no list cursor rests on a non-interactive section header row.
+    fn normalize_list_cursors(&mut self, gui: &Gui, vm: &ViewModel) {
         for control in gui.walk().filter(|control| control.kind == Kind::ListBox) {
-            if self.focus.as_deref() == Some(control.tag.as_str()) {
-                continue;
-            }
             let Some(view) = self.state(control, vm).list else {
                 continue;
             };
-            let Some(row) = view.selected.filter(|row| *row < view.rows.len()) else {
+            if view.fit && !view.pick {
+                continue;
+            }
+            let current = self.lists.get(&control.tag).map_or(0, |cursor| cursor.row);
+            if view.rows.get(current).is_none_or(|row| row.section)
+                && let Some(first_row) = view.rows.iter().position(|row| !row.section)
+            {
+                let shown = rows_that_fit(control, Some(&view)).max(1);
+                let cursor = self.lists.entry(control.tag.clone()).or_default();
+                cursor.row = first_row;
+                Entry::keep_in_view(cursor, shown);
+            }
+        }
+    }
+
+    /// Synchronizes list cursors with the screen's selection state. Non-empty
+    /// `Select` lists (excluding chain-cell charts) default to row `0` when
+    /// nothing valid is selected, and keep their cursor on the selected row.
+    fn sync_lists(&mut self, gui: &Gui, vm: &ViewModel) {
+        for control in gui.walk().filter(|control| control.kind == Kind::ListBox) {
+            let state = self.state(control, vm);
+            if read(control, &state) {
+                continue;
+            }
+            let Some(view) = state.list else {
                 continue;
             };
-            let shown = rows_that_fit(control, Some(&view)).max(1);
-            let cursor = self.lists.entry(control.tag.clone()).or_default();
-            if cursor.row != row {
-                cursor.row = row;
-                Entry::keep_in_view(cursor, shown);
+            let count = view.rows.len();
+            if count == 0 {
+                continue;
+            }
+            let mode = self.screen.list_mode(&control.tag);
+            let is_chain = view.rows.iter().any(|row| !row.cells.is_empty());
+            let existed = self.lists.contains_key(&control.tag);
+            if mode == ListMode::Select && !is_chain {
+                match view.selected {
+                    None => {
+                        if !existed {
+                            self.screen.select(&control.tag, 0, vm);
+                            self.lists.entry(control.tag.clone()).or_default();
+                        }
+                    }
+                    Some(sel) if sel >= count => {
+                        let clamped = count - 1;
+                        self.screen.select(&control.tag, clamped, vm);
+                        let shown = rows_that_fit(control, Some(&view)).max(1);
+                        let cursor = self.lists.entry(control.tag.clone()).or_default();
+                        cursor.row = clamped;
+                        Entry::keep_in_view(cursor, shown);
+                    }
+                    Some(row) => {
+                        let shown = rows_that_fit(control, Some(&view)).max(1);
+                        let cursor = self.lists.entry(control.tag.clone()).or_default();
+                        if !existed || cursor.row != row {
+                            cursor.row = row;
+                            Entry::keep_in_view(cursor, shown);
+                        }
+                    }
+                }
+            } else if let Some(cursor) = self.lists.get_mut(&control.tag) {
+                cursor.row = cursor.row.min(count - 1);
             }
         }
     }
@@ -2028,6 +2867,12 @@ impl Entry {
         let Some((count, shown)) = self.rows(gui, vm, &tag) else {
             return false;
         };
+        let view = self.list_view(gui, vm, &tag);
+        let is_section = |row: usize| {
+            view.as_ref()
+                .and_then(|view| view.rows.get(row))
+                .is_some_and(|row| row.section)
+        };
         let fitted = self.fitted(gui, textures, vm, &tag);
         // A cursor the list has shrunk under (its rows changed since it
         // moved) steps from the list's last row.
@@ -2037,15 +2882,24 @@ impl Entry {
         let cells = self.cells(gui, vm, &tag, at.row);
         let next_cells = |row: usize| self.cells(gui, vm, &tag, row);
         let (next, cell) = match key {
-            Key::Up if at.row > 0 => (at.row - 1, at.cell.min(next_cells(at.row - 1).max(1) - 1)),
-            Key::Down if at.row + 1 < count => {
-                (at.row + 1, at.cell.min(next_cells(at.row + 1).max(1) - 1))
+            Key::Up => {
+                let Some(prev) = (0..at.row).rev().find(|&row| !is_section(row)) else {
+                    return false;
+                };
+                (prev, at.cell.min(next_cells(prev).max(1) - 1))
+            }
+            Key::Down => {
+                let Some(next) = (at.row + 1..count).find(|&row| !is_section(row)) else {
+                    return false;
+                };
+                (next, at.cell.min(next_cells(next).max(1) - 1))
             }
             Key::Left if at.cell > 0 => (at.row, at.cell - 1),
             Key::Right if at.cell + 1 < cells => (at.row, at.cell + 1),
             _ => return false,
         };
-        let cursor = self.lists.entry(tag).or_default();
+        let has_cells = cells > 0 || next_cells(next) > 0;
+        let cursor = self.lists.entry(tag.clone()).or_default();
         cursor.row = next;
         cursor.cell = cell;
         match fitted {
@@ -2059,7 +2913,24 @@ impl Entry {
                     cursor.first += 1;
                 }
             }
-            None => Entry::keep_in_view(cursor, shown),
+            None => {
+                Entry::keep_in_view(cursor, shown);
+                if cursor.first > 0
+                    && cursor.row < shown
+                    && view
+                        .as_ref()
+                        .is_some_and(|view| (0..cursor.row).all(|i| view.rows[i].section))
+                {
+                    cursor.first = 0;
+                }
+            }
+        }
+        if self.screen.list_mode(&tag) != ListMode::Scroll {
+            if has_cells {
+                self.screen.hover_cell(&tag, next, cell, vm);
+            }
+            self.screen.select(&tag, next, vm);
+            self.screen.select_cell(&tag, next, cell, vm);
         }
         true
     }
@@ -2093,12 +2964,19 @@ impl Entry {
             .filter(|control| control.kind == Kind::ListBox)?;
         let proto = list.proto.as_deref()?;
         let view = self.view_of(list, vm, textures).filter(|view| view.fit)?;
+        let (proto, room) = if !view.reads() {
+            (
+                proto.clone(),
+                list.extent.top + list.extent.height - proto.extent.top,
+            )
+        } else {
+            crate::paint::read_proto(textures, self.source, list, proto, &view)
+        };
         let heights = view
             .rows
             .iter()
-            .map(|row| row_height(textures, self.source, proto, true, &row.text) + list.padding)
+            .map(|row| row_height(textures, self.source, &proto, true, &row.text) + list.padding)
             .collect();
-        let room = list.extent.top + list.extent.height - proto.extent.top;
         Some((heights, room))
     }
 
@@ -2177,9 +3055,7 @@ impl Entry {
         let cursor = self.lists.get(tag).copied().unwrap_or(Cursor::default());
         let list = gui.find(tag)?;
         let view = self.view_of(list, vm, textures);
-        let by_lines = view
-            .as_ref()
-            .is_some_and(|view| view.fit && !view.pick && view.roll.is_none());
+        let by_lines = view.as_ref().is_some_and(ListView::reads);
         if by_lines && let Some((heights, room)) = self.fitted(gui, textures, vm, tag) {
             let total = (heights.iter().sum::<i32>() - list.padding).max(0);
             let above: i32 = heights.iter().take(cursor.first).sum();
@@ -2413,12 +3289,17 @@ impl Entry {
         {
             hints.push(hint(&["North"], words));
         }
-        let back = if self.screen.cancels() {
-            strings::CANCEL
-        } else {
-            strings::BACK
-        };
-        hints.push(hint(&["East"], strings::bytes(back)));
+        let back = self
+            .button(gui, vm, self.screen.back_button(), &[])
+            .and_then(|tag| words(&tag))
+            .unwrap_or_else(|| {
+                strings::bytes(if self.screen.cancels() {
+                    strings::CANCEL
+                } else {
+                    strings::BACK
+                })
+            });
+        hints.push(hint(&["East"], back));
         if let Some(words) = self
             .button(gui, vm, self.screen.accept(), ACCEPTS)
             .and_then(|tag| words(&tag))
@@ -2473,98 +3354,86 @@ impl Entry {
         self.place(&tag, &reach, to as usize);
     }
 
-    fn point_row(
-        &mut self,
+    /// Pure hit-test returning `(row, cell)` at layout coordinate `at` inside
+    /// list `tag`, excluding section headers, the scrollbar, and empty space
+    /// below existing or visible rows.
+    fn row_at(
+        &self,
         gui: &Gui,
         textures: &mut dyn Textures,
         vm: &ViewModel,
         tag: &str,
         at: [f32; 2],
-    ) {
-        let Some(list) = gui
+    ) -> Option<(usize, usize)> {
+        let list = gui
             .find(tag)
-            .filter(|control| control.kind == Kind::ListBox)
-        else {
-            return;
-        };
-        let (Some(proto), Some((count, _))) = (list.proto.as_deref(), self.rows(gui, vm, tag))
-        else {
-            return;
-        };
+            .filter(|control| control.kind == Kind::ListBox)?;
+        if list
+            .scrollbar
+            .as_deref()
+            .is_some_and(|bar| contains(bar, at))
+        {
+            return None;
+        }
+        let proto = list.proto.as_deref()?;
+        let (count, shown) = self.rows(gui, vm, tag)?;
+        if count == 0 {
+            return None;
+        }
         let view = self.view(gui, vm, tag).and_then(|(_, view)| view);
         let height = proto_height(proto, view.as_ref());
         let below = at[1] - proto.extent.top as f32;
         if below < 0.0 {
-            return;
+            return None;
         }
+        let first = self
+            .lists
+            .get(tag)
+            .map_or(0, |cursor| cursor.first)
+            .min(count - 1);
         let fitted = self.fitted(gui, textures, vm, tag);
-        let cursor = self.lists.entry(tag.to_string()).or_default();
         let row = match fitted {
-            Some((heights, _)) => {
+            Some((heights, room)) => {
                 let mut top = 0.0;
-                let pointed = heights.iter().skip(cursor.first).position(|height| {
+                let offset = heights.iter().skip(first).position(|height| {
+                    let start = top;
                     top += *height as f32;
-                    below < top
-                });
-                let Some(offset) = pointed else {
-                    return;
-                };
-                cursor.first + offset
+                    below < top && start < room as f32
+                })?;
+                first + offset
             }
             None => {
                 let step = (height + list.padding).max(1) as f32;
-                cursor.first + (below / step).floor() as usize
+                let offset = (below / step).floor() as usize;
+                if offset >= shown {
+                    return None;
+                }
+                first + offset
             }
         };
-        if row < count {
-            cursor.row = row;
-            let shown = view.as_ref().and_then(|view| view.rows.get(row));
-            let cells = shown.map_or(0, |row| row.cells.len());
-            cursor.cell = if cells > 0 {
-                flow_cell_at(proto, at[0], cells)
-            } else if shown.is_some_and(|row| row.arrows) {
-                arrow_at(proto, at[0])
-            } else {
-                0
-            };
+        if row >= count {
+            return None;
         }
+        let shown_row = view.as_ref().and_then(|view| view.rows.get(row));
+        if shown_row.is_some_and(|row| row.section) {
+            return None;
+        }
+        let cells = shown_row.map_or(0, |row| row.cells.len());
+        let cell = if cells > 0 {
+            flow_cell_at(proto, at[0], cells)
+        } else if shown_row.is_some_and(|row| row.arrows) {
+            arrow_at(proto, at[0])
+        } else {
+            0
+        };
+        Some((row, cell))
     }
 
     fn move_focus(&mut self, gui: &Gui, targets: &[&Control], key: Key) {
         let Some(from) = self.focus.as_deref().and_then(|tag| gui.find(tag)) else {
             return;
         };
-        let linked = from.moveto.map(|links| match key {
-            Key::Up => links.up,
-            Key::Down => links.down,
-            Key::Left => links.left,
-            _ => links.right,
-        });
-        if let Some(id) = linked.filter(|id| *id >= 0)
-            && let Some(to) = targets.iter().find(|control| control.id == id)
-        {
-            self.focus = Some(to.tag.clone());
-            return;
-        }
-        let direction = match key {
-            Key::Up => [0.0, -1.0],
-            Key::Down => [0.0, 1.0],
-            Key::Left => [-1.0, 0.0],
-            _ => [1.0, 0.0],
-        };
-        let [x, y] = centre(from);
-        let nearest = targets
-            .iter()
-            .filter(|control| control.tag != from.tag)
-            .filter_map(|control| {
-                let [cx, cy] = centre(control);
-                let (dx, dy) = (cx - x, cy - y);
-                let along = dx * direction[0] + dy * direction[1];
-                let across = (dx * direction[1] - dy * direction[0]).abs();
-                (along > 0.0).then_some((along + 2.0 * across, control))
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((_, to)) = nearest {
+        if let Some(to) = toward(from, targets, key) {
             self.focus = Some(to.tag.clone());
         }
     }
@@ -2576,11 +3445,14 @@ impl Entry {
         match self.rows(gui, vm, &tag) {
             Some((count, _)) => {
                 let row = self.lists.get(&tag).map_or(0, |cursor| cursor.row);
-                if row < count {
+                if row < count
+                    && !self.is_section(gui, vm, &tag, row)
+                    && self.screen.list_mode(&tag) != ListMode::Scroll
+                {
                     // The screen knows the cell before it hears the row.
                     let cell = self.lists.get(&tag).map_or(0, |cursor| cursor.cell);
-                    self.screen.pointed(&tag, row, vm);
-                    self.screen.cell(&tag, row, cell, vm);
+                    self.screen.select(&tag, row, vm);
+                    self.screen.select_cell(&tag, row, cell, vm);
                     self.screen.row(&tag, row, vm, out);
                 }
             }
@@ -2619,6 +3491,7 @@ impl Entry {
             ..Control::default()
         };
         states.insert(gui.tag.clone(), self.state(&root, vm));
+        let visual = self.active_tag().map(str::to_string);
         for control in gui.walk() {
             let mut state = self.state(control, vm);
             if state.scene.is_some()
@@ -2626,8 +3499,25 @@ impl Entry {
             {
                 state.scene_size = Some([largest.width as f32, largest.height as f32]);
             }
-            let focused = top && self.focus.as_deref() == Some(control.tag.as_str());
+            let focused = top && visual.as_deref() == Some(control.tag.as_str());
             state.focused = focused && control.kind != Kind::ListBox;
+            let own = &control.own;
+            let lit = top
+                && (self.focus.as_deref()).is_some_and(|focus| {
+                    (own.lit_by.iter()).any(|tag| tag.eq_ignore_ascii_case(focus))
+                });
+            if lit && own.lit_as_chosen {
+                state.selected = true;
+            } else if lit {
+                state.focused = true;
+            }
+            if let Some(prompt) = &own.prompt {
+                if vm.pad_playing {
+                    state.fill = Some(crate::icons::pad_texture(&vm.pad_kind, prompt));
+                } else {
+                    state.hidden = true;
+                }
+            }
             if let Some(list) = &mut state.list {
                 let cursor = self
                     .lists
@@ -2636,7 +3526,39 @@ impl Entry {
                     .unwrap_or(Cursor::default());
                 list.first = cursor.first.min(list.rows.len().saturating_sub(1));
                 list.follow &= !cursor.pinned;
-                list.focused = focused.then_some(cursor.row);
+                let safe_row = if list.rows.get(cursor.row).is_some_and(|row| row.section) {
+                    list.rows.iter().position(|row| !row.section)
+                } else {
+                    (!list.rows.is_empty()).then_some(cursor.row)
+                };
+                let hover_at = if top && !self.nav {
+                    self.hovered
+                        .as_ref()
+                        .filter(|hover| hover.tag == control.tag)
+                        .and_then(|hover| hover.row)
+                        .filter(|(row, _)| list.rows.get(*row).is_none_or(|r| !r.section))
+                } else {
+                    None
+                };
+                match self.screen.list_mode(&control.tag) {
+                    ListMode::Instant => {
+                        list.focused = if self.nav {
+                            focused.then_some(safe_row).flatten()
+                        } else {
+                            hover_at.map(|(row, _)| row)
+                        };
+                    }
+                    ListMode::Select => {
+                        list.focused = None;
+                        if list.hover.is_none() {
+                            list.hover = hover_at;
+                        }
+                    }
+                    ListMode::Scroll => {
+                        list.focused = None;
+                        list.hover = None;
+                    }
+                }
                 if list.roll.is_some() {
                     list.offset = cursor.risen as i32 - control.extent.height;
                 } else if list.fit && !list.pick && !list.follow {
@@ -2645,6 +3567,7 @@ impl Entry {
             }
             let typing = top && self.typing_tag().as_deref() == Some(control.tag.as_str());
             if let Some(edit) = self.screen.edit(&control.tag) {
+                state.empty = edit.text.is_empty();
                 let mut text = edit.text.clone();
                 if typing && blink {
                     text.push(b'_');
@@ -2663,4 +3586,12 @@ impl Entry {
         out.size = (width as f32, height as f32);
         out.quads.extend(self.screen.quads(gui, vm, painter));
     }
+}
+
+/// Whether `intent` opens or closes a screen of the stack.
+fn changes_screens(intent: &Intent) -> bool {
+    matches!(
+        intent,
+        Intent::Open(_) | Intent::OpenFor(..) | Intent::Close | Intent::Swap(_) | Intent::CloseAll
+    )
 }

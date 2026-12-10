@@ -60,7 +60,8 @@ impl Bus {
 
 /// A character's sound slots: a new sound in a slot cuts off the one
 /// there (any voice slot cuts off another), except `Auto`, which only
-/// adds.
+/// adds. `OneShot` is shared globally across all entities (matching
+/// K1/TSL's `m_pOneShotStream` for `c_`/`p_`/`n_` 3D scripted sounds).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Channel {
     Auto,
@@ -68,11 +69,16 @@ pub enum Channel {
     Voice,
     Item,
     Body,
+    OneShot,
 }
 
 impl Channel {
     fn cuts_off(self, other: Channel) -> bool {
         self != Channel::Auto && self == other
+    }
+
+    fn is_global(self) -> bool {
+        self == Channel::OneShot
     }
 }
 
@@ -529,6 +535,25 @@ impl Mixer {
         self.clock = Some(ms);
     }
 
+    /// Stops every active voice, loop and bed and clears queued audio and the
+    /// clock so the live device stream can be reused across session switches.
+    pub fn reset(&mut self) {
+        self.queue.clear();
+        self.held.clear();
+        self.held_beds.clear();
+        for mut voice in self.voices.drain(..) {
+            voice.handle.stop(Tween::default());
+        }
+        for (_, mut handle) in std::mem::take(&mut self.loops) {
+            handle.stop(Tween::default());
+        }
+        for (_, playing) in std::mem::take(&mut self.beds) {
+            playing.handle.stop(Tween::default());
+        }
+        self.clock = None;
+        self.hushed = None;
+    }
+
     /// Moves the clock to `ms`: the sounds due start at their times, and
     /// every voice is placed for the listener. A capture gives back the
     /// mix made on the way (interleaved left and right, `CAPTURE_RATE`).
@@ -684,7 +709,8 @@ impl Mixer {
         }
         let own = sound.emitter.entity.is_some() && sound.emitter.entity == self.listener.entity;
         let taken = self.voices.iter().position(|voice| {
-            voice.emitter.entity == sound.emitter.entity && sound.channel.cuts_off(voice.channel)
+            sound.channel.cuts_off(voice.channel)
+                && (sound.channel.is_global() || voice.emitter.entity == sound.emitter.entity)
         });
         let freed =
             taken.or_else(|| (self.voices.len() >= MOST_VOICES).then(|| self.oldest(own))?);

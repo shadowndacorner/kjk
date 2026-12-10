@@ -51,6 +51,9 @@ pub enum Scene {
     Setup {
         start: bool,
     },
+    /// A story of the UI catalogue on a virtual screen (`kjk gui
+    /// catalogue`).
+    Catalogue(Box<crate::catalogue_view::Start>),
 }
 
 /// Keeps the Chrome trace writer alive until the app is dropped; dropping it
@@ -60,6 +63,80 @@ struct TraceGuard(#[allow(dead_code)] std::sync::Mutex<tracing_chrome::FlushGuar
 
 #[derive(Resource)]
 struct Manifest(serde_json::Value);
+
+/// Parses `KJK_VULKAN_EXTRA_EXTS` (comma-separated Vulkan device extension names),
+/// filtering invalid entries and preserving first-seen order without duplicates.
+pub(crate) fn parse_vulkan_extra_exts(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in raw.split(',') {
+        let trimmed = item.trim();
+        if trimmed.is_empty() || !trimmed.is_ascii() || trimmed.bytes().any(|b| b == 0) {
+            continue;
+        }
+        if !out.iter().any(|existing: &String| existing == trimmed) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+fn configure_vulkan_extra_exts(app: &mut App) {
+    let Ok(raw) = std::env::var("KJK_VULKAN_EXTRA_EXTS") else {
+        return;
+    };
+    let exts = parse_vulkan_extra_exts(&raw);
+    if exts.is_empty() {
+        return;
+    }
+    #[cfg(all(feature = "dlss", any(windows, target_os = "linux")))]
+    {
+        let leaked: Vec<&'static std::ffi::CStr> = exts
+            .into_iter()
+            .filter_map(|name| {
+                std::ffi::CString::new(name)
+                    .ok()
+                    .map(|c| &*Box::leak(c.into_boxed_c_str()))
+            })
+            .collect();
+        if leaked.is_empty() {
+            return;
+        }
+        let mut raw_vulkan = app
+            .world_mut()
+            .get_resource_or_init::<bevy_render::renderer::raw_vulkan_init::RawVulkanInitSettings>(
+        );
+        // SAFETY: appends only supported Vulkan device extensions without disabling any features.
+        unsafe {
+            raw_vulkan.add_create_device_callback(move |args, adapter, _| {
+                let caps = adapter.physical_device_capabilities();
+                for &ext in &leaked {
+                    if !caps.supports_extension(ext) {
+                        bevy::log::warn!(
+                            extension = ?ext,
+                            "skipping unsupported extra Vulkan device extension"
+                        );
+                        continue;
+                    }
+                    if !args.extensions.contains(&ext) {
+                        args.extensions.push(ext);
+                        bevy::log::info!(
+                            extension = ?ext,
+                            "enabling extra Vulkan device extension"
+                        );
+                    }
+                }
+            });
+        }
+    }
+    #[cfg(not(all(feature = "dlss", any(windows, target_os = "linux"))))]
+    {
+        let _ = app;
+        bevy::log::info!(
+            ?exts,
+            "KJK_VULKAN_EXTRA_EXTS ignored on builds without raw Vulkan init"
+        );
+    }
+}
 
 pub fn run(options: RunOptions) -> AppExit {
     let folder = match create_run_folder() {
@@ -72,7 +149,6 @@ pub fn run(options: RunOptions) -> AppExit {
     eprintln!("run folder: {}", folder.display());
     crate::crash::install_hook(folder.clone(), crate::crash::facts());
     let player = crate::crash::PlayerRun::of(options.headless, &options.script);
-    crate::crash::dialog_on_lost_device(player);
     let mut backup = None;
     if player.0 {
         crate::crash::mark(&folder, crate::crash::PLAYER);
@@ -105,8 +181,14 @@ pub fn run(options: RunOptions) -> AppExit {
         _ => None,
     };
     let menu = matches!(options.scene, Scene::Empty);
-    let setup = match options.scene {
-        Scene::Setup { start } => Some(crate::setup::SetupPlugin { start }),
+    let setup = match &options.scene {
+        Scene::Setup { start } => Some(crate::setup::SetupPlugin { start: *start }),
+        _ => None,
+    };
+    let catalogue = match &options.scene {
+        Scene::Catalogue(start) => Some(crate::catalogue_view::CataloguePlugin {
+            start: (**start).clone(),
+        }),
         _ => None,
     };
     // A viewer whose scene has thunder to play hears it.
@@ -114,7 +196,7 @@ pub fn run(options: RunOptions) -> AppExit {
         if scene.weather.lightning.as_ref().is_some_and(|lightning| !lightning.thunder.is_empty()));
     let mut launch = None;
     let sim = match options.scene {
-        Scene::Empty | Scene::Setup { .. } => None,
+        Scene::Empty | Scene::Setup { .. } | Scene::Catalogue(_) => None,
         Scene::Launch(launching) => {
             launch = Some(launching);
             None
@@ -149,11 +231,40 @@ pub fn run(options: RunOptions) -> AppExit {
     // made (Bevy's DLSS panics without it).
     #[cfg(dlss)]
     app.insert_resource(crate::temporal::dlss_project_id());
+    configure_vulkan_extra_exts(&mut app);
+    // Bevy caps `async_compute` at 4 threads by default, throttling parallel
+    // shader & Vulkan pipeline compilation on multi-core CPUs while `compute`
+    // threads sit idle (our schedules run single-threaded via `ExecutorsPlugin`).
+    let async_threads = std::thread::available_parallelism()
+        .map_or(4, |cores| cores.get().saturating_sub(2).clamp(2, 12));
+    let task_pools = bevy::app::TaskPoolPlugin {
+        task_pool_options: bevy::app::TaskPoolOptions {
+            async_compute: bevy::app::TaskPoolThreadAssignmentPolicy {
+                min_threads: 2,
+                max_threads: async_threads,
+                percent: 0.75,
+                on_thread_spawn: None,
+                on_thread_destroy: None,
+            },
+            ..default()
+        },
+    };
+    let base_plugins = DefaultPlugins
+        .set(log)
+        .set(render)
+        .set(task_pools)
+        // `kjk` renders forward-only; skipping Bevy's deferred lighting plugin
+        // avoids loading and compiling unused deferred shaders/pipelines on
+        // cold startup (especially impactful on low-power integrated GPUs).
+        .set(bevy::pbr::PbrPlugin {
+            add_default_deferred_lighting_plugin: false,
+            ..default()
+        });
+    #[cfg(dlss)]
+    let base_plugins = base_plugins.disable::<bevy::anti_alias::AntiAliasPlugin>();
     if options.headless {
         app.add_plugins(
-            DefaultPlugins
-                .set(log)
-                .set(render)
+            base_plugins
                 .set(WindowPlugin {
                     primary_window: None,
                     exit_condition: ExitCondition::DontExit,
@@ -170,14 +281,37 @@ pub fn run(options: RunOptions) -> AppExit {
             },
         ));
     } else {
-        app.add_plugins(DefaultPlugins.set(log).set(render).set(WindowPlugin {
-            primary_window: Some(game_window()),
+        app.add_plugins(base_plugins.set(WindowPlugin {
+            primary_window: Some(Window {
+                mode: crate::display::opening_mode(),
+                ..game_window()
+            }),
             ..default()
         }))
         .add_plugins(crate::window_icon::WindowIconPlugin)
         .insert_resource(CaptureTarget::PrimaryWindow);
     }
+    // Load the persistent wgpu pipeline cache before FSR and scene plugins so
+    // both Bevy's `PipelineCache` and FSR's worker share it.
+    app.add_plugins(crate::pipeline_disk_cache::PipelineDiskCachePlugin);
+    #[cfg(dlss)]
+    app.add_plugins((
+        bevy::anti_alias::fxaa::FxaaPlugin,
+        bevy::anti_alias::smaa::SmaaPlugin,
+        bevy::anti_alias::taa::TemporalAntiAliasPlugin,
+        bevy::anti_alias::contrast_adaptive_sharpening::CasPlugin,
+        crate::dlss_pass::KjkDlssPlugin,
+    ));
+    #[cfg(feature = "fsr")]
+    app.add_plugins(crate::fsr_pass::FsrPlugin);
+    app.add_plugins(crate::frame_gen::FrameGenPlugin);
+    app.add_plugins(crate::pass_times::PassTimesPlugin);
     laps.lap("engine (window, render device)");
+    // After Bevy's render plugin, which makes the render device that loads
+    // ReShade's Vulkan layer.
+    app.add_plugins(crate::reshade::ReshadePlugin {
+        window: !options.headless,
+    });
     app.add_plugins((
         ScenePlugin,
         crate::executors::ExecutorsPlugin,
@@ -191,6 +325,9 @@ pub fn run(options: RunOptions) -> AppExit {
     }
     if let Some(setup) = setup {
         app.add_plugins(setup);
+    }
+    if let Some(catalogue) = catalogue {
+        app.add_plugins((crate::sound::SoundPlugin, catalogue));
     }
     if let Some(setup) = sim {
         app.add_plugins((
@@ -225,7 +362,7 @@ pub fn run(options: RunOptions) -> AppExit {
             ),
             crate::body_marks::BodyMarksPlugin,
             crate::shot_fx::ShotFxPlugin,
-            crate::power_fx::PowerFxPlugin,
+            (crate::power_fx::PowerFxPlugin, crate::blasts::BlastsPlugin),
             crate::force_view::ForceViewPlugin,
             crate::lifecycle_view::LifecycleViewPlugin,
             crate::fade_view::FadeViewPlugin,
@@ -240,13 +377,18 @@ pub fn run(options: RunOptions) -> AppExit {
                 crate::grenade_view::GrenadeViewPlugin,
                 crate::aim_fx::AimFxPlugin,
                 crate::remote_view::RemoteViewPlugin,
-                // The game's logos open the menu (not a run's own session,
-                // nor one opening on a save or back from a game); a headless
-                // one is a check that wants the menu at once, and skips them
-                // unless asked (`KJK_MOVIES=1`, `played`).
+                // KOTOR's own opening logo movies (`leclogo`, `biologo`,
+                // `legal`) are skipped at startup; `SplashPlugin` plays kjk's
+                // own Möbius splash screen instead.
                 crate::movie_view::MovieViewPlugin {
-                    opening: menu && !crate::session_flow::skips_logos(),
+                    opening: false,
                     play: crate::movie_view::played(options.headless),
+                },
+                crate::splash::SplashPlugin {
+                    enabled: menu
+                        && !options.headless
+                        && !crate::session_flow::skips_logos()
+                        && !crate::splash::skipped(),
                 },
             ),
         ))
@@ -266,6 +408,7 @@ pub fn run(options: RunOptions) -> AppExit {
             (
                 crate::bark_view::BarkViewPlugin,
                 crate::arena::ArenaPlugin,
+                crate::console_view::ConsoleViewPlugin,
                 crate::floaty_view::FloatyViewPlugin,
                 crate::duel_view::DuelViewPlugin,
                 crate::hitmarker_view::HitmarkerViewPlugin,
@@ -292,19 +435,39 @@ pub fn run(options: RunOptions) -> AppExit {
             (
                 crate::save_view::SaveViewPlugin,
                 crate::report::ReportPlugin,
+                crate::photo_mode::PhotoModePlugin,
             ),
         ));
         if black {
             app.insert_resource(ClearColor(Color::BLACK));
         }
-        let assets = crate::launch_times::timed("app/game plugins/game screens", screen_assets)
-            .inspect_err(|error| warn!("the game's screens: {error}"))
-            .ok();
-        app.add_plugins(crate::ui_view::UiViewPlugin::new(assets, start));
+        let non_blocking_screens = menu && !options.headless && options.commands.is_empty();
+        if non_blocking_screens {
+            let pending =
+                crate::launch_times::timed("app/game plugins/game screens", take_or_start_screens);
+            let plugin = match pending {
+                Ok(ready) => crate::ui_view::UiViewPlugin::new(
+                    ready
+                        .inspect_err(|error| warn!("the game's screens: {error}"))
+                        .ok(),
+                    start,
+                ),
+                Err(handle) => crate::ui_view::UiViewPlugin::pending(handle, start),
+            };
+            app.add_plugins(plugin);
+        } else {
+            let assets = crate::launch_times::timed("app/game plugins/game screens", screen_assets)
+                .inspect_err(|error| warn!("the game's screens: {error}"))
+                .ok();
+            app.add_plugins(crate::ui_view::UiViewPlugin::new(assets, start));
+        }
     }
+    app.insert_resource(crate::console_view::Scripted(!options.commands.is_empty()));
+    let exit_when_done = options.headless && !options.commands.is_empty();
     app.add_plugins((
         ConsolePlugin {
             commands: options.commands,
+            exit_when_done,
         },
         crate::launch_times::LaunchTimesPlugin,
         crate::crash::DeviceLostPlugin,
@@ -324,7 +487,11 @@ pub fn run(options: RunOptions) -> AppExit {
     }
     laps.lap("game plugins");
     crate::launch_times::mark("app built");
+    if player.0 {
+        crate::crash::start_watchdog(folder.clone());
+    }
     let exit = app.run();
+    crate::crash::stop_watchdog();
     crate::crash::mark(&folder, crate::crash::ENDED);
     if !options.headless && exit.is_success() {
         crate::display::ended_well();
@@ -361,25 +528,55 @@ pub fn open_screens(campaign: vfs::Game) {
     *SCREENS.lock().unwrap_or_else(PoisonError::into_inner) = Some(opening);
 }
 
+fn spawn_default_screens() -> JoinHandle<Result<GuiAssets, String>> {
+    std::thread::spawn(move || {
+        let first = crate::menu_figure::newest_campaign().unwrap_or(vfs::Game::Kotor1);
+        let other = match first {
+            vfs::Game::Kotor2 => vfs::Game::Kotor1,
+            _ => vfs::Game::Kotor2,
+        };
+        campaign_screens(first).or_else(|_| campaign_screens(other))
+    })
+}
+
+/// Starts opening the default campaign's screens' assets (the newest save's
+/// game, else KOTOR 1, falling back to KOTOR 2) on a background thread so
+/// desktop launches warm them during startup.
+pub fn open_screens_default() {
+    let mut guard = SCREENS.lock().unwrap_or_else(PoisonError::into_inner);
+    if guard.is_none() {
+        *guard = Some(spawn_default_screens());
+    }
+}
+
+/// Returns either an already-finished `GuiAssets` result (`Ok`) or the
+/// in-flight background `JoinHandle` (`Err`) for non-blocking windowed startup.
+fn take_or_start_screens()
+-> Result<Result<GuiAssets, String>, JoinHandle<Result<GuiAssets, String>>> {
+    let handle = SCREENS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .unwrap_or_else(spawn_default_screens);
+    if handle.is_finished() {
+        Ok(handle
+            .join()
+            .unwrap_or_else(|_| Err("the game's screens thread panicked".into())))
+    } else {
+        Err(handle)
+    }
+}
+
 /// The screens' assets: those `open_screens` started, else opened now.
 fn screen_assets() -> Result<GuiAssets, String> {
     let opening = SCREENS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .take();
-    match opening.map(JoinHandle::join) {
-        Some(Ok(opened)) => opened,
-        // The main menu in the newest save's game (`menu_figure`), else
-        // KOTOR 1's.
-        _ => {
-            let first = crate::menu_figure::newest_campaign().unwrap_or(vfs::Game::Kotor1);
-            let other = match first {
-                vfs::Game::Kotor2 => vfs::Game::Kotor1,
-                _ => vfs::Game::Kotor2,
-            };
-            campaign_screens(first).or_else(|_| campaign_screens(other))
-        }
-    }
+        .take()
+        .unwrap_or_else(spawn_default_screens);
+    opening
+        .join()
+        .unwrap_or_else(|_| Err("the game's screens thread panicked".into()))
 }
 
 /// The screens moved to `campaign`'s data (`GuiAssets::set_campaign`, on
@@ -396,6 +593,7 @@ pub fn set_campaign(ui: &mut crate::ui_view::Ui, campaign: vfs::Game) {
         Ok((index, base)) => {
             info!(target: "ui", campaign = campaign.key(), "the screens read its data");
             assets.set_campaign(campaign, index, base);
+            ui.stack.palette = ui::paint::Palette::of(campaign);
             ui.vm.chargen = None;
             ui.vm.session.campaign = Some(campaign);
         }

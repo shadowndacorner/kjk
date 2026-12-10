@@ -9,9 +9,9 @@ use super::*;
 /// something, and the items' casts; a refusal is told to its player.
 pub(super) fn seat_actions(
     state: &mut State,
-    library: &script::Library,
+    (library, hooks): (&script::Library, &crate::hooks::Hooks),
     view: &View,
-    inputs: &crate::input::TickInput,
+    (inputs, blacked_out): (&crate::input::TickInput, bool),
     party: &[(crate::input::Seat, ObjectId)],
     notices: &mut Vec<(Option<ObjectId>, crate::notice::Notice)>,
     out: &mut Out,
@@ -27,6 +27,11 @@ pub(super) fn seat_actions(
         let Some(&(_, player)) = party.iter().find(|(of, _)| of == seat) else {
             continue;
         };
+        if blacked_out
+            && (refused(state, catalog, action) || matches!(action, Action::UseItem { .. }))
+        {
+            continue;
+        }
         if state.party.restrict && refused(state, catalog, action) {
             notices.push((
                 Some(player),
@@ -67,7 +72,10 @@ pub(super) fn seat_actions(
             // change the party, if it may not.
             Action::ShowParty => {
                 let refusal = script::party_refusal(view, state, player);
-                let roster = state.party.roster(refusal, &state.items);
+                let good_evil = |id| {
+                    script::influence::sheet(view, out, ObjectId(id)).map(|sheet| sheet.good_evil)
+                };
+                let roster = state.party.roster(refusal, &state.items, &good_evil);
                 let screen = crate::notice::Screen::PartySelection(roster);
                 notices.push((Some(player), crate::notice::Notice::Show(screen)));
                 continue;
@@ -81,6 +89,8 @@ pub(super) fn seat_actions(
             | Action::Pazaak(_)
             | Action::Request { .. }
             | Action::Watch { .. } => continue,
+            // A seat taking a companion is `world::drivers`'.
+            Action::Play(_) => continue,
             // The party's calls are `world::party`'s.
             Action::Break | Action::Resume | Action::Ready | Action::Force => continue,
             // A revive is `world::falls`'.
@@ -144,11 +154,19 @@ pub(super) fn seat_actions(
                 Ok(())
             }
             // A feat attack chosen from the action bar (`Picks::set`): the
-            // seat's acting body's, at once.
+            // seat's acting body's, at once. A line already in use changes
+            // nothing the player sees, but the sheet is kept for the mark
+            // that the player picked the line (`Picks::player`).
             Action::Feat { hand, line } => {
                 let body = acting(view, seat.0, player);
-                let set = |sheet: &mut Sheet| crate::combat::picks::Picks::set(sheet, *hand, *line);
-                if !changed(view, out, body, set) {
+                let mut line_changed = false;
+                let set = |sheet: &mut Sheet| {
+                    let before = sheet.picks;
+                    line_changed = crate::combat::picks::Picks::set(sheet, *hand, *line);
+                    sheet.picks != before
+                };
+                changed(view, out, body, set);
+                if !line_changed {
                     continue;
                 }
                 Ok(())
@@ -175,7 +193,10 @@ pub(super) fn seat_actions(
                     continue;
                 };
                 out.changes.push(Change::Sheet { who: body, sheet });
-                if shelf == crate::combat::items::Shelf::Grenade {
+                if matches!(
+                    shelf,
+                    crate::combat::items::Shelf::Grenade | crate::combat::items::Shelf::Launcher
+                ) {
                     out.changes.push(Change::DropCharge { who: body });
                 }
                 Ok(())
@@ -191,6 +212,33 @@ pub(super) fn seat_actions(
                     cheat: false,
                 };
                 state.queue(acting(view, seat.0, player), cast);
+                Ok(())
+            }
+            // A mod action declared in `mod.toml` (`[inputs.<id>]`, kind =
+            // "action", Phase 2B.2): runs on the host and applies its effect
+            // commands through the same path as `run_power`.
+            Action::Mod {
+                mod_index,
+                tag,
+                payload,
+            } => {
+                let actor = acting(view, seat.0, player);
+                let target = view
+                    .thing(actor)
+                    .and_then(|thing| thing.character.as_ref())
+                    .and_then(|character| character.target);
+                let extra = inputs.get(*seat).map_or(0, |cmd| cmd.extra);
+                crate::hooks::run_mod_action(
+                    hooks,
+                    *mod_index,
+                    *tag,
+                    payload,
+                    actor,
+                    target,
+                    extra,
+                    state,
+                    view.now_ms,
+                );
                 Ok(())
             }
             // The upgrade bench a script showed, closed by the first seat:
@@ -217,6 +265,22 @@ pub(super) fn seat_actions(
                     let script = script::presentation::SCREEN_CHANGED;
                     state.pending.push(Pending::new(script, ObjectId::INVALID));
                 }
+                continue;
+            }
+            // The seat's own options and screens, for the conversations it
+            // may join by standing near them (`script::dialogue`).
+            Action::JoinTalks(on) => {
+                match on {
+                    true => state.talk.quiet.remove(&seat.0),
+                    false => state.talk.quiet.insert(seat.0),
+                };
+                continue;
+            }
+            Action::Screen(open) => {
+                match open {
+                    true => state.talk.screens.insert(seat.0),
+                    false => state.talk.screens.remove(&seat.0),
+                };
                 continue;
             }
             // The map page's return to the Ebon Hawk, its question answered
@@ -336,7 +400,8 @@ fn changed(
 /// Makes `edit` to the action bar of `who`; whether the bar changed. A
 /// content is put on the bar only when `bar::assignable` lists it, and a
 /// power is hidden or shown only when it lists that power. Mines count as
-/// carried when the party has a trap kit (`world::traps`).
+/// carried when the party has a trap kit (`world::traps`), and devices when
+/// the party carries them (`item_uses::party_devices`).
 fn edit_bar(
     library: &script::Library,
     view: &View,
@@ -348,9 +413,11 @@ fn edit_bar(
     use crate::action::BarEdit;
     use crate::combat::bar::{Content, Rules, assignable};
     let mines = !crate::world::traps::kits(state, library.items()).is_empty();
+    let game = crate::combat::passive::Game::named(&view.module.game);
     changed(view, out, who, |sheet| {
         let mut bar = sheet.bar;
-        Rules::with(Some(library), mines, |rules| {
+        let devices = crate::world::item_uses::party_devices(state, library, sheet.race);
+        Rules::with(game, Some(library), (mines, &devices), |rules| {
             let listed = |content| assignable(sheet, rules).contains(&content);
             match edit {
                 BarEdit::Put { slot, content } if listed(content) => {
@@ -454,6 +521,15 @@ pub(super) fn answers(
             answers.insert(seat.0, Answer { by, pick });
         }
     }
+    for (seat, action) in inputs.actions() {
+        if let crate::action::Action::DialogPick(pick) = *action {
+            let by = bodies
+                .iter()
+                .find(|(of, _)| *of == *seat)
+                .map_or(ObjectId::INVALID, |(_, body)| *body);
+            answers.insert(seat.0, Answer { by, pick });
+        }
+    }
     answers
 }
 
@@ -498,6 +574,7 @@ pub(super) fn talk_to(view: &View, state: &mut State, object: ObjectId, user: Ob
             dialog,
             bark: false,
             cue: None,
+            after_talk: None,
         });
         return;
     }
@@ -528,6 +605,9 @@ pub(super) fn talk_to(view: &View, state: &mut State, object: ObjectId, user: Ob
         pending.asker = Some(user);
         state.pending.push(pending);
     } else if let Some(dialog) = view.conversation(object) {
+        if kind == Some(ObjectKind::Creature) {
+            state.clear_queue(object, host);
+        }
         state.talk.asked.push(script::dialogue::Start {
             owner: object,
             pc: player,
@@ -535,6 +615,7 @@ pub(super) fn talk_to(view: &View, state: &mut State, object: ObjectId, user: Ob
             dialog: dialog.to_string(),
             bark: false,
             cue: None,
+            after_talk: None,
         });
     } else if kind == Some(ObjectKind::Placeable) {
         state.last.insert((object.0, script::last::USED), user.0);

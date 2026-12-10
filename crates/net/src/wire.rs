@@ -46,8 +46,23 @@ pub const MAGIC: [u8; 4] = *b"KJKN";
 /// of block points and no mishap count. 8: a host may open a co-op lobby
 /// before its world, with the messages `Lobby`, `Choose`, `Ready`, `Start`
 /// and `Closed`. 9: a player may choose the story's character in the lobby
-/// (`Choose` names a pick).
-pub const PROTOCOL_VERSION: u16 = 9;
+/// (`Choose` names a pick). 10: the lobby says whether chosen replies are
+/// shown (`Lobby::show_replies`). A seat may say whether it joins nearby
+/// conversations and whether a screen is open (`Action::JoinTalks`,
+/// `Action::Screen`). A seat other than the first may take over a companion
+/// that nobody plays (`Action::Play`, wire tag 69). 11: the party
+/// selection screen's table carries each companion's alignment
+/// (`Roster::good_evil`). 12: a seat may give the Debug Mode character
+/// page's orders (`ArenaOrder::Rebuild` to `ArenaOrder::Restore`), and a
+/// host may open that page for a seat (`Screen::DebugTerminal`). 13: save
+/// copies use 16 KiB parts, transport hardens 64-bit acks/MTU, frames use
+/// LZ4 hot/cold encoding, and seats send conversation picks reliably as
+/// `Action::DialogPick` (wire tag 74). 14: a seat may send console cheat
+/// orders (`Action::Cheat`, wire tag 75), and the lobby says who may cheat
+/// (`Lobby::cheats`). 15: reserved for pull request 883 (Multi-PC co-op).
+/// 16: Phase 2B mod input bits (`Command::extra`), mod actions
+/// (`Action::Mod`, tag 81), and synced mod component snapshot parts.
+pub const PROTOCOL_VERSION: u16 = 16;
 /// The protocol generation in every session packet's kind byte (high
 /// nibble). Never 4: see the module docs.
 pub const GENERATION: u8 = 1;
@@ -56,9 +71,9 @@ pub const PACKET_DATA: u8 = 1;
 /// Session packet type: frames, from a peer that has received nothing yet
 /// (its ack fields are zero and mean nothing).
 pub const PACKET_FIRST: u8 = 2;
-/// A session packet header: kind 1, session 8, seq 2, ack 2, ack bits 4,
+/// A session packet header: kind 1, session 8, seq 2, ack 2, ack bits 8,
 /// ack delay 2.
-pub const HEADER_LEN: usize = 19;
+pub const HEADER_LEN: usize = 23;
 /// The frozen handshake prefix: magic 4, version 2, type 1, nonce 8.
 pub const HANDSHAKE_PREFIX_LEN: usize = 15;
 /// A LEB128 `u64` takes at most ten bytes.
@@ -66,12 +81,15 @@ pub const MAX_VARINT_LEN: usize = 10;
 /// The longest text on the wire (names, builds, games, groups, reasons),
 /// in bytes of UTF-8.
 pub const MAX_TEXT: usize = 128;
+/// The longest group label encoded in `Refusal::GameData` so worst-case
+/// `Deny` fits inside `MAX_DATAGRAM` (1120 B).
+pub const MAX_REFUSAL_GROUP_TEXT: usize = 96;
 /// The most games a `Credentials` names.
 pub const MAX_GAMES: usize = 4;
 /// The most groups per game in a `Credentials`, and in a
 /// `Refusal::GameData`.
 pub const MAX_GROUPS: usize = 8;
-/// The name of the game entry that carries `StanceSets::digest` in
+/// The name of the game entry that carries `StanceSets::base_digest` in
 /// `Credentials::games`. It has no groups.
 pub const STANCE_GAME: &str = "movie-duels-stances";
 /// The most stance sets a `Refusal::Stances` names.
@@ -85,7 +103,7 @@ pub const PROOF_LEN: usize = 16;
 /// A reliable message is cut into slices of this many bytes (the last
 /// one may be shorter), so a slice and a packet's header always fit one
 /// datagram.
-pub const SLICE: usize = 1100;
+pub const SLICE: usize = 1020;
 /// The largest reliable message.
 pub const MAX_MESSAGE: usize = 4 * 1024 * 1024;
 /// The most slices of one message: `MAX_MESSAGE / SLICE`, rounded up.
@@ -423,13 +441,13 @@ pub struct Ack {
     /// The newest packet number received from the peer.
     pub seq: u16,
     /// Bit `n` set: packet `seq - 1 - n` was received too.
-    pub bits: u32,
+    pub bits: u64,
     /// How long ago `seq` arrived when this packet left, in 0.1 ms
     /// (saturating), so the peer measures RTT without shared clocks.
     pub delay: u16,
 }
 
-/// The header every session packet starts with (19 bytes).
+/// The header every session packet starts with (23 bytes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Header {
     /// The id the host chose at accept; a packet with another is dropped
@@ -461,7 +479,7 @@ impl Header {
         put_u64(out, self.session);
         put_u16(out, self.seq);
         put_u16(out, ack.seq);
-        put_u32(out, ack.bits);
+        put_u64(out, ack.bits);
         put_u16(out, ack.delay);
     }
 
@@ -479,7 +497,7 @@ impl Header {
         let seq = input.u16("seq")?;
         let ack = Ack {
             seq: input.u16("ack")?,
-            bits: input.u32("ack bits")?,
+            bits: input.u64("ack bits")?,
             delay: input.u16("ack delay")?,
         };
         let ack = match kind & 0x0f {
@@ -715,6 +733,26 @@ impl Credentials {
         Ok(())
     }
 
+    /// Removes the group list of the game with the most groups, so a
+    /// `Connect` that is too long for one datagram can fit. The game's
+    /// digest stays, so the host still refuses data that differs. Its
+    /// refusal only stops naming the groups that differ. Returns false
+    /// when no game has groups left to remove.
+    pub fn drop_largest_groups(&mut self) -> bool {
+        let largest = self
+            .games
+            .iter_mut()
+            .filter(|game| !game.groups.is_empty())
+            .max_by_key(|game| game.groups.len());
+        match largest {
+            Some(game) => {
+                game.groups.clear();
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Reads credentials, refusing anything over the limits.
     pub fn decode(input: &mut Reader<'_>) -> Result<Credentials, WireError> {
         let build = input.text("build")?;
@@ -770,6 +808,9 @@ impl Credentials {
             let theirs = here.games.iter().find(|other| other.game == game.game);
             let differ = match theirs {
                 Some(theirs) if theirs.digest == game.digest => continue,
+                // The client removed its groups to fit one datagram
+                // (`drop_largest_groups`), so there is nothing to compare.
+                Some(theirs) if theirs.groups.is_empty() => Vec::new(),
                 Some(theirs) => {
                     let mut names: Vec<String> = game
                         .groups
@@ -921,7 +962,9 @@ impl Refusal {
                 let groups = &groups[..groups.len().min(MAX_GROUPS)];
                 put_varint(out, groups.len() as u64);
                 for group in groups {
-                    put_text(out, group);
+                    let group = clip_to(group, MAX_REFUSAL_GROUP_TEXT);
+                    put_varint(out, group.len() as u64);
+                    out.extend_from_slice(group.as_bytes());
                 }
             }
             Refusal::Full { seats } => {
@@ -1050,28 +1093,43 @@ impl fmt::Display for Refusal {
                 write!(f, "the host runs build {host}, this is build {here}")
             }
             Refusal::GameData { game, groups } => {
-                // A group is a folder, a file at the data's root, or a
-                // Steam Workshop item (`workshop/<id>`, the items past the
-                // groups a handshake carries in `workshop/later`).
+                // A group is a folder, a file at the data's root, a Steam
+                // Workshop item (`workshop/<id>`, the items past the groups
+                // a handshake carries in `workshop/later`), the mod profile
+                // (`profile`), the WASM modules of the profile's mods
+                // (`wasm`), or the folders that did not fit in the groups
+                // (`more/data`).
                 let named: Vec<String> = groups
                     .iter()
                     .map(|group| match group.strip_prefix("workshop/") {
                         Some("later") => "later Steam Workshop items".to_string(),
                         Some(id) => format!("Steam Workshop item {id}"),
+                        None if group == "wasm" => "WASM code of the profile's mods".to_string(),
+                        None if group == "more/data" => "other game data".to_string(),
+                        None if group == "profile" => "mod profile".to_string(),
                         None if group.contains('.') => group.clone(),
                         None => format!("{group} folder"),
                     })
                     .collect();
-                let Some((last, rest)) = named.split_last() else {
-                    return write!(f, "your {game} data differs from the host's");
+                let name = match game.as_str() {
+                    "k1" => "KOTOR",
+                    "tsl" => "KOTOR 2",
+                    "ja" => "Jedi Academy",
+                    other => other,
                 };
-                let list = if rest.is_empty() {
-                    last.clone()
-                } else {
-                    format!("{} and {last}", rest.join(", "))
-                };
-                let verb = if rest.is_empty() { "differs" } else { "differ" };
-                write!(f, "your {game} {list} {verb} from the host's")
+                write!(f, "Your {name} files do not match the host's.")?;
+                if let Some((last, rest)) = named.split_last() {
+                    let list = if rest.is_empty() {
+                        format!("The {last} differs.")
+                    } else {
+                        format!("The {} and {last} differ.", rest.join(", "))
+                    };
+                    write!(f, " {list}")?;
+                }
+                write!(
+                    f,
+                    " Check that you and the host have the same game files, the same mods and the same Steam Workshop items."
+                )
             }
             Refusal::Full { seats } => write!(f, "the host's {seats} seats are all taken"),
             Refusal::Level(text) => {

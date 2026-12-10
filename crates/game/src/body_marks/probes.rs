@@ -362,6 +362,8 @@ fn body() -> (Vec<Posed>, Assets<Mesh>) {
             skin: None,
             head_vertex: head_weighted(&joints, &weights, &[false, true]),
             at: trunk_at,
+            source_bound: None,
+            follow_bones: false,
             head_mesh: false,
         },
         Posed {
@@ -370,6 +372,8 @@ fn body() -> (Vec<Posed>, Assets<Mesh>) {
             skin: None,
             head_vertex: vec![false; head_at.len()],
             at: head_at,
+            source_bound: None,
+            follow_bones: false,
             head_mesh: true,
         },
     ];
@@ -408,7 +412,7 @@ fn head_mesh_unmarked() -> Result<String, String> {
     let ray = Vec3::Y;
     let axes = mark_axes(ray, 0.0, (0.1, 0.1));
     let at = Vec3::new(0.0, -TRUNK_HALF.y, 0.58);
-    let covered = cover(posed, &meshes, (at, ray), axes, BOLT_DEPTH, true);
+    let covered = cover(&posed, &meshes, (at, ray), axes, BOLT_DEPTH, true);
     let head_meshes = covered.iter().filter(|(posed, _)| posed.head_mesh).count();
     let head_corners: usize = covered
         .iter()

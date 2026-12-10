@@ -122,6 +122,12 @@ effect EffectWhirlWind();
 effect EffectStunned();
 // 26
 int GetIsLinkImmune(object oTarget, effect eEffect);
+// 27
+void CutsceneAttack(object oTarget, int nAnimation, int nAttackResult, int nDamage);
+// 28
+effect EffectAssuredDeflection(int nReturn = 0);
+// 29
+effect EffectForceJump(object oTarget, int nAdvanced = 0);
 "#;
 
 fn call(routine: u16, args: u8) -> Op {
@@ -297,8 +303,21 @@ fn links() -> Ncs {
     asm.build()
 }
 
-/// `probe_impact` (`CAST_ROW`'s impact) and `probe_end_round` (the
-/// target's end-of-round script): tokens 30 and 31 set to 1.
+/// `probe_scene_attack`: its caller's scene blow at the other creature
+/// (`CutsceneAttack`, a miss of no animation).
+fn scene_attacks() -> Ncs {
+    let mut asm = Asm::default();
+    asm.op(int(0)).op(int(0)).op(int(0));
+    asm.op(int(0))
+        .op(Op::Const(Const::String(OTHER.as_bytes().to_vec())))
+        .op(call(2, 2));
+    asm.op(call(27, 4)).op(Op::Retn);
+    asm.build()
+}
+
+/// `probe_impact` (`CAST_ROW`'s impact), `probe_end_round` (the target's
+/// end-of-round script) and `probe_damaged` (its damaged script): tokens
+/// 30, 31 and 32 set to 1.
 fn marks(n: i32) -> Ncs {
     let mut asm = Asm::default();
     token(&mut asm, n, &[int(1)]);
@@ -320,7 +339,10 @@ fn world(sheet: Sheet) -> Result<(SimWorld, SimId, SimId, SimId), String> {
                 sheet: Some(if target { sheet } else { Sheet::dev_soldier() }),
                 faction: 0,
                 scripts: if target {
-                    vec![("ScriptEndRound".into(), "probe_end_round".into())]
+                    vec![
+                        ("ScriptEndRound".into(), "probe_end_round".into()),
+                        ("ScriptDamaged".into(), "probe_damaged".into()),
+                    ]
                 } else {
                     Vec::new()
                 },
@@ -357,6 +379,20 @@ fn world(sheet: Sheet) -> Result<(SimWorld, SimId, SimId, SimId), String> {
             ("probe_link", links()),
             ("probe_impact", marks(30)),
             ("probe_end_round", marks(31)),
+            ("probe_damaged", marks(32)),
+            ("probe_scene_attack", scene_attacks()),
+            ("probe_assured_deflection", {
+                let mut asm = Asm::default();
+                apply(&mut asm, &[int(1), call(28, 1)]);
+                asm.op(Op::Retn);
+                asm.build()
+            }),
+            ("probe_force_jump", {
+                let mut asm = Asm::default();
+                apply(&mut asm, &[int(0), call(13, 0), call(29, 2)]);
+                asm.op(Op::Retn);
+                asm.build()
+            }),
         ],
         Talents {
             spells,
@@ -537,7 +573,84 @@ pub fn probes() -> Checks {
         ("effect_icon", effect_icon()),
         ("recast_after_end", recast_after_end()),
         ("damage_taken", damage_taken()),
+        ("scene_round_unheard", scene_round_unheard()),
+        ("death_effect_not_damage", death_effect_not_damage()),
+        (
+            "assured_deflection_and_force_jump",
+            assured_deflection_and_force_jump(),
+        ),
     ]
+}
+
+/// The target in a fight for the next minute.
+fn fighting(world: &mut SimWorld, who: SimId) {
+    let until = world.snapshot().time_ms + 60_000;
+    alter(world, who, |fighter| fighter.combat_until = until);
+}
+
+/// A round a scene's blow began ends with no end-of-round script, as TSL's
+/// executable's end of a cutscene round runs none (TSLRCM's Handmaiden,
+/// sparring with blows `atthand` scripts, turned her own AI on Atton):
+/// the target, in a fight, gives a `CutsceneAttack` and hears no end of its
+/// rounds over 7 s; its own attack after makes them its AI's again, and
+/// their end is heard.
+fn scene_round_unheard() -> Result<String, String> {
+    let (mut world, _, target, other) = world(soldier(&[]))?;
+    fighting(&mut world, target);
+    script(&mut world, |state| {
+        let caller = ObjectId(target.0);
+        state
+            .pending
+            .push(Pending::new("probe_scene_attack", caller));
+    });
+    let scene = tokens(&wait(&mut world, 7000), 31..=31);
+    script(&mut world, |state| {
+        let own = Action::Attack {
+            target: ObjectId(other.0),
+            passive: false,
+        };
+        state.actions.insert(
+            target.0,
+            vec![crate::script::actions::Queued {
+                action: own,
+                started_ms: None,
+            }],
+        );
+    });
+    fighting(&mut world, target);
+    let own = tokens(&wait(&mut world, 7000), 31..=31);
+    check(
+        scene == ["-"] && own == ["1"],
+        format!("end-of-round token after the scene's blow {scene:?}, after its own {own:?}"),
+    )
+}
+
+/// A death effect raises no damaged event: TSL's executable's death effect
+/// signals the death alone (Malachor's Sion, killed so by `a_sion`, would
+/// run his damaged script and start his last talk again from his body).
+/// The target, killed by `EffectDeath`, is dead and its damaged token unset.
+fn death_effect_not_damage() -> Result<String, String> {
+    let (mut world, player, target, _) = world(soldier(&[]))?;
+    script(&mut world, |state| {
+        state.applied.push(Applied {
+            target: ObjectId(target.0),
+            by: ObjectId(player.0),
+            effect: Effect::Death,
+            until: None,
+            spell: 0,
+            id: 0,
+            at: None,
+            save: None,
+            laid: false,
+        });
+    });
+    wait(&mut world, 1000);
+    let dead = fighter(&mut world, target).is_some_and(|f| !f.alive());
+    let damaged = tokens(&world.snapshot(), 32..=32);
+    check(
+        dead && damaged == ["-"],
+        format!("dead {dead}; damaged token {damaged:?}"),
+    )
 }
 
 /// The options' damage multipliers (`damage::Taken`). Three hits of 10 HP
@@ -1064,9 +1177,11 @@ fn video_rows() -> Result<String, String> {
 
 /// Force Body (level 0) and a 20-point power: 10 from FP, 10 from HP; with
 /// 5 FP, or 11 HP, not paid; Improved (1): 8 and 8. A cast landing charges
-/// whatever is left (`effects::charge`): with 5 FP, 0 FP and 10 HP off.
+/// whatever is left (`effects::charge`): with 5 FP, 0 FP and 10 HP off. A
+/// held power's step costing 0.24 points takes 0.12 from FP and 0.12 from
+/// HP, not nothing (Force Lightning held under Force Body).
 fn force_body() -> Result<String, String> {
-    let body = |level: u8, (fp, hp): (i32, i32), landing: bool| {
+    let body = |level: u8, (fp, hp): (i32, i32), cost: i32, landing: bool| {
         let mut f = crate::combat::Fighter::fresh(100, 100);
         f.effects.add(
             Lasting {
@@ -1084,29 +1199,31 @@ fn force_body() -> Result<String, String> {
         );
         (f.fp, f.hp) = (fp * 100, hp * 100);
         let paid = if landing {
-            effects::charge(&mut f, 2000, 1);
+            effects::charge(&mut f, cost, 1);
             true
         } else {
-            effects::pay(&mut f, 2000, 1)
+            effects::pay(&mut f, cost, 1)
         };
-        (paid, f.fp / 100, f.hp / 100)
+        (paid, f.fp, f.hp)
     };
     let seen = [
-        body(0, (30, 50), false),
-        body(0, (5, 50), false),
-        body(0, (30, 11), false),
-        body(1, (30, 50), false),
-        body(0, (5, 50), true),
+        body(0, (30, 50), 2000, false),
+        body(0, (5, 50), 2000, false),
+        body(0, (30, 11), 2000, false),
+        body(1, (30, 50), 2000, false),
+        body(0, (5, 50), 2000, true),
+        body(0, (30, 50), 24, false),
     ];
     check(
         seen == [
-            (true, 20, 40),
-            (false, 5, 50),
-            (false, 30, 11),
-            (true, 22, 42),
-            (true, 0, 40),
+            (true, 2000, 4000),
+            (false, 500, 5000),
+            (false, 3000, 1100),
+            (true, 2200, 4200),
+            (true, 0, 4000),
+            (true, 2988, 4988),
         ],
-        format!("(paid, FP, HP): {seen:?}"),
+        format!("(paid, FP, HP in hundredths): {seen:?}"),
     )
 }
 
@@ -1396,6 +1513,134 @@ fn recast_after_end() -> Result<String, String> {
         format!(
             "GetHasSpellEffect {has:?} (want [\"0\"]); speed until {speed_until} (now {})",
             read.time_ms
+        ),
+    )
+}
+
+/// `EffectAssuredDeflection(1)` deflects every blockable blaster bolt even
+/// without Jedi Defense or a lit saber, and `EffectForceJump` arcs a target
+/// toward the caster (even when combined with a knockdown).
+fn assured_deflection_and_force_jump() -> Result<String, String> {
+    use crate::combat::{fighter::Outcome, missiles::Missile};
+    use crate::world::Bolt;
+
+    let (mut world, player, target, _) = world(soldier(&[]))?;
+    script(&mut world, |state| {
+        state.pending.push(Pending::new(
+            "probe_assured_deflection",
+            crate::script::MODULE,
+        ));
+    });
+    let after_deflect = wait(&mut world, 200);
+    let has_ad = fighter(&mut world, target)
+        .is_some_and(|f| f.effects.assured_deflection(after_deflect.time_ms) == Some(1));
+    let player_pos = |world: &mut SimWorld, who: SimId| {
+        world
+            .world
+            .query::<(&Id, &Player)>()
+            .iter(&world.world)
+            .find(|(id, _)| id.0 == who)
+            .map(|(_, p)| p.0.origin)
+    };
+    let pc_units = player_pos(&mut world, player).ok_or("no player body")?;
+    let target_units = player_pos(&mut world, target).ok_or("no target body")?;
+    let pc_origin = after_deflect
+        .entities
+        .iter()
+        .find(|e| e.id == player)
+        .map(|e| e.position)
+        .ok_or("no player in snapshot")?;
+    let target_origin = after_deflect
+        .entities
+        .iter()
+        .find(|e| e.id == target)
+        .map(|e| e.position)
+        .ok_or("no target in snapshot")?;
+    let unit = collision::UNIT;
+    let dx = target_units[0] - pc_units[0];
+    let dy = target_units[1] - pc_units[1];
+    let len = (dx * dx + dy * dy).sqrt().max(1.0);
+    let weapon = Sheet::dev_soldier().weapons[0].ok_or("no blaster")?;
+    let hp_before = fighter(&mut world, target).map_or(0, |f| f.hp);
+    for step_offset in 0..2u16 {
+        let id = {
+            let mut next = world.world.resource_mut::<crate::world::NextId>();
+            next.0 += 1;
+            next.0 - 1
+        };
+        let dist = 1.5 / unit + f32::from(step_offset) * (0.4 / unit);
+        let base = [
+            target_units[0] - (dx / len) * dist,
+            target_units[1] - (dy / len) * dist,
+            target_units[2],
+        ];
+        let speed = 25.0 / unit;
+        world.world.spawn((
+            Id(SimId(id)),
+            Bolt(Missile {
+                owner: player,
+                weapon,
+                cadence_ms: 0,
+                share: 1000,
+                base,
+                from_ms: after_deflect.time_ms,
+                velocity: [(dx / len) * speed, (dy / len) * speed, 0.0],
+                half_size: 4.0,
+                blockable: true,
+                until_ms: after_deflect.time_ms + 3000,
+                lob: None,
+                held: None,
+                scripted: false,
+                power: false,
+            }),
+        ));
+    }
+    wait(&mut world, 400);
+    let hp_after = fighter(&mut world, target).map_or(0, |f| f.hp);
+    let deflected = fighter(&mut world, target).map_or(0, |f| {
+        f.events
+            .iter()
+            .flatten()
+            .filter(|ev| ev.result == Outcome::Deflected)
+            .count()
+    });
+
+    // Apply Knockdown alongside ForceJump: target must still leap toward caster.
+    let dist_before = ((target_origin[0] - pc_origin[0]).powi(2)
+        + (target_origin[1] - pc_origin[1]).powi(2))
+    .sqrt();
+    put(&mut world, target, Effect::Knockdown, 3000, 999);
+    script(&mut world, |state| {
+        state
+            .pending
+            .push(Pending::new("probe_force_jump", crate::script::MODULE));
+    });
+    let at_launch = wait(&mut world, 2 * u64::from(MSEC));
+    let vz = world
+        .world
+        .query::<(&Id, &Player)>()
+        .iter(&world.world)
+        .find(|(id, _)| id.0 == target)
+        .map_or(0.0, |(_, p)| p.0.velocity[2]);
+    let landed = wait(&mut world, 500);
+    let dist_after = landed
+        .entities
+        .iter()
+        .find(|e| e.id == target)
+        .map_or(f32::MAX, |e| {
+            ((e.position[0] - pc_origin[0]).powi(2) + (e.position[1] - pc_origin[1]).powi(2)).sqrt()
+        });
+    let _ = at_launch;
+    let gaps = world.script_report().gaps.clone();
+    check(
+        has_ad
+            && deflected == 2
+            && hp_after == hp_before
+            && vz > 0.0
+            && dist_after < dist_before - 0.5
+            && gaps.is_empty(),
+        format!(
+            "assured_deflection {has_ad}, deflected {deflected}/2, hp {hp_before}->{hp_after}, vz {vz}, dist {dist_before:.2}->{dist_after:.2}, gaps {gaps:?}"
         ),
     )
 }

@@ -7,9 +7,11 @@
 //! is far below the crosshair). A placeable with action points is in sight
 //! where its use would be (`seen_at_action_point`). A target holds
 //! `HOLD_MS` after nothing picks it, so it does not flicker at an edge.
+//! The crosshair rests on a placeable where its meshes are drawn (`Drawn`)
+//! as well as on its volume, and on the nearest object along its ray.
 //!
-//! Targetable: doors but static ones (a door leading out is one too),
-//! useable placeables (one hung up a wall, as a door's panel, picked where
+//! Targetable: doors but static ones (a static door that leads out is not
+//! one either; `ObjectData::is_static_door`), useable placeables (one hung up a wall, as a door's panel, picked where
 //! its console is drawn: `hung`), living creatures, a trap the party
 //! detected, and a
 //! downed party member (a seat's avatar or a companion, I30 P11), which a
@@ -23,7 +25,7 @@ use collision::{Contents, Extents, UNIT};
 
 use crate::instance::Instances;
 use crate::math::{self, Vec3};
-use crate::module::{ObjectKind, Opens};
+use crate::module::ObjectKind;
 use crate::snapshot::{EntityState, SimId};
 use crate::world::Level;
 use crate::{Kind, Snapshot};
@@ -39,8 +41,6 @@ pub const HOLD_MS: u64 = rules::targeting::pick::HOLD_MS;
 /// How high a standing player's eyes are above its feet (metres), for the
 /// near rule's sight.
 pub const EYES: f32 = rules::targeting::pick::EYES;
-/// How near the point it looks at a line of sight may stop (metres; `seen`).
-const SIGHT_SLACK: f32 = rules::targeting::pick::SIGHT_SLACK;
 /// A creature's pick volume: a standing cylinder (metres).
 const CREATURE_RADIUS: f32 = rules::targeting::volumes::CREATURE_RADIUS;
 const CREATURE_HEIGHT: f32 = rules::targeting::volumes::CREATURE_HEIGHT;
@@ -98,7 +98,7 @@ pub fn body_choices(entity: &EntityState) -> Vec<Choice> {
 
 /// A targetable object: its number among the area's objects, its kind,
 /// where its feet are (metres) and its pick volume.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Candidate {
     pub index: u32,
     pub kind: ObjectKind,
@@ -114,9 +114,83 @@ pub struct Candidate {
     /// (`ObjectData::action_points`): where a use from beside it looks
     /// (`uses::Target::aimed`), so the crosshair sees it there too.
     pub points: [Option<Vec3>; 2],
+    /// A placeable's drawn meshes where it stands, which the crosshair
+    /// meets as well as its volume; `None` for the rest.
+    pub drawn: Option<Drawn>,
+}
+
+/// A placeable's drawn meshes where it stands (`ObjectData::drawn`): boxes
+/// in its own frame, that frame's origin at `at` (metres) and turned `yaw`
+/// degrees about Z. KOTOR's executables pick an object where its meshes
+/// are drawn, the nearest hit along the ray: a ship whose middle stands
+/// under its hull is picked anywhere on the hull.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Drawn {
+    pub boxes: std::sync::Arc<[crate::module::Bulk]>,
+    pub at: Vec3,
+    pub yaw: f32,
+}
+
+impl Drawn {
+    /// `p` (metres, the world's axes) in the placeable's frame; with
+    /// `moved` false, a direction turned only.
+    fn local(&self, p: Vec3, moved: bool) -> Vec3 {
+        let (sin, cos) = math::sin_cos_deg(self.yaw);
+        let p = if moved { math::sub(p, self.at) } else { p };
+        [cos * p[0] + sin * p[1], cos * p[1] - sin * p[0], p[2]]
+    }
+
+    /// Where along `look` (metres from its start) it enters the nearest of
+    /// the boxes, if it does. A box round the look's start is passed: the
+    /// camera stands inside it, and what is drawn round the camera is not
+    /// what the crosshair rests on.
+    fn entered(&self, look: &Look) -> Option<f32> {
+        let (from, forward) = (self.local(look.from, true), self.local(look.forward, false));
+        self.boxes
+            .iter()
+            .filter_map(|b| {
+                let (mut near, mut far) = (f32::NEG_INFINITY, f32::INFINITY);
+                for axis in 0..3 {
+                    let (o, d) = (from[axis], forward[axis]);
+                    if d.abs() < 1e-6 {
+                        if o < b.min[axis] || o > b.max[axis] {
+                            return None;
+                        }
+                        continue;
+                    }
+                    let (low, high) = ((b.min[axis] - o) / d, (b.max[axis] - o) / d);
+                    near = near.max(low.min(high));
+                    far = far.min(low.max(high));
+                }
+                (near > 0.0 && near <= far).then_some(near)
+            })
+            .min_by(f32::total_cmp)
+    }
+
+    /// How far across the floor (metres) `feet` stands from the nearest of
+    /// the boxes; 0 over one.
+    fn flat_distance(&self, feet: Vec3) -> f32 {
+        let p = self.local(feet, true);
+        self.boxes
+            .iter()
+            .map(|b| {
+                let off = |axis: usize| (b.min[axis] - p[axis]).max(p[axis] - b.max[axis]).max(0.0);
+                (off(0) * off(0) + off(1) * off(1)).sqrt()
+            })
+            .fold(f32::INFINITY, f32::min)
+    }
 }
 
 impl Candidate {
+    /// How far across the floor (metres) it stands from `feet`: from its
+    /// nearest drawn mesh where it has them, else from its own feet.
+    fn flat_distance(&self, feet: Vec3) -> f32 {
+        let own = math::flat_distance(self.feet, feet);
+        self.drawn
+            .as_ref()
+            .map_or(own, |drawn| own.min(drawn.flat_distance(feet)))
+    }
+
     fn middle(&self) -> Vec3 {
         self.up(0.5)
     }
@@ -164,10 +238,60 @@ pub struct Looker {
 /// the player whose body is `me`.
 pub fn candidates(level: &Level, snapshot: &Snapshot, me: Option<SimId>) -> Vec<Candidate> {
     let instances = Instances::in_snapshot(level, snapshot);
+    let sees_invisible = me.is_some_and(|me| {
+        snapshot.get(me).is_some_and(|entity| {
+            entity
+                .fighter
+                .is_some_and(|f| f.effects.sees_invisible(snapshot.time_ms))
+                || entity
+                    .sheet
+                    .is_some_and(|s| s.gear.has(crate::combat::gear::traits::TRUE_SEEING))
+                || instances
+                    .of_entity(entity)
+                    .and_then(|facts| facts.sheet)
+                    .is_some_and(|s| s.gear.has(crate::combat::gear::traits::TRUE_SEEING))
+        })
+    });
+    // An invisible enemy is left out when the player does not see invisible
+    // creatures. An invisible creature that is not hostile to the party,
+    // such as a neutral character who speaks, stays in. The player can still
+    // talk to it or use it.
+    let standing = level.module().map(|module| snapshot.standings(module));
+    let viewer = crate::module::Side {
+        id: me.map_or(u32::MAX, |me| me.0),
+        faction: crate::combat::sheet::factions::PLAYER,
+        party: true,
+    };
+    let unseen_foe = |entity: &EntityState| {
+        let Some(fighter) = entity.fighter.as_ref() else {
+            return false;
+        };
+        if sees_invisible || !fighter.effects.invisible(snapshot.time_ms).0 {
+            return false;
+        }
+        let faction = fighter.faction.or_else(|| {
+            (entity.sheet)
+                .or_else(|| instances.of_entity(entity).and_then(|facts| facts.sheet))
+                .map(|sheet| sheet.faction)
+        });
+        faction.is_some_and(|faction| {
+            let side = crate::module::Side {
+                id: entity.id.0,
+                faction,
+                party: snapshot.in_party(entity),
+            };
+            crate::module::relation(standing, viewer, side) == crate::combat::Relation::Hostile
+        })
+    };
     snapshot
         .entities
         .iter()
-        .filter(|entity| Some(entity.id) != me)
+        .filter(|entity| {
+            Some(entity.id) != me
+                && !entity.fighter.is_some_and(|f| f.hidden)
+                && !unseen_foe(entity)
+                && !entity.object.is_some_and(|o| o.hidden)
+        })
         .filter_map(|entity| {
             if revivable(entity) {
                 return Some(Candidate {
@@ -178,6 +302,7 @@ pub fn candidates(level: &Level, snapshot: &Snapshot, me: Option<SimId>) -> Vec<
                     height: BODY_HEIGHT,
                     ahead: false,
                     points: [None; 2],
+                    drawn: None,
                 });
             }
             let Kind::Object(kind, index) = entity.kind else {
@@ -185,15 +310,27 @@ pub fn candidates(level: &Level, snapshot: &Snapshot, me: Option<SimId>) -> Vec<
             };
             let facts = instances.of_entity(entity)?;
             let (radius, height) = match kind {
+                // A static door is never a target, open or closed.
+                ObjectKind::Door if facts.is_static_door() => return None,
                 // An open door is picked by its brushes or at the feet: a
                 // volume of its own would fill its doorway.
                 ObjectKind::Door if entity.object.is_some_and(|object| object.state != 0) => {
                     (0.0, DOOR_HEIGHT)
                 }
-                ObjectKind::Door if facts.opens != Opens::Never || facts.exit().is_some() => {
-                    (DOOR_RADIUS, DOOR_HEIGHT)
+                ObjectKind::Door => (DOOR_RADIUS, DOOR_HEIGHT),
+                ObjectKind::Placeable
+                    if facts.useable || {
+                        let fallback = crate::snapshot::ObjectState::default();
+                        let state = entity.object.as_ref().unwrap_or(&fallback);
+                        hostile_placeable(
+                            facts,
+                            state,
+                            level.module().map(|module| snapshot.standings(module)),
+                        )
+                    } =>
+                {
+                    (PLACEABLE_RADIUS, PLACEABLE_HEIGHT)
                 }
-                ObjectKind::Placeable if facts.useable => (PLACEABLE_RADIUS, PLACEABLE_HEIGHT),
                 ObjectKind::Creature => {
                     entity.fighter.as_ref()?.alive().then_some(())?;
                     (CREATURE_RADIUS, CREATURE_HEIGHT)
@@ -207,6 +344,7 @@ pub fn candidates(level: &Level, snapshot: &Snapshot, me: Option<SimId>) -> Vec<
                         height: TRAP_HEIGHT,
                         ahead: false,
                         points: [None; 2],
+                        drawn: None,
                     });
                 }
                 _ => return None,
@@ -227,7 +365,13 @@ pub fn candidates(level: &Level, snapshot: &Snapshot, me: Option<SimId>) -> Vec<
                 _ => (radius, height),
             };
             let mut points = [None; 2];
+            let mut drawn = None;
             if kind == ObjectKind::Placeable {
+                drawn = (!facts.drawn.is_empty()).then(|| Drawn {
+                    boxes: facts.drawn.clone(),
+                    at: entity.position,
+                    yaw: facts.yaw,
+                });
                 (feet[2], height) = hung(level, feet, height);
                 for (slot, point) in points.iter_mut().zip(facts.action_points(feet)) {
                     *slot = Some(point);
@@ -241,6 +385,7 @@ pub fn candidates(level: &Level, snapshot: &Snapshot, me: Option<SimId>) -> Vec<
                 height,
                 ahead: kind == ObjectKind::Creature && crate::world::party_member(entity),
                 points,
+                drawn,
             })
         })
         .collect()
@@ -295,11 +440,24 @@ pub fn in_sight_near(
     to: Vec3,
     index: u32,
 ) -> bool {
+    in_sight_near_with_rules(level, states, from, to, index, &rules::DEFAULTS)
+}
+
+/// [`in_sight_near`] reading a live [`rules::RuleBook`].
+pub fn in_sight_near_with_rules(
+    level: &Level,
+    states: Option<&[u8]>,
+    from: Vec3,
+    to: Vec3,
+    index: u32,
+    book: &rules::RuleBook,
+) -> bool {
     let sight = level.sight_states(states, Some(index));
     let trace = level.line(sight.as_deref().or(states), from, to);
     crate::world::unobstructed(&trace)
         || trace.entity == Some(index)
-        || (!trace.start_solid && math::length(math::sub(to, trace.end)) <= SIGHT_SLACK)
+        || (!trace.start_solid
+            && math::length(math::sub(to, trace.end)) <= book.targeting.pick.sight_slack)
 }
 
 /// Whether `candidate` is in sight of `from` (metres) for the crosshair of a
@@ -394,9 +552,8 @@ pub fn pick(
         );
         !candidate.ahead || dx * looker.facing[0] + dy * looker.facing[1] > candidate.radius
     };
-    let near = |candidate: &&Candidate| {
-        math::flat_distance(candidate.feet, looker.feet) <= RANGE && clear(candidate)
-    };
+    let near =
+        |candidate: &&Candidate| candidate.flat_distance(looker.feet) <= RANGE && clear(candidate);
     // The crosshair's ray, as far as the range reaches past the camera.
     let length = RANGE + math::flat_distance(look.from, looker.feet);
     let end = math::mad(look.from, length, look.forward);
@@ -410,6 +567,8 @@ pub fn pick(
     let trace = ray(states);
     let sight = level.sight_states(states, None);
     let solid = ray(sight.as_deref().or(states)).fraction * length;
+    // The nearest of all hits along the ray wins, as in KOTOR: a creature
+    // before a placeable's drawn mesh is picked, one behind it is not.
     let hit = candidates
         .iter()
         .filter(near)
@@ -419,10 +578,17 @@ pub fn pick(
             } else {
                 // A volume poking through a wall is not hit through it, but
                 // one used from an action point in sight is.
-                enters(look, candidate).filter(|t| {
+                let volume = enters(look, candidate).filter(|t| {
                     (*t <= solid && body_seen(level, states, look.from, candidate))
                         || seen_at_action_point(level, states, look.from, looker.feet, candidate)
-                })?
+                });
+                // A drawn mesh is hit where the ray meets it before a wall.
+                let drawn = candidate
+                    .drawn
+                    .as_ref()
+                    .and_then(|drawn| drawn.entered(look))
+                    .filter(|t| *t <= solid.min(length));
+                volume.into_iter().chain(drawn).reduce(f32::min)?
             };
             Some((at, candidate.index))
         })
@@ -467,10 +633,10 @@ pub fn weighed(candidates: &[Candidate], looker: &Looker) -> Vec<Candidate> {
     candidates
         .iter()
         .filter(|candidate| {
-            math::flat_distance(candidate.feet, looker.feet) <= RANGE
+            candidate.flat_distance(looker.feet) <= RANGE
                 || crate::containers::ahead(looker.feet, looker.facing, candidate.feet).is_some()
         })
-        .copied()
+        .cloned()
         .collect()
 }
 
@@ -529,22 +695,38 @@ pub struct Demolitions {
     pub lock_mine: bool,
 }
 
+/// Whether `facts` in `state` is a placeable with a `hostile` appearance whose
+/// effective faction is currently hostile to the player under `standing`.
+pub fn hostile_placeable(
+    facts: &crate::module::ObjectData,
+    state: &crate::snapshot::ObjectState,
+    standing: Option<crate::module::Standing>,
+) -> bool {
+    crate::world::objects::attackable(
+        facts,
+        state,
+        state.faction.unwrap_or(facts.faction),
+        standing,
+    )
+}
+
 /// What may be done to an object of `kind` with `facts` in `state`: a
 /// locked door or container is opened (tried with the party's key, else
 /// its fail-to-open script) or unlocked by a character with `security`
 /// (and the spike carried, if any) unless only its key opens it;
 /// a shut door or a container opened; an open door closed where it may be
 /// (`uses::closable`), and used; a useable placeable used; a creature not
-/// hostile that speaks (a conversation or a dialogue hook) talked to; by a
-/// character with `demolitions`, a disarmable trap the party detected
-/// disarmed, or recovered where its row has a kit, and in TSL a mine set on
-/// a locked door or placeable a mine may blast (`traps::blastable`) where
-/// the party carries one. Nothing else.
+/// hostile and not stunned that speaks (a conversation or a dialogue hook)
+/// talked to; by a character with `demolitions`, a disarmable trap the party
+/// detected disarmed, or recovered where its row has a kit, and in TSL a mine
+/// set on a locked door or placeable a mine may blast (`traps::blastable`)
+/// where the party carries one. Nothing else.
 pub fn choices(
     kind: ObjectKind,
     facts: &crate::module::ObjectData,
     state: crate::snapshot::ObjectState,
     hostile: bool,
+    stunned: bool,
     security: Option<Security>,
     demolitions: Option<Demolitions>,
 ) -> Vec<Choice> {
@@ -577,6 +759,7 @@ pub fn choices(
             vec![Choice::Close, Choice::Use]
         }
         ObjectKind::Door => vec![Choice::Use],
+        ObjectKind::Placeable if hostile => Vec::new(),
         ObjectKind::Placeable if facts.container && locked => mined(unlock()),
         ObjectKind::Placeable if locked => mined(vec![Choice::Use]),
         ObjectKind::Placeable if facts.container => vec![Choice::Open],
@@ -593,7 +776,7 @@ pub fn choices(
             all
         }
         ObjectKind::Creature => {
-            if crate::script::hooks::speaks(facts) && !hostile {
+            if crate::script::hooks::speaks(facts) && !hostile && !stunned {
                 vec![Choice::Talk]
             } else {
                 Vec::new()
@@ -662,7 +845,35 @@ pub const DOOR_POINT_REACH: f32 = rules::interaction::using::DOOR_POINT_REACH_M;
 /// How far from its action point (metres, across the floor) a player uses
 /// a door: `DOOR_POINT_REACH` past a humanoid's personal space.
 pub fn door_point_reach() -> f32 {
-    DOOR_POINT_REACH + crate::world::strikes::humanoid_space(0.0)
+    door_point_reach_with_rules(&rules::DEFAULTS)
+}
+
+/// [`door_point_reach`] reading a live [`rules::RuleBook`].
+pub fn door_point_reach_with_rules(book: &rules::RuleBook) -> f32 {
+    book.interaction.using.door_point_reach_m + crate::world::strikes::humanoid_space(0.0)
+}
+
+fn floored_point(
+    level: &Level,
+    points: impl IntoIterator<Item = Vec3>,
+    book: &rules::RuleBook,
+) -> Option<Vec3> {
+    let origin = |at: Vec3| {
+        let [x, y, z] = math::scale(at, 1.0 / UNIT);
+        [x, y, z - crate::motion::SOLE_Z]
+    };
+    // A point is on the floor by its x and y, as `walk::on_floor` stands it:
+    // an object's points keep its own height, under a ramp rising to it (Taris'
+    // Upper Sewers door before the rancor, 0.5 m under its floor).
+    let floored: Vec<Vec3> = points
+        .into_iter()
+        .map(|point| crate::walk::on_floor_with_rules(level, origin(point), book))
+        .collect();
+    let point = floored
+        .iter()
+        .find(|point| crate::walk::on_mesh_with_rules(level, **point, book))
+        .or(floored.first())?;
+    Some(feet_at(*point))
 }
 
 /// A door's action point for a user at `from` (feet, metres), on the
@@ -671,26 +882,43 @@ pub fn door_point_reach() -> f32 {
 /// exes' `CSWSDoor::GetNearestActionPoint` picks it; `None` for a door
 /// without them (or anything else).
 pub fn action_point(level: &Level, facts: &crate::module::ObjectData, from: Vec3) -> Option<Vec3> {
+    action_point_with_rules(level, facts, from, &rules::DEFAULTS)
+}
+
+/// [`action_point`] reading a live [`rules::RuleBook`].
+pub fn action_point_with_rules(
+    level: &Level,
+    facts: &crate::module::ObjectData,
+    from: Vec3,
+    book: &rules::RuleBook,
+) -> Option<Vec3> {
     if facts.kind != ObjectKind::Door {
         return None;
     }
-    let origin = |at: Vec3| {
-        let [x, y, z] = math::scale(at, 1.0 / UNIT);
-        [x, y, z - crate::motion::SOLE_Z]
-    };
-    // A point is on the floor by its x and y, as `walk::on_floor` stands it:
-    // a door's points keep its own height, under a ramp rising to it (Taris'
-    // Upper Sewers door before the rancor, 0.5 m under its floor).
-    let floored: Vec<Vec3> = facts
-        .action_points(from)
+    floored_point(level, facts.action_points(from), book)
+}
+
+/// A placeable's action point for a user at `from` (feet, metres), on the
+/// floor (feet, metres), translated to where the placeable stands at
+/// `feet` so dynamically spawned placeables keep their action points around
+/// them: of its `ObjectData::action_points` the nearer, unless only another
+/// stands on the walkable floor; `None` without them (or anything else).
+pub fn placeable_point(
+    level: &Level,
+    facts: &crate::module::ObjectData,
+    feet: Vec3,
+    from: Vec3,
+) -> Option<Vec3> {
+    if facts.kind != ObjectKind::Placeable || facts.use_points.is_empty() {
+        return None;
+    }
+    let shift = math::sub(feet, facts.position);
+    let from_in_facts = math::sub(from, shift);
+    let points = facts
+        .action_points(from_in_facts)
         .into_iter()
-        .map(|point| crate::walk::on_floor(level, origin(point)))
-        .collect();
-    let point = floored
-        .iter()
-        .find(|point| crate::walk::on_mesh(level, **point))
-        .or(floored.first())?;
-    Some(feet_at(*point))
+        .map(|point| std::array::from_fn(|axis| point[axis] + shift[axis]));
+    floored_point(level, points, &rules::DEFAULTS)
 }
 
 /// Where a walk to do a choice heads (feet, metres), how near it must
@@ -719,7 +947,9 @@ impl Spot {
     /// at `from` (feet, metres): a door with action points from the one on
     /// the player's side (`action_point`), within `ARRIVE` of
     /// `door_point_reach`, as KOTOR walks a creature to it, never into a
-    /// wide door's face; anything else `plain`.
+    /// wide door's face; a placeable with action points (`placeable_point`)
+    /// when used, opened, or unlocked from the nearest walkable one;
+    /// anything else `plain`.
     pub fn of(
         level: &Level,
         choice: Choice,
@@ -727,18 +957,25 @@ impl Spot {
         feet: Vec3,
         from: Vec3,
     ) -> Spot {
-        match action_point(level, facts, from) {
-            Some(at) => Spot {
+        if let Some(at) = action_point(level, facts, from) {
+            return Spot {
                 at,
                 within: door_point_reach() * ARRIVE,
                 reach: door_point_reach(),
-            },
-            None => Spot::plain(feet, choice, facts.kind),
+            };
         }
+        if matches!(choice, Choice::Use | Choice::Open | Choice::Unlock { .. })
+            && let Some(at) = placeable_point(level, facts, feet, from)
+        {
+            return Spot::plain(at, choice, facts.kind);
+        }
+        Spot::plain(feet, choice, facts.kind)
     }
 
     /// `choice` on target `index` of `snapshot`, of `kind` standing at
-    /// `feet`, by `player`: `of` with its facts, else `plain`.
+    /// `feet`, by `player`: `of` with its facts, else `plain`; for a
+    /// placeable without action points whose drawn shape stands nearer, its
+    /// walk targets the shape's front point (`uses::body_point`).
     pub fn in_snapshot(
         level: &Level,
         snapshot: &Snapshot,
@@ -747,11 +984,22 @@ impl Spot {
         feet: Vec3,
         player: &crate::motion::MotionState,
     ) -> Spot {
+        let from = feet_of(player);
         let instances = Instances::in_snapshot(level, snapshot);
-        match entity(snapshot, index).and_then(|entity| instances.of_entity(entity)) {
-            Some(facts) => Spot::of(level, choice, facts, feet, feet_of(player)),
+        let facts = entity(snapshot, index).and_then(|entity| instances.of_entity(entity));
+        let mut spot = match facts {
+            Some(facts) => Spot::of(level, choice, facts, feet, from),
             None => Spot::plain(feet, choice, kind),
+        };
+        if kind == ObjectKind::Placeable
+            && matches!(choice, Choice::Use | Choice::Open)
+            && facts.is_none_or(|facts| facts.use_points.is_empty())
+            && let Some(body) = crate::uses::body_point(level, index, feet, from)
+            && math::flat_distance(body, from) < math::flat_distance(spot.at, from)
+        {
+            spot.at = body;
         }
+        spot
     }
 
     /// How far from `at` (metres, across the floor) a walk to do `choice`
@@ -804,6 +1052,10 @@ const TRAP_CLEAR_M: f32 = rules::targeting::walk::TRAP_CLEAR_M;
 const TRAP_ARRIVE_M: f32 = rules::targeting::walk::TRAP_ARRIVE_M;
 /// How far (metres) a target may move before its walk is planned again.
 const MOVED: f32 = rules::targeting::walk::MOVED;
+/// The rings round a target a walk no way leads to the front of looks for
+/// a stand on (shares of its arrival), and how many places to a ring.
+const ROUND_RINGS: [f32; 3] = rules::targeting::walk::ROUND_RINGS;
+const ROUND_DIRECTIONS: u8 = rules::targeting::walk::ROUND_DIRECTIONS;
 
 /// A walk to a target to do a choice there (T16, T17): a walker to a point
 /// before the target inside the choice's reach, or, where no route leads
@@ -909,10 +1161,57 @@ impl Walk {
             ],
             1.0 / UNIT,
         );
-        self.walker = crate::walk::Walker::new([goal[0], goal[1], goal[2] - crate::motion::SOLE_Z]);
-        self.direct =
-            crate::walk::route_ways(level, player.origin, self.walker.goal, ways).is_none();
+        let line = [goal[0], goal[1], goal[2] - crate::motion::SOLE_Z];
+        let routed =
+            |goal: Vec3| crate::walk::route_ways(level, player.origin, goal, ways).is_some();
+        let goal = if routed(line) {
+            Some(line)
+        } else {
+            self.round_stand(level, player, spot, &routed)
+        };
+        self.direct = goal.is_none();
+        self.walker = crate::walk::Walker::new(goal.unwrap_or(line));
         self.toward = to;
+    }
+
+    /// Where a walk heads when no way leads to the stand before its target
+    /// (the target stands deep behind a counter, as Mika Dorin does at the
+    /// back of Dreshdae's cantina bar on Korriban): the place round the target
+    /// nearest the player that a way leads to, on rings `ROUND_RINGS` of the
+    /// arrival out from it, `ROUND_DIRECTIONS` places to a ring. Arrived
+    /// there, the walk is near enough to do the choice. Only a talk and a
+    /// placeable's use look round: any other walk (a door, a lock, a mine)
+    /// heads straight at its stand. None when no place round it is led to.
+    fn round_stand(
+        &self,
+        level: &Level,
+        player: &crate::motion::MotionState,
+        spot: Spot,
+        routed: &dyn Fn(Vec3) -> bool,
+    ) -> Option<Vec3> {
+        if !matches!(self.choice, Choice::Talk | Choice::Use) {
+            return None;
+        }
+        let feet = feet_of(player);
+        let mut stands: Vec<(f32, Vec3)> = ROUND_RINGS
+            .iter()
+            .flat_map(|share| {
+                (0..ROUND_DIRECTIONS).map(move |k| {
+                    let (sin, cos) =
+                        math::sin_cos_deg(360.0 * f32::from(k) / f32::from(ROUND_DIRECTIONS));
+                    let far = share * spot.within;
+                    [spot.at[0] + far * cos, spot.at[1] + far * sin, spot.at[2]]
+                })
+            })
+            .map(|at| (math::flat_distance(at, feet), at))
+            .collect();
+        stands.sort_by(|a, b| a.0.total_cmp(&b.0));
+        stands.into_iter().find_map(|(_, at)| {
+            let origin = math::scale(at, 1.0 / UNIT);
+            let origin = [origin[0], origin[1], origin[2] - crate::motion::SOLE_Z];
+            let goal = crate::walk::on_floor(level, origin);
+            routed(goal).then_some(goal)
+        })
     }
 
     /// Whether the walk has come no nearer `spot` for a walker's stall
@@ -1227,4 +1526,4 @@ impl Hold {
 #[cfg(feature = "probes")]
 mod probes;
 #[cfg(feature = "probes")]
-pub use probes::{action_point_probes, cage_probes, probes};
+pub use probes::{action_point_probes, cage_probes, drawn_probes, probes};

@@ -9,22 +9,15 @@
 //! frame, along a Halton sequence. The sequence is longer for a smaller
 //! frame, so that every pixel of the window is passed over.
 //!
-//! The resolve (`upscale.wgsl`) runs where Bevy's TAA would run. It keeps a
+//! The resolve (`upscale.wesl`) runs where Bevy's TAA would run. It keeps a
 //! history at the window's size. Each frame it moves the history along the
 //! motion vectors, clamps it to the colours of the smaller frame around the
 //! pixel, and mixes in this frame's samples. A sample that fell nearer a
 //! pixel's centre counts for more. The clamp is what removes trails behind
 //! moving things. A cut (`temporal::TemporalCut`) drops the history.
 //!
-//! A sharpening pass of the upscaler's own (`upscale_sharpen.wgsl`) runs on
-//! the resolved frame, at `SHARPENING`. It is contrast adaptive, as Bevy's
-//! `ContrastAdaptiveSharpening` is. Bevy's pass is not used, for three
-//! reasons. Bevy's pass runs among the post-processing passes with no order
-//! against kjk's grade and the screens' composite (`video_effect`). It
-//! expects values from 0 to 1, where Enhanced lighting's frame goes above 1.
-//! It may also run after bloom and sharpen the glow. The upscaler's pass
-//! runs right after the resolve, before bloom, and reads its range on values
-//! brought into 0 to 1. Bloom, the roll-off, the HUD and the screens all draw
+//! The resolved frame is then sharpened (`sharpen`), as after every other
+//! temporal choice. Bloom, the roll-off, the HUD and the screens all draw
 //! after the resolve and the sharpening, at the window's size.
 
 use std::collections::HashMap;
@@ -42,34 +35,20 @@ use bevy::render::render_resource::binding_types::{
     sampler, texture_2d, texture_depth_2d, uniform_buffer_sized,
 };
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferInitDescriptor,
-    BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode, FragmentState,
-    Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
-    RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
-    TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
+    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
+    BufferDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
+    FilterMode, FragmentState, Operations, PipelineCache, RenderPassColorAttachment,
+    RenderPassDescriptor, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
+    ShaderStages, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
+    TextureUsages, TextureViewId,
 };
-use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
+use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::sync_world::RenderEntity;
 use bevy::render::texture::{CachedTexture, TextureCache};
-use bevy::render::view::{ExtractedView, ViewTarget};
+use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewTarget};
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
 
 const SHADER: Handle<Shader> = uuid_handle!("d2a46f1e-8b3c-4e57-9c0a-6f1b2e7d4a93");
-const SHARPEN_SHADER: Handle<Shader> = uuid_handle!("7b19c3e5-2f6d-4a80-b4e7-0d5a9c1f8e26");
-
-/// How strongly the sharpening pass sharpens the resolved frame (0 to 1).
-/// Chosen by comparing captures at a half of the window's side.
-pub const SHARPENING: f32 = 0.35;
-
-/// The sharpening this run uses: `KJK_SHARPEN` (0 to 1, 0 turns the pass
-/// off) for tuning, else `SHARPENING`.
-pub fn sharpening() -> f32 {
-    std::env::var("KJK_SHARPEN")
-        .ok()
-        .and_then(|value| value.parse::<f32>().ok())
-        .map_or(SHARPENING, |value| value.clamp(0.0, 1.0))
-}
-
 /// The history keeps a float colour and, in its alpha, how many frames the
 /// pixel has stood still. An 8-bit alpha could not hold that count.
 const HISTORY_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
@@ -86,13 +65,7 @@ pub struct UpscalePlugin;
 
 impl Plugin for UpscalePlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "upscale.wgsl", crate::shader_checks::wgsl);
-        load_internal_asset!(
-            app,
-            SHARPEN_SHADER,
-            "upscale_sharpen.wgsl",
-            crate::shader_checks::wgsl
-        );
+        load_internal_asset!(app, SHADER, "upscale.wesl", crate::shader_checks::wesl);
         app.add_systems(First, settle_resets);
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
@@ -229,7 +202,7 @@ fn halton(mut index: u32, base: u32) -> f32 {
 /// What a sample's weight is multiplied by at `scale`, so that the weights
 /// average to 1 over the jitter's positions. A sample's weight is
 /// `exp(-2 d²)`, with `d` its distance from a shown pixel's centre in shown
-/// pixels (`upscale.wgsl`). Over a drawn pixel, which spans `1 / scale`
+/// pixels (`upscale.wesl`). Over a drawn pixel, which spans `1 / scale`
 /// shown pixels on each side, that averages to the square of the mean of
 /// `exp(-2 x²)` along one side.
 fn gain(scale: f32) -> f32 {
@@ -252,22 +225,18 @@ struct History {
     write: CachedTexture,
 }
 
-/// The two passes' bindings and their pipelines.
+/// The resolve's bindings and its pipelines.
 #[derive(Resource)]
 struct Pipeline {
     layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
     fullscreen: FullscreenShader,
     ids: HashMap<(TextureFormat, bool, bool), CachedRenderPipelineId>,
-    sharpen_layout: BindGroupLayoutDescriptor,
-    sharpen_ids: HashMap<TextureFormat, CachedRenderPipelineId>,
-    /// The sharpening's strength for the run (`sharpening`).
-    sharpening: f32,
 }
 
-/// A view's resolve pipeline and sharpening pipeline.
+/// A view's resolve pipeline.
 #[derive(Component)]
-struct PipelineId(CachedRenderPipelineId, CachedRenderPipelineId);
+struct PipelineId(CachedRenderPipelineId);
 
 fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<FullscreenShader>) {
     let layout = BindGroupLayoutDescriptor::new(
@@ -294,24 +263,11 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
         min_filter: FilterMode::Linear,
         ..SamplerDescriptor::default()
     });
-    let sharpen_layout = BindGroupLayoutDescriptor::new(
-        "taa_upscale_sharpen",
-        &BindGroupLayoutEntries::sequential(
-            ShaderStages::FRAGMENT,
-            (
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                uniform_buffer_sized(false, None),
-            ),
-        ),
-    );
     commands.insert_resource(Pipeline {
         layout,
         sampler,
         fullscreen: fullscreen.clone(),
         ids: HashMap::new(),
-        sharpen_layout,
-        sharpen_ids: HashMap::new(),
-        sharpening: sharpening(),
     });
 }
 
@@ -355,7 +311,6 @@ fn prepare(
             }
         };
         let format = view.target_format;
-        let key = (format, camera.hdr, upscale.reset);
         let mut id_for = |(format, tonemap, reset): (TextureFormat, bool, bool)| {
             *pipeline
                 .ids
@@ -393,36 +348,26 @@ fn prepare(
                     })
                 })
         };
-        let id = id_for(key);
-        // The pipeline without the reset is needed the frame after a reset.
-        id_for((format, camera.hdr, false));
-        let sharpen = *pipeline.sharpen_ids.entry(format).or_insert_with(|| {
-            cache.queue_render_pipeline(RenderPipelineDescriptor {
-                label: Some("taa_upscale_sharpen".into()),
-                layout: vec![pipeline.sharpen_layout.clone()],
-                vertex: pipeline.fullscreen.to_vertex_state(),
-                fragment: Some(FragmentState {
-                    shader: SHARPEN_SHADER,
-                    targets: vec![Some(ColorTargetState {
-                        format,
-                        blend: None,
-                        write_mask: ColorWrites::ALL,
-                    })],
-                    ..default()
-                }),
-                ..default()
-            })
-        });
-        commands
-            .entity(entity)
-            .insert((history, PipelineId(id, sharpen)));
+        // Both pipelines are queued from the first frame. The one without
+        // the reset is used the frame after a reset. The one with it is used
+        // when the loading screen lets the scene show, so it is compiled
+        // while the scene is still held.
+        let [reset, kept] = [true, false].map(|reset| id_for((format, camera.hdr, reset)));
+        let id = if upscale.reset { reset } else { kept };
+        commands.entity(entity).insert((history, PipelineId(id)));
     }
 }
 
+struct ViewUpscaleCache {
+    params_buf: Buffer,
+    bind_groups: Vec<([TextureViewId; 4], BindGroup)>,
+}
+
 /// The resolve: the drawn frame into the window-sized history and frame.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn resolve(
     view: ViewQuery<(
+        &ExtractedView,
         &ExtractedCamera,
         &ViewTarget,
         &History,
@@ -433,16 +378,21 @@ fn resolve(
         &Upscale,
     )>,
     pipeline: Option<Res<Pipeline>>,
+    compiled: Res<crate::warmup::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    pass_times: Option<Res<crate::pass_times::PassTimes>>,
+    mut view_cache: Local<HashMap<RetainedViewEntity, ViewUpscaleCache>>,
     mut ctx: RenderContext,
 ) {
-    let (camera, target, history, prepass, id, drawn, jitter, upscale) = view.into_inner();
+    let (extracted, camera, target, history, prepass, id, drawn, jitter, upscale) =
+        view.into_inner();
     let Some(pipeline) = pipeline else {
         return;
     };
     let (Some(render), Some(motion), Some(depth), Some(shown)) = (
-        cache.get_render_pipeline(id.0),
+        compiled.render(&cache, id.0),
         &prepass.motion_vectors,
         &prepass.depth,
         camera.physical_target_size,
@@ -460,31 +410,66 @@ fn resolve(
         gain(upscale.scale),
         0.0,
     ];
-    let params = device.create_buffer_with_data(&BufferInitDescriptor {
-        label: Some("taa_upscale"),
-        contents: &params
-            .iter()
-            .flat_map(|value: &f32| value.to_le_bytes())
-            .collect::<Vec<u8>>(),
-        usage: BufferUsages::UNIFORM,
-    });
-    let bindings = device.create_bind_group(
-        "taa_upscale",
-        &cache.get_bind_group_layout(&pipeline.layout),
-        &BindGroupEntries::sequential((
-            post.source,
-            &history.read.default_view,
-            &motion.texture.default_view,
-            &depth.texture.default_view,
-            &pipeline.sampler,
-            params.as_entire_binding(),
-        )),
-    );
+    let mut param_bytes = [0u8; 32];
+    for (idx, value) in params.into_iter().enumerate() {
+        param_bytes[idx * 4..(idx + 1) * 4].copy_from_slice(&value.to_le_bytes());
+    }
+    let entry = view_cache
+        .entry(extracted.retained_view_entity)
+        .or_insert_with(|| ViewUpscaleCache {
+            params_buf: device.create_buffer(&BufferDescriptor {
+                label: Some("taa_upscale"),
+                size: 32,
+                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            bind_groups: Vec::with_capacity(4),
+        });
+    queue.write_buffer(&entry.params_buf, 0, &param_bytes);
+    let key = [
+        post.source.id(),
+        history.read.default_view.id(),
+        motion.texture.default_view.id(),
+        depth.texture.default_view.id(),
+    ];
+    let bindings = if let Some(pos) = entry.bind_groups.iter().position(|(k, _)| *k == key) {
+        let last = entry.bind_groups.len() - 1;
+        if pos != last {
+            entry.bind_groups.swap(pos, last);
+        }
+        &entry.bind_groups[last].1
+    } else {
+        if entry.bind_groups.len() >= 4 {
+            entry.bind_groups.remove(0);
+        }
+        entry.bind_groups.push((
+            key,
+            device.create_bind_group(
+                "taa_upscale",
+                &cache.get_bind_group_layout(&pipeline.layout),
+                &BindGroupEntries::sequential((
+                    post.source,
+                    &history.read.default_view,
+                    &motion.texture.default_view,
+                    &depth.texture.default_view,
+                    &pipeline.sampler,
+                    entry.params_buf.as_entire_binding(),
+                )),
+            ),
+        ));
+        &entry.bind_groups[entry.bind_groups.len() - 1].1
+    };
     // The pass's time on the GPU, where a run measures it
     // (`console::gpu_times`).
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(ctx.command_encoder(), "taa_upscale");
+    let pairs = pass_times
+        .as_ref()
+        .and_then(|times| times.pairs("taa_upscale", 1));
+    if let (Some(times), Some(pairs)) = (&pass_times, &pairs) {
+        times.tie(ctx.command_encoder(), post.source, pairs);
+    }
     {
         let mut pass = ctx
             .command_encoder()
@@ -505,66 +490,12 @@ fn resolve(
                     }),
                 ],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: pairs.as_ref().map(|pairs| pairs.render(0)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
         pass.set_pipeline(render);
-        pass.set_bind_group(0, &bindings, &[]);
-        pass.draw(0..3, 0..1);
-    }
-    time_span.end(ctx.command_encoder());
-    if pipeline.sharpening > 0.0
-        && let Some(sharpen) = cache.get_render_pipeline(id.1)
-    {
-        sharpen_frame(&mut ctx, target, &pipeline, &cache, &device, sharpen);
-    }
-}
-
-/// The sharpening pass over the resolved frame.
-fn sharpen_frame(
-    ctx: &mut RenderContext,
-    target: &ViewTarget,
-    pipeline: &Pipeline,
-    cache: &PipelineCache,
-    device: &RenderDevice,
-    render: &bevy::render::render_resource::RenderPipeline,
-) {
-    let post = target.post_process_write();
-    let strength = device.create_buffer_with_data(&BufferInitDescriptor {
-        label: Some("taa_upscale_sharpen"),
-        contents: &[pipeline.sharpening, 0.0, 0.0, 0.0]
-            .iter()
-            .flat_map(|value: &f32| value.to_le_bytes())
-            .collect::<Vec<u8>>(),
-        usage: BufferUsages::UNIFORM,
-    });
-    let bindings = device.create_bind_group(
-        "taa_upscale_sharpen",
-        &cache.get_bind_group_layout(&pipeline.sharpen_layout),
-        &BindGroupEntries::sequential((post.source, strength.as_entire_binding())),
-    );
-    let diagnostics = ctx.diagnostic_recorder();
-    let diagnostics = diagnostics.as_deref();
-    let time_span = diagnostics.time_span(ctx.command_encoder(), "taa_upscale_sharpen");
-    {
-        let mut pass = ctx
-            .command_encoder()
-            .begin_render_pass(&RenderPassDescriptor {
-                label: Some("taa_upscale_sharpen"),
-                color_attachments: &[Some(RenderPassColorAttachment {
-                    view: post.destination,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: Operations::default(),
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-        pass.set_pipeline(render);
-        pass.set_bind_group(0, &bindings, &[]);
+        pass.set_bind_group(0, bindings, &[]);
         pass.draw(0..3, 0..1);
     }
     time_span.end(ctx.command_encoder());

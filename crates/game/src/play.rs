@@ -107,6 +107,8 @@ pub struct Options<'a> {
     /// The character the first seat plays as, when one was made (a new
     /// world's only: a save's players are its own).
     pub made: Option<crate::persona::Made<'a>>,
+    /// Optional validated mod staging profile and runtime rulebook overlay.
+    pub profile: Option<Arc<crate::profile::LoadedProfile>>,
 }
 
 /// Everything a play run needs: the scene to draw, the sim to host, the
@@ -182,7 +184,8 @@ pub fn roster() -> Vec<(String, String)> {
 
 /// The seats' bodies from `--body` and `--head` (comma lists): none (each
 /// seat's persona's) without; `roster` for the party's bodies; `ja` for
-/// JA's own model; a roster body without a head takes its own.
+/// JA's own model; a roster body without a head takes its own. A head of
+/// `none` leaves the head out, for a body with its own, such as Malak's.
 pub fn bodies(body: &str, head: &str) -> Result<Vec<(String, String)>, String> {
     if body.is_empty() {
         return Ok(Vec::new());
@@ -222,6 +225,8 @@ pub struct Wear {
     /// The model worn on the head (`headgear`), hung on its `gogglehook`.
     pub headgear: Option<String>,
     pub strides: [f32; 2],
+    /// Vertical look limit (`appearance.2da`'s `head_arc_v`), if present.
+    pub head_arc_v: Option<f32>,
     /// The env map its body and head are drawn with.
     pub envmap: asset_odyssey::creature::EnvMap,
 }
@@ -252,6 +257,7 @@ fn wears(
                 texture: None,
                 headgear: None,
                 strides: STRIDES,
+                head_arc_v: None,
                 envmap: Default::default(),
             })
             .collect());
@@ -268,7 +274,7 @@ fn wears(
                     &|_| false,
                 ))
                 .and_then(|(resolver, worn)| {
-                    crate::persona::wear((resolver, None), &mut tables, worn)
+                    crate::persona::wear((resolver, (None, None)), &mut tables, worn)
                 });
             Ok(worn.unwrap_or_else(|| {
                 let (body, head) = stand_ins[usize::from(seat) % stand_ins.len()];
@@ -279,6 +285,7 @@ fn wears(
                     texture: None,
                     headgear: None,
                     strides: STRIDES,
+                    head_arc_v: None,
                     envmap: Default::default(),
                 }
             }))
@@ -333,6 +340,9 @@ pub struct Redressed {
 pub struct SeatModels {
     pub models: Vec<Placed>,
     pub weapons: [Option<usize>; 2],
+    /// Whether each weapon is a lightsaber, `None` when that is not known
+    /// (`weapons::arm`).
+    pub weapon_sabers: [Option<bool>; 2],
 }
 
 /// A module's scene (or none, for the course) with a body for each seat
@@ -353,6 +363,9 @@ pub fn compose(
     let mut textures = body.textures.clone();
     textures.extend(dressed.textures.clone());
     let mut models = Vec::new();
+    let (mut missing, mut missing_models, mut missing_body_textures) =
+        (body.missing.clone(), Vec::new(), Vec::new());
+    let (mut creature_refusals, mut missing_clips) = (Vec::new(), Vec::new());
     let (mut ambient, mut lit, mut rooms, mut doors, mut creature_views, mut notes) = (
         [0.2; 3],
         false,
@@ -370,6 +383,9 @@ pub fn compose(
     let mut weather = viewer::SceneWeather::default();
     let mut sound = None;
     let mut probes = Default::default();
+    let (mut lightmaps, mut baked, mut dark_unlit) = (false, false, false);
+    let mut stored_lightmaps = BTreeMap::new();
+    let (mut fitted_lights, mut water_sdf) = (None, None);
     let mut name = body.label.clone();
     // A module's scene comes first: its rooms and doors name their models
     // by index.
@@ -391,9 +407,24 @@ pub fn compose(
         pull_backs = module.pull_backs;
         map = module.map;
         creature_views = module.creature_views;
+        for name in module.missing {
+            if !missing.contains(&name) {
+                missing.push(name);
+            }
+        }
+        missing_models = module.missing_models;
+        missing_body_textures = module.missing_body_textures;
+        creature_refusals = module.creature_refusals;
+        missing_clips = module.missing_clips;
         notes.extend(module.creature_notes);
         sound = module.sound;
         probes = module.probes;
+        lightmaps = module.lightmaps;
+        baked = module.baked;
+        dark_unlit = module.dark_unlit;
+        stored_lightmaps = module.stored_lightmaps;
+        fitted_lights = module.fitted_lights;
+        water_sdf = module.water_sdf;
     }
     let mut blades = Vec::new();
     let mut arms = BTreeMap::new();
@@ -402,6 +433,7 @@ pub fn compose(
             &mut models,
             &mut blades,
             view.weapons,
+            view.weapon_sabers,
             &body.sabers,
             &mut notes,
         );
@@ -409,8 +441,15 @@ pub fn compose(
     }
     let mut bodies = Vec::new();
     let seated = place_seats(&mut models, &body.models, &dressed, body.seats);
-    for (seat, (first, held)) in (0..).zip(seated) {
-        let held = weapons::arm(&mut models, &mut blades, held, &body.sabers, &mut notes);
+    for (seat, (first, held, seat_sabers)) in (0..).zip(seated) {
+        let held = weapons::arm(
+            &mut models,
+            &mut blades,
+            held,
+            seat_sabers,
+            &body.sabers,
+            &mut notes,
+        );
         arms.insert(Owner::Seat(seat), held);
         bodies.push(first);
     }
@@ -422,22 +461,29 @@ pub fn compose(
         });
     }
     let scene = LoadedScene {
+        loose: None,
         name,
         models,
         textures,
         images: Default::default(),
-        missing: body.missing.clone(),
-        missing_body_textures: Vec::new(),
+        missing,
+        missing_body_textures,
         default_envmap: None,
         probes,
+        lightmaps,
+        baked,
+        dark_unlit,
+        stored_lightmaps,
+        fitted_lights,
+        water_sdf,
         entry: None,
-        missing_models: Vec::new(),
+        missing_models,
         rooms,
         own_fx,
         instances: 0,
         creatures: 1,
-        creature_refusals: Vec::new(),
-        missing_clips: Vec::new(),
+        creature_refusals,
+        missing_clips,
         creature_notes: notes,
         weapons: 0,
         ambient,
@@ -461,16 +507,20 @@ pub fn compose(
     (scene, bodies)
 }
 
+/// A seat placed by `place_seats`: its body's model index, its weapons'
+/// (right, left), and whether each weapon is a lightsaber (`weapons::arm`).
+type Seated = (usize, [Option<usize>; 2], [Option<bool>; 2]);
+
 /// The seats' models put after `models`, one seat after another (at least
 /// one): each as it was dressed again (`dressed`), else as the run loaded
 /// it (`loaded`, seat by seat), its head, headgear and weapons hooked to
-/// its own body. Each seat's body's index, and its weapons' (right, left).
+/// its own body. Each seat comes back as a `Seated`.
 fn place_seats(
     models: &mut Vec<Placed>,
     loaded: &[SeatModels],
     dressed: &Redressed,
     seats: u8,
-) -> Vec<(usize, [Option<usize>; 2])> {
+) -> Vec<Seated> {
     (0..seats.max(1))
         .map(|seat| {
             let first = models.len();
@@ -479,7 +529,7 @@ fn place_seats(
                 .get(&seat)
                 .or_else(|| loaded.get(usize::from(seat) % loaded.len().max(1)));
             let Some(own) = own else {
-                return (first, [None, None]);
+                return (first, [None, None], [None, None]);
             };
             models.extend(own.models.iter().cloned().map(|mut placed| {
                 if let Some((on, _)) = &mut placed.hook {
@@ -490,6 +540,7 @@ fn place_seats(
             (
                 first,
                 own.weapons.map(|slot| slot.map(|model| first + model)),
+                own.weapon_sabers,
             )
         })
         .collect()
@@ -533,7 +584,11 @@ pub fn seat_probes() -> sim::probe::Checks {
             });
         }
         let weapons = hang(&mut models, &guns, None);
-        SeatModels { models, weapons }
+        SeatModels {
+            models,
+            weapons,
+            weapon_sabers: [None; 2],
+        }
     };
     let loaded = [seat(true), seat(true)];
     let mut dressed = Redressed::default();
@@ -545,8 +600,8 @@ pub fn seat_probes() -> sim::probe::Checks {
             .and_then(|i| models.get(i))
             .map(|p| p.ir.name.as_str())
     };
-    let held: Vec<[Option<&str>; 2]> = seated.iter().map(|(_, held)| held.map(name)).collect();
-    let firsts: Vec<usize> = seated.iter().map(|(first, _)| *first).collect();
+    let held: Vec<[Option<&str>; 2]> = seated.iter().map(|(_, held, _)| held.map(name)).collect();
+    let firsts: Vec<usize> = seated.iter().map(|(first, _, _)| *first).collect();
     let bodies_named = firsts
         .iter()
         .all(|&first| name(Some(first)) == Some("body"));
@@ -691,17 +746,25 @@ pub fn load_for(
             .or(story_seats)
             .unwrap_or(1)
     });
+    let active_rules = options
+        .profile
+        .as_ref()
+        .map(|loaded| Arc::clone(&loaded.rules))
+        .unwrap_or_else(|| Arc::new(rules::RuleBook::defaults()));
     let (stage, ja) = std::thread::scope(|scope| {
-        let stage = scope.spawn(|| {
+        let profile = options.profile.as_deref();
+        let stage_anims = Arc::new(anims.clone());
+        let stage = scope.spawn(move || {
             timed("kotor stage", || {
-                Stage::named(
+                Stage::named_with_profile(
                     discovery,
                     stage_name,
                     arrive,
-                    Arc::new(anims.clone()),
+                    stage_anims,
                     true,
                     seats,
                     players,
+                    profile,
                 )
             })
         });
@@ -712,6 +775,11 @@ pub fn load_for(
         .with_factions(options.hostile, options.allies)
         .with_sheet(options.sheet)
         .with_guests(options.guests);
+    // Walk mode takes the module's scripts and fights away before the
+    // first install.
+    if crate::walk::on() {
+        stage = crate::walk::stage(stage);
+    }
     let Ja {
         rig,
         sabers,
@@ -734,7 +802,17 @@ pub fn load_for(
     // The module stage's installer has the base layers open already.
     let base = timed("kotor resolver", || match &stage.installer {
         Some(installer) => installer.base_resolver().cloned(),
-        None => viewer::resolver(discovery, Game::Kotor1, None),
+        None => match options
+            .profile
+            .as_deref()
+            .filter(|loaded| loaded.profile.game == Game::Kotor1)
+        {
+            Some(loaded) => {
+                crate::installs::open_with_profile(discovery, Game::Kotor1, loaded, None)
+                    .and_then(|install| install.base().cloned())
+            }
+            None => viewer::resolver(discovery, Game::Kotor1, None),
+        },
     });
     // Through the first module's archives, as the armory and the wardrobe
     // read later (a module's own armour, body or weapon).
@@ -751,15 +829,22 @@ pub fn load_for(
         Ok(resolver) => weapons::sheet_models(resolver, &mut cache, &options.sheet, &[None, None]),
         Err(_) => Ok([None, None]),
     })?;
+    if let Some(recording) = replay {
+        recording.check_level(&stage.level)?;
+    }
     let (mut world, first) = match (replay, saved, options.story) {
         (Some(recording), ..) => {
-            let mut world = sim::SimWorld::from_snapshot(&recording.start, stage.level.clone())
-                .map_err(|error| error.to_string())?;
+            let mut world = sim::SimWorld::from_snapshot_with_rules(
+                &recording.start,
+                stage.level.clone(),
+                Arc::clone(&active_rules),
+            )
+            .map_err(|error| error.to_string())?;
             world.set_script_state(recording.script.clone());
             (world, None)
         }
         (None, Some((save, ..)), _) => {
-            let made = from_save(save, &stage.level, seats, None);
+            let made = from_save(save, &stage.level, seats, None, Arc::clone(&active_rules));
             if let (Err(why), Some(inexact)) = (&made, options.inexact) {
                 inexact(why);
             }
@@ -775,7 +860,7 @@ pub fn load_for(
             (world, Some(first))
         }
         (None, None, None) => {
-            let (world, first) = stage.world(1)?;
+            let (world, first) = stage.world_with_rules(1, Arc::clone(&active_rules))?;
             let mut world =
                 stage::with_followers(world, options.followers, stage.installer.as_deref())?;
             crate::by_hand::set_globals(&mut world, options.globals);
@@ -790,7 +875,7 @@ pub fn load_for(
                 world.set_script_state(state);
             }
             crate::by_hand::give_items(&mut world, options.items)?;
-            // The arena's player carries every hand weapon and armour K1 has, the
+            // The arena's player carries every item K1 has (`arena::gear`), the
             // saber in hand unless its sheet holds a blaster (`--class
             // soldier@ROW`).
             let blaster = options.sheet.weapons[0]
@@ -850,6 +935,9 @@ pub fn load_for(
             (world, first)
         }
     };
+    if options.profile.is_some() {
+        world.set_rules(Arc::clone(&active_rules));
+    }
     let bodies_started = std::time::Instant::now();
     let tsl = world.level().game() == sim::combat::passive::Game::Tsl;
     let wears = wears(
@@ -860,6 +948,8 @@ pub fn load_for(
     )?;
     let (mut textures, mut missing) = (BTreeMap::new(), Vec::new());
     let (mut seat_models, mut body_rigs) = (Vec::new(), Vec::new());
+    let weapon_sabers = crate::weapons::sheet_lightsabers(&options.sheet);
+    let mut made = crate::loose_parts::Wearables::new();
     for wear in &wears {
         let ja = wear.body.eq_ignore_ascii_case("ja");
         let (mut body_models, found, lost, body_rig): Body = if ja {
@@ -871,7 +961,14 @@ pub fn load_for(
             (models, textures, missing, None)
         } else {
             let resolver = resolver.as_ref().map_err(Clone::clone)?;
-            kotor_body(resolver, &mut cache, wear, &rig, &stage, &mut notes)?
+            kotor_body(
+                resolver,
+                (&mut cache, &mut made),
+                wear,
+                &rig,
+                &stage,
+                &mut notes,
+            )?
         };
         textures.extend(found);
         missing.extend(lost);
@@ -887,6 +984,7 @@ pub fn load_for(
         seat_models.push(SeatModels {
             models: body_models,
             weapons: held,
+            weapon_sabers,
         });
         body_rigs.extend(body_rig);
     }
@@ -942,6 +1040,7 @@ pub fn load_for(
         resources: armory.resources.clone(),
         dressed: body.dressed.clone(),
         weapons: weapon_models,
+        weapon_sabers,
         named: !options.bodies.is_empty(),
     };
     let (scene, bodies) = compose(
@@ -949,15 +1048,6 @@ pub fn load_for(
         &body,
         stage.model.as_ref(),
     );
-    if let Some(recording) = replay {
-        recording
-            .level
-            .check(&stage.level)
-            .map_err(|error| error.to_string())?;
-        recording
-            .check_stances(&stage.level)
-            .map_err(|error| error.to_string())?;
-    }
     let level = stage.level.clone();
     // A save's player looks where it looked when saved (the camera too).
     let yaw = saved
@@ -989,6 +1079,14 @@ pub fn load_for(
         }),
         net: crate::sim_host::Net::Solo,
         seat: sim::Seat(options.seat),
+        step_policy: crate::sim_host::StepPolicy::from_env(),
+        rules: active_rules,
+        mod_inputs: options
+            .profile
+            .as_ref()
+            .map_or_else(session::mod_hooks::ModInputs::default, |loaded| {
+                loaded.inputs.clone()
+            }),
     };
     let view = PlayViewSetup {
         bodies,
@@ -1034,16 +1132,32 @@ pub(crate) fn from_save(
     level: &sim::Level,
     seats: u8,
     tick: Option<u64>,
+    rules: Arc<rules::RuleBook>,
 ) -> Result<(sim::SimWorld, sim::Announcement), String> {
     if let Some(restamp) = save.restamp(level)? {
         bevy::log::warn!(target: "save-migrate", "{restamp}");
     }
-    let mut world = save.world(level, seats, tick)?;
+    let mut world = save.world_with_rules(level, seats, tick, rules)?;
     for gone in world.stances_gone() {
         bevy::log::warn!(
             target: "save-migrate",
             "the stance set {gone} is gone or has other frames on this machine, so no fighter plays it"
         );
+    }
+    for gone in world.powers_gone() {
+        bevy::log::warn!(
+            target: "save-migrate",
+            "Force power {gone:?} is absent from the current mods and was cleared from saved sheets/bars"
+        );
+    }
+    for gone in world.feats_gone() {
+        bevy::log::warn!(
+            target: "save-migrate",
+            "feat {gone:?} is absent from the current mods and was cleared from saved sheets/items"
+        );
+    }
+    for gone in world.components_gone() {
+        bevy::log::warn!(target: "save-migrate", "{gone}");
     }
     if let Some(report) = world.reconciled() {
         bevy::log::warn!(target: "save-migrate", "{report}");
@@ -1060,6 +1174,8 @@ pub(crate) fn from_save(
         snapshot: world.snapshot(),
         script: world.script_state().clone(),
         stances: world.stance_ids(),
+        power_labels: world.power_labels(),
+        feat_labels: world.feat_labels(),
     };
     bevy::log::info!(
         target: "saves",
@@ -1218,14 +1334,17 @@ const HANDS: &str = "pause1";
 /// the `HANDS` clip holds them.
 fn kotor_body(
     resolver: &Resolver,
-    cache: &mut BTreeMap<String, Option<ModelIr>>,
+    (cache, made): (
+        &mut BTreeMap<String, Option<ModelIr>>,
+        &mut crate::loose_parts::Wearables,
+    ),
     wear: &Wear,
     rig: &Rig,
     stage: &Stage,
     notes: &mut Vec<String>,
 ) -> Result<Body, String> {
     let area_envmap = (stage.scene.as_ref()).and_then(|scene| scene.default_envmap.as_deref());
-    let dressed = dress(resolver, cache, wear, (stage.spawn, area_envmap))?;
+    let dressed = dress(resolver, (cache, made), wear, (stage.spawn, area_envmap))?;
     notes.push(format!(
         "{}'s hands from {HANDS}: {} finger nodes; out of a fight {:?}",
         wear.body,
@@ -1239,17 +1358,22 @@ fn kotor_body(
         hold,
         gait,
         acted,
+        loose,
+        head_arc_v,
     } = dressed;
     let body_rig = BodyRig::new(&models[0].ir, rig, hold)
         .walking(gait)
-        .with_acted(acted);
+        .with_acted(acted)
+        .wearing(loose)
+        .with_head_arc_v(head_arc_v);
     let body_rig = Arc::new(body_rig);
     Ok((models, textures, missing, Some(body_rig)))
 }
 
-/// A body as `wear` names it: its models (the body, its head hung at its
-/// `headhook`), their textures and those missing, its fingers' hold
-/// (`HANDS`), its clips out of a fight and those the engine plays on it.
+/// A body as `wear` names it: its models (the body, then its head hung at
+/// its `headhook` unless the head is `none`), their textures and those
+/// missing, its fingers' hold (`HANDS`), its clips out of a fight and those
+/// the engine plays on it.
 pub(crate) struct Dressed {
     pub models: Vec<Placed>,
     pub textures: BTreeMap<String, TextureIr>,
@@ -1258,13 +1382,19 @@ pub(crate) struct Dressed {
     pub gait: crate::gait::GaitClips,
     /// What the engine plays on a player (`acting::clips`).
     pub acted: Vec<(u16, Arc<asset_odyssey::anim::AnimationIr>)>,
+    /// The solver of its robe skirts and capes (`loose_parts::worn`).
+    pub(crate) loose: Option<Arc<crate::loose_parts::Model>>,
+    pub head_arc_v: Option<f32>,
 }
 
 /// `wear`'s body (in its texture) standing at `at`, dressed, in an area
 /// whose `DefaultEnvMap` is `area_envmap`.
 pub(crate) fn dress(
     resolver: &Resolver,
-    cache: &mut BTreeMap<String, Option<ModelIr>>,
+    (cache, made): (
+        &mut BTreeMap<String, Option<ModelIr>>,
+        &mut crate::loose_parts::Wearables,
+    ),
     wear: &Wear,
     (at, area_envmap): ([f32; 3], Option<&str>),
 ) -> Result<Dressed, String> {
@@ -1272,13 +1402,18 @@ pub(crate) fn dress(
     let mut body =
         viewer::cached(cache, resolver, body_name)?.ok_or(format!("{body_name}.mdl: not found"))?;
     viewer::retexture(&mut body, wear.texture.as_deref());
-    let mut head =
-        viewer::cached(cache, resolver, head_name)?.ok_or(format!("{head_name}.mdl: not found"))?;
-    viewer::retexture_head(&mut head, wear.head_texture.as_deref());
-    let hook_node = body
-        .node_index(hooks::HEAD_HOOK)
-        .ok_or("headhook: not in the body")?;
-    let hook = body.nodes[hook_node].world;
+    let head = match head_name.eq_ignore_ascii_case("none") {
+        true => None,
+        false => {
+            let mut head = viewer::cached(cache, resolver, head_name)?
+                .ok_or(format!("{head_name}.mdl: not found"))?;
+            viewer::retexture_head(&mut head, wear.head_texture.as_deref());
+            let hook_node = body
+                .node_index(hooks::HEAD_HOOK)
+                .ok_or("headhook: not in the body")?;
+            Some((head, hook_node, body.nodes[hook_node].world))
+        }
+    };
     let hands = viewer::clip(cache, resolver, Game::Kotor1, &body, HANDS)?
         .ok_or(format!("{HANDS}: in no model of {body_name}'s chain"))?;
     let mut clips = [None, None, None];
@@ -1287,20 +1422,22 @@ pub(crate) fn dress(
     }
     // What the engine plays on a player (`acting::clips`: a mine's disarm).
     let acted = viewer::scripted_clips(cache, resolver, (Game::Kotor1, false), &body)?;
+    let loose = crate::loose_parts::worn((cache, made), resolver, (&body, Some(head_name)))?;
     let envmap = Some(viewer::WornEnvMap(wear.envmap.resolve(area_envmap)));
-    let mut models = vec![
-        Placed {
-            envmap: envmap.clone(),
-            ..Placed::at(body, at)
-        },
-        Placed {
+    let mut models = vec![Placed {
+        envmap: envmap.clone(),
+        ..Placed::at(body, at)
+    }];
+    let mut absent = None;
+    if let Some((head, hook_node, hook)) = head {
+        models.push(Placed {
             attach: Some(hook),
             hook: Some((0, hook_node)),
             envmap,
             ..Placed::at(head, [0.0; 3])
-        },
-    ];
-    let absent = viewer::hang_headgear(cache, resolver, &mut models, 1, wear.headgear.as_deref())?;
+        });
+        absent = viewer::hang_headgear(cache, resolver, &mut models, 1, wear.headgear.as_deref())?;
+    }
     let (textures, mut missing) = viewer::textures(resolver, models.iter());
     missing.extend(absent.map(|name| format!("{name}.mdl")));
     Ok(Dressed {
@@ -1313,6 +1450,8 @@ pub(crate) fn dress(
             strides: wear.strides,
         },
         acted,
+        loose,
+        head_arc_v: wear.head_arc_v,
     })
 }
 

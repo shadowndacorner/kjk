@@ -8,12 +8,20 @@
 //! templates can be called in (`arena spawn TEMPLATE`).
 //!
 //! The player comes in as a level-20 Jedi who knows every K1 Force power
-//! (`sheet`), carries every hand weapon K1 has (`weapons`), and is back on
+//! (`sheet`), carries every item K1 has (`gear`), and is back on
 //! its feet at the start `RESPAWN_MS` after going down. Keys
-//! (`ArenaPlugin`): F2 calls in the chosen foe ahead of the player, F3
-//! chooses the next in `ROSTER`, F4 turns god mode on or off, F6 takes
-//! every foe away; a panel under the minimap says so
-//! (`ui::screens::arena_panel`).
+//! (`ArenaPlugin`): F3 calls in the chosen foe ahead of the player, F4
+//! chooses the next in `ROSTER`, F6 turns god mode on or off, F7 takes
+//! every foe away, and F10 toggles the Edit Character page; a panel under
+//! the minimap says so (`ui::screens::arena_panel`).
+//!
+//! The sandbox has the Debug Mode terminal too: KOTOR 1's Rakatan computer
+//! beside the arrival (`terminal`), which opens a page that changes a
+//! party member's class, level, attributes, skills and alignment
+//! (`crate::debug_terminal`). The console's table of commands gives the
+//! same orders as `level`, `attribute`, `skill`, `alignment` and `restore`
+//! (`crates/commands`, run by `crate::console_view`).
+//! The arena's player starts with one of every item (`gear`).
 
 use std::sync::Arc;
 
@@ -31,6 +39,28 @@ pub const BASE_MODULE: &str = "end_m01aa";
 pub const SANDBOX: &str = "sandbox";
 pub const SANDBOX_MODULE: &str = "sta_m45ad";
 pub const SANDBOX_ARRIVAL: &str = "sta_way_player";
+/// The Debug Mode terminal's name, shown when the player aims at it.
+pub const TERMINAL_NAME: &str = "Debug Terminal";
+/// Where the terminal stands from the player's arrival on the sandbox
+/// (metres ahead and to the left of the way the player faces), and how far
+/// it turns from facing the way the player faces (degrees).
+const TERMINAL_AHEAD: f32 = -2.5;
+const TERMINAL_LEFT: f32 = 3.0;
+const TERMINAL_TURN: f32 = 0.0;
+
+/// Where the Debug Mode terminal stands and the way it faces, for an
+/// arrival at `at` facing `yaw` (`Stage::with_debug_terminal`).
+pub fn terminal(at: [f32; 3], yaw: f32) -> ([f32; 3], f32) {
+    let (sin, cos) = sim::math::sin_cos_deg(yaw);
+    let [x, y, z] = at;
+    let place = [
+        x + cos * TERMINAL_AHEAD - sin * TERMINAL_LEFT,
+        y + sin * TERMINAL_AHEAD + cos * TERMINAL_LEFT,
+        z,
+    ];
+    (place, yaw + TERMINAL_TURN)
+}
+
 /// Half the floor's side (metres), and its walls' height.
 const HALF: f32 = 18.0;
 const WALL: f32 = 4.0;
@@ -157,6 +187,7 @@ pub fn rules() -> sim::arena::Rules {
         yaw: YAW,
         pit: PIT_FLOOR,
         respawn_ms: RESPAWN_MS,
+        terminal: None,
     }
 }
 
@@ -196,10 +227,11 @@ pub fn on_floor(
         .with_module(data)
         .with_nav(nav)
         .with_scripts(library)
-        .with_arena(rules()))
+        .with_arena(rules())
+        .with_mods(base.mods().cloned()))
 }
 
-/// The foes F2 calls in, by name and K1 template, in F3's order.
+/// The foes F3 calls in, by name and K1 template, in F4's order.
 pub const ROSTER: [(&str, &str); 11] = [
     ("Sith Trooper", "g_sithtroop01"),
     ("Sith Trooper (elite)", "g_sithtroop05"),
@@ -327,24 +359,46 @@ pub fn sabers(sheet: &Sheet) -> Vec<(&'static str, u8)> {
 /// `baseitems.2da`'s double-bladed lightsaber.
 const STAFF_ROW: u16 = 9;
 
-/// Every hand weapon and every armour K1 has (`library`'s item templates a
-/// right hand holds or a body wears, but plot items), by template: what the
-/// arena's player carries, one of each, two of a gun the left hand takes too
-/// (a pistol, for a pair).
+/// How many of each grenade, mine, medical item and stimulant the arena's
+/// player starts with.
+const STACK: u16 = rules::world::arena::terminal::STACK;
+
+/// Every item the arena's player carries (`library`'s item templates but
+/// plot items, by template): what a body wears on its head, body, hands,
+/// arms, belt or as an implant, every hand weapon, every grenade and mine,
+/// and every medical item and stimulant. It has one of each thing it
+/// wears or holds, two of a gun the left hand takes too (a pistol, for a
+/// pair), and `STACK` of each grenade, mine, medical item and stimulant.
 pub fn gear(library: &sim::script::Library) -> Vec<(String, u16)> {
-    use sim::inventory::slots::{BODY, LEFT_WEAPON, RIGHT_WEAPON};
+    use sim::combat::items::{Shelf, use_of};
+    use sim::inventory::slots::{
+        BELT, BODY, HANDS, HEAD, IMPLANT, LEFT_ARM, LEFT_WEAPON, RIGHT_ARM, RIGHT_WEAPON,
+    };
+    let worn = [HEAD, BODY, HANDS, LEFT_ARM, RIGHT_ARM, IMPLANT, BELT];
     library
         .items()
         .iter()
         .filter(|item| !item.plot)
-        .filter(|item| {
-            item.weapon.is_some() && item.slots & 1 << RIGHT_WEAPON != 0
-                || item.slots & 1 << BODY != 0
-        })
-        .map(|item| {
+        .filter_map(|item| {
+            let fits = |slot: u8| item.slots & 1 << slot != 0;
+            let shelf = item
+                .spell
+                .and_then(|spell| use_of(spell.row))
+                .map(|of| of.shelf());
+            let used = matches!(
+                shelf,
+                Some(Shelf::Grenade | Shelf::Launcher | Shelf::Medpac | Shelf::Stim)
+            );
             let gun = item.weapon.is_some_and(|weapon| weapon.delivery.ranged());
-            let pistol = gun && item.slots & 1 << LEFT_WEAPON != 0;
-            (item.template.clone(), 1 + u16::from(pistol))
+            let pistol = gun && fits(LEFT_WEAPON);
+            let count = if item.slots == 0 && (used || item.trap.is_some()) {
+                STACK
+            } else if worn.into_iter().any(fits) || item.weapon.is_some() && fits(RIGHT_WEAPON) {
+                1 + u16::from(pistol)
+            } else {
+                return None;
+            };
+            Some((item.template.clone(), count))
         })
         .collect()
 }
@@ -352,7 +406,7 @@ pub fn gear(library: &sim::script::Library) -> Vec<(String, u16)> {
 /// The arena's keys and its panel.
 pub struct ArenaPlugin;
 
-/// The foe F2 calls in (`ROSTER`'s index).
+/// The foe F3 calls in (`ROSTER`'s index).
 #[derive(Resource, Default)]
 struct Chosen {
     foe: usize,
@@ -360,7 +414,11 @@ struct Chosen {
 
 impl Plugin for ArenaPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Chosen>().add_systems(Update, keys);
+        app.init_resource::<Chosen>().add_systems(
+            Update,
+            keys.before(crate::debug_terminal::Show)
+                .before(crate::ui_view::Stepped),
+        );
     }
 }
 
@@ -372,42 +430,30 @@ type Shown<'w> = (
     Option<Res<'w, crate::sim_host::OwnSeat>>,
 );
 
-/// Where the arena's orders go: the actions sent to the sim, and the
-/// console's orders taken.
-type Orders<'w> = (
-    Option<ResMut<'w, crate::loot::Outgoing>>,
-    Option<ResMut<'w, console::ArenaRequests>>,
-);
-
-/// F2 to F6 (see the module documentation), only on the arena's level;
-/// the line says whether the player's body is in god mode now.
+/// F3, F4, F6, F7 and F10 (see the module documentation), only on the
+/// arena's level; the line says whether the player's body is in god mode
+/// now. Leaves the panel cleared when not on an arena level.
 fn keys(
     keys: Option<Res<ButtonInput<KeyCode>>>,
     (swap, presented, own): Shown,
     mut chosen: ResMut<Chosen>,
-    (mut outgoing, mut requests): Orders,
-    mut ui: Option<ResMut<crate::ui_view::Ui>>,
+    mut outgoing: Option<ResMut<crate::loot::Outgoing>>,
+    (mut ui, photo): (
+        Option<ResMut<crate::ui_view::Ui>>,
+        Option<Res<crate::photo_mode::PhotoMode>>,
+    ),
 ) {
     let Some(swap) = swap.filter(|swap| swap.level.arena_rules().is_some()) else {
+        if let Some(ui) = ui.as_mut() {
+            ui.vm.arena = None;
+            ui.vm.arena_panel = None;
+        }
         return;
     };
-    // The console's orders (`arena spawn TEMPLATE`, `arena clear`, `arena
-    // god`), as the keys give them; `arena down N` (no key).
-    let asked = requests.as_mut().map_or_else(Vec::new, |requests| {
-        std::mem::take(&mut requests.0)
-            .into_iter()
-            .filter_map(|words| match words.as_slice() {
-                [spawn, template] if spawn == "spawn" => Some(ArenaOrder::Spawn(template.clone())),
-                [clear] if clear == "clear" => Some(ArenaOrder::Clear),
-                [god] if god == "god" => Some(ArenaOrder::God),
-                [down, n] if down == "down" => n.parse().ok().map(ArenaOrder::Down),
-                _ => None,
-            })
-            .collect()
-    });
-    if let Some(outgoing) = outgoing.as_mut() {
-        outgoing.0.extend(asked.into_iter().map(Action::Arena));
-    }
+    let me = presented
+        .as_ref()
+        .zip(own.as_ref())
+        .and_then(|(presented, own)| crate::cast::me(presented.0.current(), own.0));
     let god = presented
         .as_ref()
         .zip(own.as_ref())
@@ -415,48 +461,65 @@ fn keys(
             crate::cast::body_sheet(presented.0.current(), own.0, &swap.level)
                 .is_some_and(|(_, sheet)| sheet.flags & sim::combat::sheet::flags::IMMORTAL != 0)
         });
-    if let Some(keys) = keys {
-        let mut order = |order: ArenaOrder| {
-            if let Some(outgoing) = outgoing.as_mut() {
-                outgoing.0.push(Action::Arena(order));
+    let photo_on = photo.is_some_and(|photo| photo.is_on());
+    let console_on = ui.as_ref().is_some_and(|ui| ui.vm.console.is_some());
+    let screen_open = ui.as_ref().is_some_and(|ui| ui.stack.is_open());
+    let editing = ui
+        .as_ref()
+        .is_some_and(|ui| ui.stack.has(crate::debug_terminal::SCREEN));
+    if let Some(keys) = keys.filter(|_| !photo_on && !console_on) {
+        if !screen_open {
+            let mut order = |order: ArenaOrder| {
+                if let Some(outgoing) = outgoing.as_mut() {
+                    outgoing.0.push(Action::Arena(order));
+                }
+            };
+            if keys.just_pressed(KeyCode::F3) {
+                order(ArenaOrder::Spawn(ROSTER[chosen.foe].1.to_string()));
             }
-        };
-        if keys.just_pressed(KeyCode::F2) {
-            order(ArenaOrder::Spawn(ROSTER[chosen.foe].1.to_string()));
-        }
-        if keys.just_pressed(KeyCode::F3) {
-            chosen.foe = (chosen.foe + 1) % ROSTER.len();
-        }
-        if keys.just_pressed(KeyCode::F4) {
-            order(ArenaOrder::God);
-        }
-        if keys.just_pressed(KeyCode::F6) {
-            order(ArenaOrder::Clear);
+            if keys.just_pressed(KeyCode::F4) {
+                chosen.foe = (chosen.foe + 1) % ROSTER.len();
+            }
+            if keys.just_pressed(KeyCode::F6) {
+                order(ArenaOrder::God);
+            }
+            if keys.just_pressed(KeyCode::F7) {
+                order(ArenaOrder::Clear);
+            }
+            if keys.just_pressed(KeyCode::F10)
+                && let Some(ui) = ui.as_mut()
+            {
+                let ui = &mut **ui;
+                ui.stack.open(crate::debug_terminal::SCREEN, &ui.vm);
+            }
+        } else if editing
+            && keys.just_pressed(KeyCode::F10)
+            && let Some(ui) = ui.as_mut()
+        {
+            ui.stack.close(crate::debug_terminal::SCREEN);
         }
     }
     // The floors stage says the floor underfoot instead.
-    let me = presented
-        .as_ref()
-        .zip(own.as_ref())
-        .and_then(|(presented, own)| {
-            let current = presented.0.current();
-            let id = crate::cast::me(current, own.0)?;
-            current.get(id).map(|entity| entity.position)
-        });
+    let at = presented.as_ref().zip(me).and_then(|(presented, me)| {
+        let current = presented.0.current();
+        current.get(me).map(|entity| entity.position)
+    });
     let Some(ui) = ui.as_mut() else {
         return;
     };
     if swap.level.name() == crate::floor_arena::NAME {
-        ui.vm.arena = Some(crate::floor_arena::line(me.unwrap_or([0.0; 3])).into_bytes());
+        ui.vm.arena = Some(crate::floor_arena::line(at.unwrap_or([0.0; 3])).into_bytes());
+        ui.vm.arena_panel = None;
     } else {
+        ui.vm.arena = None;
         ui.vm.arena_panel = Some(panel(ROSTER[chosen.foe].0, god));
     }
 }
 
 /// The panel's title and rows (`ui::screens::arena_panel`): `foe` the one
-/// F2 calls in, `god` whether the player's body is in god mode.
+/// F3 calls in, and `god` whether the player's body is in god mode.
 fn panel(foe: &str, god: bool) -> ui::vm::ArenaPanelView {
-    let row = |key: &str, words: &str, state: &str, on: bool| ui::vm::ArenaRow {
+    let row = |key: &[u8], words: &str, state: &str, on: bool| ui::vm::ArenaRow {
         key: key.into(),
         words: words.into(),
         state: state.into(),
@@ -465,12 +528,203 @@ fn panel(foe: &str, god: bool) -> ui::vm::ArenaPanelView {
     ui::vm::ArenaPanelView {
         title: b"COMBAT DEBUG".to_vec(),
         rows: vec![
-            row("F2", "Spawn", foe, true),
-            row("F3", "Next foe", "", false),
-            row("F4", "God mode", if god { "ON" } else { "off" }, god),
-            row("F6", "Clear foes", "", false),
-            row("[ ]", "Pick power", "", false),
-            row("F", "Cast power", "", false),
+            row(b"F3", "Spawn", foe, true),
+            row(b"F4", "Next foe", "", false),
+            row(b"F6", "God mode", if god { "ON" } else { "off" }, god),
+            row(b"F7", "Clear foes", "", false),
+            row(b"[ ]", "Pick power", "", false),
+            row(b"F", "Cast power", "", false),
+            row(b"F10", ui::strings::terminal::PANEL, "", false),
         ],
     }
+}
+
+/// The arena panel and hotkeys' probes (`kjk sim probes --only "arena panel"`).
+#[cfg(feature = "probes")]
+pub fn probes() -> sim::probe::Checks {
+    use sim::probe::check;
+
+    fn arena_app(level: sim::Level) -> App {
+        let mut app = App::new();
+        app.add_plugins(ArenaPlugin)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<crate::loot::Outgoing>()
+            .init_resource::<crate::photo_mode::PhotoMode>()
+            .insert_resource(crate::ui_view::Ui::new(
+                ui::screen::Stack::new(ui::screens::open),
+                None,
+                ui::vm::ViewModel::default(),
+                true,
+            ))
+            .insert_resource(crate::sim_host::SceneSwap {
+                generation: 1,
+                body: None,
+                level,
+                scene: true,
+            });
+        app
+    }
+
+    fn press(app: &mut App, key: KeyCode) {
+        {
+            let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            input.reset_all();
+            input.press(key);
+        }
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+    }
+
+    fn take_outgoing(app: &mut App) -> Vec<Action> {
+        std::mem::take(&mut app.world_mut().resource_mut::<crate::loot::Outgoing>().0)
+    }
+
+    let no_f2_conflict = || -> Result<String, String> {
+        let mut app = arena_app(sim::Level::arena().with_arena(rules()));
+        press(&mut app, KeyCode::F2);
+        let f2 = take_outgoing(&mut app);
+        press(&mut app, KeyCode::F3);
+        let f3_first = take_outgoing(&mut app);
+        press(&mut app, KeyCode::F4);
+        press(&mut app, KeyCode::F3);
+        let f3_second = take_outgoing(&mut app);
+        press(&mut app, KeyCode::F6);
+        let f6 = take_outgoing(&mut app);
+        press(&mut app, KeyCode::F7);
+        let f7 = take_outgoing(&mut app);
+
+        // Ignored when console, photo mode, or a screen is active.
+        app.world_mut()
+            .resource_mut::<crate::ui_view::Ui>()
+            .vm
+            .console = Some(Default::default());
+        press(&mut app, KeyCode::F3);
+        let while_console = take_outgoing(&mut app);
+        app.world_mut()
+            .resource_mut::<crate::ui_view::Ui>()
+            .vm
+            .console = None;
+
+        app.world_mut()
+            .resource_mut::<crate::photo_mode::PhotoMode>()
+            .set_probe_on(true);
+        press(&mut app, KeyCode::F3);
+        let while_photo = take_outgoing(&mut app);
+        app.world_mut()
+            .resource_mut::<crate::photo_mode::PhotoMode>()
+            .set_probe_on(false);
+
+        {
+            let mut ui = app.world_mut().resource_mut::<crate::ui_view::Ui>();
+            let ui = &mut *ui;
+            ui.stack.open(crate::debug_terminal::SCREEN, &ui.vm);
+        }
+        press(&mut app, KeyCode::F3);
+        let while_screen = take_outgoing(&mut app);
+
+        let want = f2.is_empty()
+            && f3_first == [Action::Arena(ArenaOrder::Spawn(ROSTER[0].1.to_string()))]
+            && f3_second == [Action::Arena(ArenaOrder::Spawn(ROSTER[1].1.to_string()))]
+            && f6 == [Action::Arena(ArenaOrder::God)]
+            && f7 == [Action::Arena(ArenaOrder::Clear)]
+            && while_console.is_empty()
+            && while_photo.is_empty()
+            && while_screen.is_empty();
+        check(
+            want,
+            format!(
+                "f2={f2:?}, f3_1={f3_first:?}, f3_2={f3_second:?}, f6={f6:?}, f7={f7:?}, \
+                 console={while_console:?}, photo={while_photo:?}, screen={while_screen:?}"
+            ),
+        )
+    };
+
+    let edit_character_key = || -> Result<String, String> {
+        let mut app = arena_app(sim::Level::arena().with_arena(rules()));
+        app.update();
+        let panel = app
+            .world()
+            .resource::<crate::ui_view::Ui>()
+            .vm
+            .arena_panel
+            .clone()
+            .ok_or("no arena_panel")?;
+        let has_f10 = panel
+            .rows
+            .iter()
+            .any(|row| row.key == b"F10" && row.words == ui::strings::terminal::PANEL.as_bytes());
+        let has_e = panel.rows.iter().any(|row| row.key == b"E");
+        press(&mut app, KeyCode::F10);
+        let opened = app
+            .world()
+            .resource::<crate::ui_view::Ui>()
+            .stack
+            .has(crate::debug_terminal::SCREEN);
+        press(&mut app, KeyCode::F10);
+        let closed = !app
+            .world()
+            .resource::<crate::ui_view::Ui>()
+            .stack
+            .has(crate::debug_terminal::SCREEN);
+        check(
+            has_f10 && !has_e && opened && closed,
+            format!("has_f10={has_f10}, has_e={has_e}, opened={opened}, closed={closed}"),
+        )
+    };
+
+    let clears_off_arena = || -> Result<String, String> {
+        let mut app = arena_app(sim::Level::arena().with_arena(rules()));
+        app.update();
+        let arena_on = {
+            let ui = app.world().resource::<crate::ui_view::Ui>();
+            ui.vm.arena_panel.is_some() && ui.vm.arena.is_none()
+        };
+
+        app.world_mut()
+            .resource_mut::<crate::sim_host::SceneSwap>()
+            .level = sim::Level::arena();
+        app.update();
+        let after_load = {
+            let ui = app.world().resource::<crate::ui_view::Ui>();
+            ui.vm.arena_panel.is_none() && ui.vm.arena.is_none()
+        };
+
+        app.world_mut()
+            .resource_mut::<crate::sim_host::SceneSwap>()
+            .level = sim::Level::new(
+            crate::floor_arena::NAME,
+            Arc::new(collision::BoxWorld::floor(1.0, 0.0, 1.0)),
+            Arc::new(sim::motion::AnimTable::stand_in()),
+        )
+        .with_arena(rules());
+        app.update();
+        let floors_on = {
+            let ui = app.world().resource::<crate::ui_view::Ui>();
+            ui.vm.arena.is_some() && ui.vm.arena_panel.is_none()
+        };
+
+        app.world_mut()
+            .resource_mut::<crate::sim_host::SceneSwap>()
+            .level = sim::Level::arena();
+        app.update();
+        let after_floors = {
+            let ui = app.world().resource::<crate::ui_view::Ui>();
+            ui.vm.arena_panel.is_none() && ui.vm.arena.is_none()
+        };
+
+        check(
+            arena_on && after_load && floors_on && after_floors,
+            format!(
+                "arena_on={arena_on}, after_load={after_load}, floors_on={floors_on}, after_floors={after_floors}"
+            ),
+        )
+    };
+
+    vec![
+        ("arena_keys_no_f2_conflict", no_f2_conflict()),
+        ("arena_edit_character_key", edit_character_key()),
+        ("arena_panel_clears_off_arena", clears_off_arena()),
+    ]
 }

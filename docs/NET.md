@@ -18,12 +18,15 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   (past that, dropped), so online guessing goes at 32 a second at most;
   a captured proof can still be attacked offline, and a reconnect token
   travels in clear (see below). Hellos are limited per host too (8 a
-  second). Protocol 3.
+  second). Protocol 16.
 - `codec`: snapshots as exact XOR deltas against one the peer confirmed,
-  deflated when that is smaller (`pack`: a fight's deltas by half,
+  LZ4-compressed when that is smaller (`pack`: a fight's deltas by half,
   keyframes by ~10); an 8-byte hash check on every rebuild. The modules
-  left go whole in a keyframe and as one byte in a delta (they change only
-  at an install, which starts an epoch).
+  left go as a 32-byte digest and max entity ID (`BLOB_DIGEST`) in a keyframe
+  and as one byte (`BLOB_SAME`) in a delta (they change only at an install,
+  which starts an epoch). Synced mod components (`Parts::mod_components`)
+  travel as one delta-compressed blob after `tail_cold`; `authority_only`
+  components never leave the host.
 - `session`: `Server` (seats, input buffer, slack, snapshots, installs),
   `Client` (rebuild, clocks, commands, prediction, view).
 - `io`: `Udp` (`[::]` takes IPv4 too; 1 MiB receive buffer), `Loopback`,
@@ -73,7 +76,12 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   as before (50 ms half-life, a snap past 64 units).
 - Installs: clients plan in parallel, commit locally, `check_after`;
   the world resumes when all loaded or after 30 s (a late loader catches
-  up). Each `Installer` keeps built areas (`session::AreaCache`).
+  up). Each `Installer` keeps built areas (`session::AreaCache`). A
+  player still building the level it joined in when an install starts
+  hands that level over first, then the install's (`provide_level`). A
+  world made from a snapshot alone, as a guest's is, takes back what the
+  snapshot tells of the scripts' state (`State::take_told`), so it
+  installs as the host's world does.
 - Ending: a disconnect goes in three packets (`HostQuit`, `Left`). A
   player whose session ends (the host quit or removed it, refused the
   world built here) goes back to the main menu, which says why
@@ -131,6 +139,18 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
 - Actions name objects by their index in the module: those waiting are
   dropped when an install starts and when it commits, and none is taken
   while it loads or from a player not loaded in the current epoch.
+- A player's client holds the actions its game makes before the host has
+  heard that it loaded the world they name, and sends them right after its
+  `Loaded` (`Client::act`). A guest's game makes such actions after its
+  client committed an install, while the client holds its `Loaded` back
+  until the new area can be drawn. The host's own player's game makes them
+  in its first frames, before its client has joined. Before, the host
+  dropped them, and a game that sent a request once never got it. A guest's
+  "Join nearby conversations" option and its open screen were lost after
+  every area change that way. So was any action the host's own game made
+  in the first frame of a session, such as the saved stance set pick. An
+  action made while an install comes in names
+  the world being left, and is still dropped.
 
 ## Processes (`launcher`, `game`)
 - Solo (`kjk play`, `kjk sim view`): the server and its own client over
@@ -144,7 +164,12 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   (`Stepped::beside`). The client rebuilds it on another thread
   (`ClientConfig::rebuild_beside`) and lands it at the next frame. So the
   check costs the frame almost nothing. It used to cost that frame about
-  2 ms on an M4 Max.
+  2 ms on an M4 Max. After an install the client gets the host's level
+  only once it has heard of the install (`Solo::level_owed`). An install
+  that starts while a menu or the lost box holds the world goes out as a
+  whole snapshot, which can reach the client after the host committed. The
+  level given before that was dropped, the client never loaded, and the
+  world stood still for the 30 s load wait (issue 643).
 - `kjk host`: the same for `--seats`, listening on UDP 29170; a net thread
   (`net_thread`) pumps the socket and links, so acks never wait for a
   frame. Every stepped hash goes to `hashes.txt`. A tick stepped beside
@@ -221,8 +246,8 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   (`launcher/build.rs`); `--no-default-features --features probes` builds
   without it, and so does the release (`cargo xtask dist`, docs/RELEASE.md),
   which ships no Valve code.
-- Refused players are told why: another build, "your k1 override folder
-  differs from the host's", "the host's 3 seats are all taken". The data
+- Refused players are told why: another build, "Your KOTOR files do not match
+  the host's. The override folder differs.", "the host's 3 seats are all taken". The data
   compared is each game's world groups alone
   (`vfs::fingerprint::world_fingerprint`: ~850 files and 4 GB for all
   three games, not the 34,000 files and 9 GB of the voices, sounds and
@@ -241,6 +266,30 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   creatures are ~70%: their Force state (`regen_at` moves every tick
   while a pool is full), player state and place, last command and timers
   (`kjk net bandwidth`).
+
+## Mod component bandwidth and limits
+
+Synced mod components (`sync = "all_peers"`) are XOR-diffed per snapshot frame in `Parts::mod_components`. To keep co-op traffic within the game's framing and bandwidth budgets, profile mount (`session::mod_hooks::resolve_components`) and `kjk mod check` enforce three hard caps:
+
+- At most **32 bytes per character** of `all_peers` components for any single mod (`MAX_MOD_ALL_PEERS_BYTES_PER_ENTITY`).
+- At most **96 bytes per character** of `all_peers` components across all mods in a profile (`MAX_TOTAL_ALL_PEERS_BYTES_PER_ENTITY`).
+- At most **512 bytes per character** of `authority_only` components across a profile (`MAX_AUTHORITY_ONLY_BYTES_PER_ENTITY`).
+
+At runtime, the host emits a rate-limited `ServerEvent::ModComponentBudget` warning (at occurrences 1, 10, 100, ...) whenever a single mod's changed component sections exceed 1,024 bytes on a snapshot frame (`MOD_COMPONENT_FRAME_WARN_BYTES`). `kjk net bandwidth` reports each mod's component sections under its own `mod component: <mod_id>` group.
+
+Measured in 3-player LAN sessions (`seats = 3`, 125 Hz sim, 62.5 Hz snapshots, `crates/approved_tests/tests/phase2b_bandwidth.rs`):
+
+| Case | Entities | Downlink (mean / max) | Added by mod | Avg frags/frame | Single-datagram |
+|---|---:|---:|---:|---:|---:|
+| Baseline 3-player fight (proving ground, no mods) | 5 | 9.85 / 9.85 KB/s | — | 1.00 | 100.0% |
+| 3-player fight with Sith Bleed (proving ground) | 5 | 9.83 / 9.87 KB/s | ~0.00 KB/s | 1.00 | 100.0% |
+| Baseline 20 characters (arena, no mods) | 20 | 21.79 / 21.87 KB/s | — | 1.00 | 100.0% |
+| Sith Bleed, 20 characters bleeding (8 B timestamps) | 20 | 21.82 / 21.91 KB/s | +0.03 KB/s | 1.00 | 100.0% |
+| Baseline 160 characters (arena, no mods) | 160 | 99.82 / 100.48 KB/s | — | 2.01 | 0.0% |
+| 160 chars, 32 B `all_peers` changing every tick (incompressible) | 160 | 466.63 / 466.83 KB/s | +366.81 KB/s | 7.10 | 0.0% |
+| 160 chars, 32 B `all_peers` changing once per second (1 Hz) | 160 | 111.06 / 111.72 KB/s | +11.24 KB/s | 2.16 | 0.0% |
+
+One mod at the 32 B/char cap changing every byte every tick across 160 characters stays below 16 fragments/frame (7.10 avg) and uses unreliable fragmented datagrams (0 reliable deltas), though it adds 366.8 KB/s per client. Three mods simultaneously at the 96 B/char combined cap rewriting all 160 characters every tick (~15.4 KB/frame of component deltas plus ~1.6 KB/frame of entity deltas) would reach ~16 fragments/frame and spill onto the 256 KB/s reliable channel; per-connection throttling is intentionally not implemented because it would require per-client world views and break single-encoding and duo snapshot-hash verification.
 
 ## Commands
 ```bash

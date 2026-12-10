@@ -132,6 +132,10 @@ pub struct MeshIr {
     /// A danglymesh's spring (hair, flaps, capes, leaves); `None` for any
     /// other mesh, or one whose arrays do not match its vertices.
     pub dangly: Option<DanglyIr>,
+    /// The mesh belongs to a model hung under one of this model's reference
+    /// nodes (a room's palm trees, shrubs and vines). The games make each
+    /// such model an object of its own when the room loads.
+    pub referenced: bool,
 }
 
 /// A danglymesh as its header has it: per vertex a constraint (0 to 255)
@@ -273,8 +277,12 @@ fn skin(nodes: &[NodeIr], own: &[usize], mesh_node: usize, skin: &mdl::Skin) -> 
         rest_inverse_binds.push(multiply(&invert_rigid(&nodes[node].world), mesh_world));
         resolved.push(node);
     }
-    let joints = resolved;
+    let mut joints = resolved;
     let count = joints.len();
+    let mut fallback_slot = joints
+        .iter()
+        .position(|&node| node == mesh_node)
+        .map(|slot| slot as u16);
     let (vertex_joints, vertex_weights) = skin
         .bones
         .iter()
@@ -284,10 +292,37 @@ fn skin(nodes: &[NodeIr], own: &[usize], mesh_node: usize, skin: &mdl::Skin) -> 
             let mut w = [0f32; 4];
             for k in 0..4 {
                 let slot = slots[k];
-                if slot >= 0.0 && (slot as usize) < count {
+                if slot >= 0.0
+                    && (slot as usize) < count
+                    && weights[k].is_finite()
+                    && weights[k] > 0.0
+                {
                     j[k] = slot as u16;
                     w[k] = weights[k];
                 }
+            }
+            let sum: f32 = w.iter().sum();
+            if sum > 0.0 {
+                for weight in &mut w {
+                    *weight /= sum;
+                }
+            } else {
+                // An unweighted vertex (or one whose bone slots were all
+                // invalid) would otherwise be skinned by the zero matrix and
+                // pulled to world origin; bind it rigidly to the mesh's node.
+                let slot = *fallback_slot.get_or_insert_with(|| {
+                    let slot = joints.len() as u16;
+                    let file = match (skin.q_bones.get(mesh_local), skin.t_bones.get(mesh_local)) {
+                        (Some(q), Some(t)) => matrix(*t, quaternion(*q)),
+                        _ => IDENTITY,
+                    };
+                    inverse_binds.push(file);
+                    rest_inverse_binds.push(IDENTITY);
+                    joints.push(mesh_node);
+                    slot
+                });
+                j[0] = slot;
+                w[0] = 1.0;
             }
             (j, w)
         })
@@ -313,6 +348,59 @@ struct Built<'m> {
 fn texture_name(name: &str) -> Option<String> {
     let name = name.trim().to_ascii_lowercase();
     (!name.is_empty() && name != "null").then_some(name)
+}
+
+/// Replaces zero-length or non-finite authored vertex normals with the
+/// area-weighted average of their incident faces' normals (or `+Z` when every
+/// incident face is degenerate). Valid authored normals stay untouched.
+fn repair_zero_normals(
+    positions: &[[f32; 3]],
+    normals: &[[f32; 3]],
+    faces: &[mdl::Face],
+) -> Vec<[f32; 3]> {
+    let bad = |n: &[f32; 3]| {
+        let len_sq = n[0] * n[0] + n[1] * n[1] + n[2] * n[2];
+        !len_sq.is_finite() || len_sq < 1e-6
+    };
+    if normals.len() != positions.len() || !normals.iter().any(bad) {
+        return normals.to_vec();
+    }
+    let mut fixed = normals.to_vec();
+    let mut accum = vec![[0.0_f32; 3]; positions.len()];
+    for face in faces {
+        let [a, b, c] = face.vertices.map(usize::from);
+        if !bad(&fixed[a]) && !bad(&fixed[b]) && !bad(&fixed[c]) {
+            continue;
+        }
+        let pa = positions[a];
+        let pb = positions[b];
+        let pc = positions[c];
+        let e1 = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+        let e2 = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
+        let cross = [
+            e1[1] * e2[2] - e1[2] * e2[1],
+            e1[2] * e2[0] - e1[0] * e2[2],
+            e1[0] * e2[1] - e1[1] * e2[0],
+        ];
+        for v in [a, b, c] {
+            if bad(&fixed[v]) {
+                accum[v][0] += cross[0];
+                accum[v][1] += cross[1];
+                accum[v][2] += cross[2];
+            }
+        }
+    }
+    for (dst, sum) in fixed.iter_mut().zip(accum) {
+        if bad(dst) {
+            let len = (sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]).sqrt();
+            *dst = if len.is_finite() && len > 1e-12 {
+                [sum[0] / len, sum[1] / len, sum[2] / len]
+            } else {
+                [0.0, 0.0, 1.0]
+            };
+        }
+    }
+    fixed
 }
 
 impl ModelIr {
@@ -369,20 +457,35 @@ impl ModelIr {
     /// renderer skins them. reone bounds a model for picking by its meshes
     /// in their nodes' places. `None` for a model that draws nothing.
     pub fn bounds(&self, worlds: &[Matrix]) -> Option<[f32; 6]> {
+        self.mesh_bounds(worlds).into_iter().reduce(|mut all, b| {
+            for axis in 0..3 {
+                all[axis] = all[axis].min(b[axis]);
+                all[axis + 3] = all[axis + 3].max(b[axis + 3]);
+            }
+            all
+        })
+    }
+
+    /// The box round each drawn mesh with each node at `worlds`, as
+    /// `bounds` takes them, one for each mesh with vertices. KOTOR's
+    /// executables pick an object by its drawn meshes: each mesh's box
+    /// first, then its triangles.
+    pub fn mesh_bounds(&self, worlds: &[Matrix]) -> Vec<[f32; 6]> {
         let apply = |m: &Matrix, p: [f32; 3]| -> [f32; 3] {
             std::array::from_fn(|row| {
                 m[row][0] * p[0] + m[row][1] * p[1] + m[row][2] * p[2] + m[row][3]
             })
         };
-        let mut bounds: Option<[f32; 6]> = None;
-        let mut take = |at: [f32; 3]| {
-            let b = bounds.get_or_insert([at[0], at[1], at[2], at[0], at[1], at[2]]);
-            for axis in 0..3 {
-                b[axis] = b[axis].min(at[axis]);
-                b[axis + 3] = b[axis + 3].max(at[axis]);
-            }
-        };
+        let mut boxes = Vec::with_capacity(self.meshes.len());
         for mesh in &self.meshes {
+            let mut bounds: Option<[f32; 6]> = None;
+            let mut take = |at: [f32; 3]| {
+                let b = bounds.get_or_insert([at[0], at[1], at[2], at[0], at[1], at[2]]);
+                for axis in 0..3 {
+                    b[axis] = b[axis].min(at[axis]);
+                    b[axis + 3] = b[axis + 3].max(at[axis]);
+                }
+            };
             match &mesh.skin {
                 Some(skin) => {
                     let bones: Vec<Matrix> = (skin.joints.iter().zip(&skin.inverse_binds))
@@ -408,14 +511,31 @@ impl ModelIr {
                     .iter()
                     .for_each(|p| take(apply(&worlds[mesh.node], *p))),
             }
+            boxes.extend(bounds);
         }
-        bounds
+        boxes
     }
 
     /// `bounds` in the rest pose.
     pub fn rest_bounds(&self) -> Option<[f32; 6]> {
-        let rest: Vec<Matrix> = self.nodes.iter().map(|node| node.world).collect();
-        self.bounds(&rest)
+        self.bounds(&self.rest())
+    }
+
+    /// `mesh_bounds` in the rest pose.
+    pub fn rest_mesh_bounds(&self) -> Vec<[f32; 6]> {
+        self.mesh_bounds(&self.rest())
+    }
+
+    /// The mesh hangs under this model's animated room node, the node named
+    /// after the model with an "a" added. The games make that node and
+    /// everything under it an object of its own when a room loads.
+    pub fn in_room_object(&self, mesh: &MeshIr) -> bool {
+        self.under(mesh.node, &format!("{}a", self.name))
+    }
+
+    /// Each node's place in the rest pose, by node index.
+    fn rest(&self) -> Vec<Matrix> {
+        self.nodes.iter().map(|node| node.world).collect()
     }
 
     pub fn from_model(model: &Model) -> ModelIr {
@@ -438,6 +558,9 @@ impl ModelIr {
         };
         let mut built = Built::default();
         ir.add(&model.root, None, &IDENTITY, 1.0, (0, &mut built));
+        for animation in &mut ir.animations {
+            animation.strip_rest_orientations(&ir.nodes);
+        }
         for (mesh, source, owner) in built.skins {
             let node = ir.meshes[mesh].node;
             ir.meshes[mesh].skin = skin(&ir.nodes, &built.models[owner], node, source);
@@ -510,6 +633,7 @@ impl ModelIr {
         if let Some(mesh) = &node.mesh {
             match Self::mesh(index, node, mesh) {
                 Ok(mut drawable) => {
+                    drawable.referenced = owner != 0;
                     if scale == 0.0 && parent_scale != 0.0 && mesh.skin.is_none() {
                         let mut grown = drawable.clone();
                         if parent_scale != 1.0 {
@@ -576,7 +700,7 @@ impl ModelIr {
         Ok(MeshIr {
             node,
             positions: mesh.positions.clone(),
-            normals: mesh.normals.clone(),
+            normals: repair_zero_normals(&mesh.positions, &mesh.normals, &mesh.faces),
             uv1: mesh.uv1.clone(),
             uv2: mesh.uv2.clone(),
             indices: mesh
@@ -589,6 +713,8 @@ impl ModelIr {
             transparency_hint: mesh.transparency_hint,
             skinned: mesh.skin.is_some(),
             shadow: mesh.shadow,
+            // `mesh.background` (`backgroundgeometry`) is intentionally not
+            // forwarded: TSL sets it on foreground terrain, buildings, and trees.
             skin: None,
             self_illum: first_row(source, SELF_ILLUM)
                 .filter(|row| row.len() >= 3)
@@ -615,6 +741,7 @@ impl ModelIr {
                     constraints: dangly.constraints.clone(),
                     rest: dangly.positions.clone(),
                 }),
+            referenced: false,
         })
     }
 }

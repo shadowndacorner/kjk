@@ -24,14 +24,14 @@ use sim::levels::{Career, Plan};
 
 /// Who fights: a creature template, or a player character.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Spec {
+pub(crate) enum Spec {
     Template(String),
     Character(Build),
 }
 
 /// A player character's build.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Build {
+pub(crate) struct Build {
     /// The class its levels are in (`classes.2da` row) and the total level.
     pub class: u8,
     pub level: u8,
@@ -76,6 +76,9 @@ pub(super) fn saber_items(style: Style) -> [Option<&'static str>; 2] {
         _ => [Some(SABER), None],
     }
 }
+/// The word for a character who holds nothing and fights with its fists,
+/// in place of a weapon item's template.
+const FISTS: &str = "fists";
 const SABER: &str = "g_w_lghtsbr01";
 const STAFF: &str = "g_w_dblsbr001";
 
@@ -92,13 +95,13 @@ fn name_of<T: Copy + PartialEq>(list: &[(&'static str, T)], value: T) -> &'stati
 }
 
 impl Spec {
-    /// `[jedi:]<class>:<level>:<fast|medium|strong|dual|staff|weapon item>[+<power|critical|flurry>][:<base><levels>]`
+    /// `[jedi:]<class>:<level>:<fast|medium|strong|dual|staff|fists|weapon item>[+<power|critical|flurry>][:<base><levels>]`
     /// (a class of both games' six: guardian, consular, sentinel, soldier,
-    /// scout, scoundrel), else a template's resref.
+    /// scout, scoundrel), else a template's resref. `fists` holds nothing.
     pub fn parse(text: &str) -> Result<Spec, String> {
         let usage = || {
             format!(
-                "{text}: a template resref, or [jedi:]<guardian|consular|sentinel|soldier|scout|scoundrel>:<level>:<fast|medium|strong|dual|staff|a weapon item's template>[+power|+critical|+flurry, for dual and staff][:soldier<n>|scout<n>|scoundrel<n>]"
+                "{text}: a template resref, or [jedi:]<guardian|consular|sentinel|soldier|scout|scoundrel>:<level>:<fast|medium|strong|dual|staff|fists|a weapon item's template>[+power|+critical|+flurry, for dual and staff][:soldier<n>|scout<n>|scoundrel<n>]"
             )
         };
         if text.is_empty() {
@@ -211,7 +214,7 @@ fn style_feats(style: Style) -> &'static [u16] {
 
 /// `build`'s sheet (see the module documentation): `scores` its first
 /// class's recommended scores, `library` the game's classes and items.
-pub(super) fn sheet(
+pub(crate) fn sheet(
     build: &Build,
     library: &sim::script::Library,
     scores: [u8; 6],
@@ -256,6 +259,7 @@ pub(super) fn sheet(
         }
     }
     let items = match &build.weapon {
+        Some(item) if item == FISTS => [None, None],
         Some(item) => [Some(item.as_str()), None],
         None => saber_items(build.style),
     };
@@ -279,7 +283,7 @@ pub(super) fn sheet(
 
 /// The recommended scores (strength to charisma) `classes.2da` gives
 /// `class`, as quick creation reads them.
-pub(super) fn scores(table: &fmt_odyssey::twoda::TwoDa, class: u8) -> [u8; 6] {
+pub(crate) fn scores(table: &fmt_odyssey::twoda::TwoDa, class: u8) -> [u8; 6] {
     ["str", "dex", "con", "int", "wis", "cha"].map(|column| {
         table
             .column(column)
@@ -290,6 +294,6 @@ pub(super) fn scores(table: &fmt_odyssey::twoda::TwoDa, class: u8) -> [u8; 6] {
 }
 
 /// The class whose scores a build starts with.
-pub(super) fn first_class(build: &Build) -> u8 {
+pub(crate) fn first_class(build: &Build) -> u8 {
     build.before.map_or(build.class, |(base, _)| base)
 }

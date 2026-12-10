@@ -148,19 +148,41 @@ pub(super) const WEDGED_STALLS: u8 = 3;
 const NO_GAIN_MS: u64 = 30_000;
 const GAIN_M: f32 = 0.5;
 
-/// The chase's ground on foe `id`, `d` metres off at `now`, after `gain`
-/// (`Chase::gain`): whether it is lost, gaining no ground for `NO_GAIN_MS`
-/// out of a blade's swing, as one whose walk stalled on and on. A walk
-/// wedged at a step, making for one corner then another, starts its stalls
-/// afresh at each (Telos's restoration zone: the mercenaries by the mined
-/// entrance, 23 m up the ramp, chased for 100 s from one spot).
+/// Effective melee swing reach for the active weapon (`sim::player_punch_reach_m()`
+/// when unarmed, otherwise `melee_m().1`).
+pub(super) fn swing_reach_m(me: &sim::EntityState) -> f32 {
+    let punching = me.sheet.is_some_and(|sheet| {
+        matches!(
+            sheet.main_weapon().delivery,
+            sim::combat::sheet::Delivery::Unarmed
+        )
+    });
+    if punching {
+        sim::player_punch_reach_m()
+    } else {
+        melee_m().1
+    }
+}
+
+/// The chase's ground on foe `id`, `d` metres off at `now` (and whether
+/// `seen`), after `gain` (`Chase::gain`): whether it is lost, gaining no
+/// ground for `NO_GAIN_MS` out of a swing's reach (`swing_m`, or while unseen,
+/// behind a wall or closed door, even within swing reach), as one whose walk
+/// stalled on and on. A walk wedged at a step, making for one corner then
+/// another, starts its stalls afresh at each (Telos's restoration zone: the
+/// mercenaries by the mined entrance, 23 m up the ramp, chased for 100 s
+/// from one spot).
 pub(super) fn gaining(
     gain: Option<(sim::SimId, f32, u64)>,
     (id, d): (sim::SimId, f32),
+    swing_m: f32,
+    seen: bool,
     now: u64,
 ) -> (Option<(sim::SimId, f32, u64)>, bool) {
     let gain = match gain {
-        Some((foe, best, since)) if foe == id && d > melee_m().1 && d >= best - GAIN_M => (foe, best, since),
+        Some((foe, best, since)) if foe == id && (!seen || d > swing_m) && d >= best - GAIN_M => {
+            (foe, best, since)
+        }
         _ => (id, d, now),
     };
     (Some(gain), now >= gain.2 + NO_GAIN_MS)
@@ -174,18 +196,19 @@ impl Chase {
     /// each turn planned the walk to them anew, its stalls forgotten before
     /// one stepped aside the free way, and the player stood pressed against
     /// a door's jamb for good.)
-    /// Not one kept out of a blade's swing while another that fits stands
-    /// within it of the player at `me`: that one is struck first, as a
+    /// Not one kept out of swing reach (`swing_m`) while another that fits
+    /// stands within it of the player at `me`: that one is struck first, as a
     /// player turns on what claws at them (Malachor's surface: a storm beast
     /// at 0.8 m attacked the player for 116 s while the walk made for
     /// another 17 m off, stalled against the first).
     pub(super) fn pick(
         &self,
         me: [f32; 3],
+        swing_m: f32,
         foes: Vec<(sim::SimId, [f32; 3])>,
         mut fits: impl FnMut(&(sim::SimId, [f32; 3])) -> bool,
     ) -> Option<(sim::SimId, [f32; 3])> {
-        let at_hand = |(_, at): &(sim::SimId, [f32; 3])| flat(*at, me) <= melee_m().1;
+        let at_hand = |(_, at): &(sim::SimId, [f32; 3])| flat(*at, me) <= swing_m;
         let kept = self
             .foe
             .and_then(|id| foes.iter().find(|(foe, _)| *foe == id).copied())
@@ -236,11 +259,12 @@ impl Chase {
         here: &Here,
         world: &sim::SimWorld,
         reach: &mut Reach,
+        actor: Seat,
         player: &sim::motion::MotionState,
         me: &sim::EntityState,
         (id, at): (sim::SimId, [f32; 3]),
         now: u64,
-        acts: &mut Vec<Action>,
+        acts: &mut Vec<(Seat, Action)>,
     ) -> (Command, bool) {
         if self.foe != Some(id) {
             self.sighted = None;
@@ -254,7 +278,7 @@ impl Chase {
         // shooting from past the dormitories' wreckage, its way blocked):
         // shot from here, a gun taken up for it, as a player would.
         let (floor, routable) = reach.ways(here, player, (id, at), now);
-        let (gain, stuck) = gaining(self.gain, (id, d), now);
+        let (gain, stuck) = gaining(self.gain, (id, d), swing_reach_m(me), seen, now);
         self.gain = gain;
         if stuck || walker.as_ref().is_some_and(|w| w.stalls > LOST_STALLS) {
             self.lost.insert(id);
@@ -271,7 +295,7 @@ impl Chase {
         let out_of_way = !routable || self.lost.contains(&id) || self.sighted == Some(id);
         let far_shot = shot_far(out_of_way, seen, me.position, at);
         if far_shot && !ranged && !self.armed_far {
-            acts.extend(other_weapon(world, here.snapshot, false));
+            acts.extend(other_weapon(world, here.snapshot, actor, false).map(|a| (actor, a)));
             self.armed_far = true;
         }
         // Fists (and a baton, which punches as they do) reach shorter
@@ -312,7 +336,7 @@ impl Chase {
             .map_or(0, |f| f.hp);
         match self.unhurt {
             Some((foe, was, since)) if foe == id && hp >= was && at_hand && now >= since + SWITCH_MS => {
-                acts.extend(other_weapon(world, here.snapshot, ranged));
+                acts.extend(other_weapon(world, here.snapshot, actor, ranged).map(|a| (actor, a)));
                 self.unhurt = Some((id, hp, now));
             }
             Some((foe, was, _)) if foe == id && hp >= was && at_hand => {}
@@ -451,6 +475,7 @@ pub(super) struct Talk {
     pub(super) id: u32,
     pub(super) owner: Option<u32>,
     pub(super) ended_ms: u64,
+    pub(super) said: bool,
 }
 
 /// The player's conversations as they end, for the `talk` goals: a `talk`
@@ -480,7 +505,16 @@ impl Talks {
             id,
             owner,
             ended_ms: u64::MAX,
+            said: false,
         });
+    }
+
+    /// Marks the conversation currently under way as having consumed a queued
+    /// route `say` or `pick` reply.
+    pub(super) fn mark_said(&mut self) {
+        if let Some(talk) = self.under_way.as_mut() {
+            talk.said = true;
+        }
     }
 
     /// Whether a `talk` is answered, nothing under way: by the one it saw
@@ -493,6 +527,19 @@ impl Talks {
             Some(id) => self.ended.iter().any(|talk| talk.id == id),
             None => self.ended.iter().any(|talk| talk.ended_ms >= since),
         };
+        if answered {
+            self.ended.clear();
+        }
+        answered
+    }
+
+    /// Claims an ended conversation since `since` that consumed a route `say`
+    /// or `pick`, used when an intervening `fight` overwrote `stepped_from`.
+    pub(super) fn claim_said(&mut self, since: u64) -> bool {
+        let answered = self
+            .ended
+            .iter()
+            .any(|talk| talk.said && talk.ended_ms >= since);
         if answered {
             self.ended.clear();
         }
@@ -530,13 +577,13 @@ pub(super) struct Scenes {
 }
 
 impl Scenes {
-    /// The step: the player's body `me` in `module`, the scripts' report
+    /// The step: the player bodies `players` in `module`, the scripts' report
     /// `lines` so far, `trigger_of` a script object's trigger number.
     pub(super) fn note(
         &mut self,
         module: &str,
         lines: &[Line],
-        me: sim::SimId,
+        players: &[sim::SimId],
         trigger_of: impl Fn(ObjectId) -> Option<u32>,
         now: u64,
     ) {
@@ -549,13 +596,14 @@ impl Scenes {
         }
         for line in &lines[self.read..] {
             if let Line::Cued { id, cue, .. } = line
-                && cue.entering.0 == me.0
+                && players.iter().any(|p| cue.entering.0 == p.0)
                 && let Some(trigger) = trigger_of(cue.trigger)
             {
                 let talk = Talk {
                     id: *id,
                     owner: None,
                     ended_ms: now,
+                    said: false,
                 };
                 self.played.entry(trigger).or_insert((now, talk));
             }
@@ -578,6 +626,12 @@ impl Scenes {
     pub(super) fn take_before(&mut self, index: u32, since: u64) -> Option<Talk> {
         let (at, talk) = self.played.remove(&index)?;
         (at < since).then_some(talk)
+    }
+
+    /// Whether trigger or creature `index`'s scene was already set off before
+    /// `since` (without consuming it).
+    pub(super) fn has_before(&self, index: u32, since: u64) -> bool {
+        self.played.get(&index).is_some_and(|(at, _)| *at < since)
     }
 }
 

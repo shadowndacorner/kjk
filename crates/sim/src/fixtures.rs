@@ -116,6 +116,8 @@ pub fn kitchen_sink() -> (Level, Save) {
         snapshot: run.world.snapshot(),
         script: run.world.script_state().clone(),
         stances: run.world.stance_ids(),
+        power_labels: run.world.power_labels(),
+        feat_labels: run.world.feat_labels(),
     };
     fill(&mut save, &ground);
     (ground, save)
@@ -148,7 +150,7 @@ fn fill(save: &mut Save, ground: &Level) {
         .map(|entity| entity.id)
         .into_iter()
         .collect();
-    snapshot.personas.push(crate::persona::Persona {
+    Arc::make_mut(&mut snapshot.personas).push(crate::persona::Persona {
         seat: crate::Seat(0),
         appearance: 91,
         gender: 1,
@@ -161,17 +163,20 @@ fn fill(save: &mut Save, ground: &Level) {
         yaw: 10.0,
         holds: vec![("g_i_credits".into(), 3)],
     });
-    snapshot
-        .progress
+    Arc::make_mut(&mut snapshot.progress)
         .journal
         .push(("k_fixture_quest".into(), 20));
-    snapshot.progress.xp = 1_500;
-    snapshot.goods.gold = 250;
+    Arc::make_mut(&mut snapshot.progress).xp = 1_500;
+    Arc::make_mut(&mut snapshot.goods).gold = 250;
     snapshot.screens.map_disabled = true;
-    snapshot.standing.insert((0, 7), 50);
+    Arc::make_mut(&mut snapshot.standing).insert((0, 7), 50);
     snapshot.saber_rules = crate::combat::saber::SaberRules::DuelAdvanced;
     snapshot.targeted_blocks = true;
     snapshot.damage_taken = crate::combat::damage::Taken::new(50, 200);
+    snapshot.cheats = crate::cheats::Cheats {
+        rule: crate::cheats::Rule::All,
+        used: true,
+    };
     let fighter = snapshot
         .entities
         .iter_mut()
@@ -182,6 +187,24 @@ fn fill(save: &mut Save, ground: &Level) {
     // The proving ground has no stance sets. A made-up one gives a later
     // build a save that names a set to read.
     save.stances.push(("fixture_set".into(), [7; 32]));
+    if let Some(first_id) = snapshot.entities.first().map(|e| e.id) {
+        snapshot
+            .mod_components
+            .push(crate::components::ComponentSection {
+                mod_id: "fixture-mod".into(),
+                component_id: "synced".into(),
+                size: crate::hooks::ComponentSize::Fixed(4),
+                rows: vec![(first_id, vec![1, 2, 3, 4])],
+            });
+        snapshot
+            .authority_components
+            .push(crate::components::ComponentSection {
+                mod_id: "fixture-mod".into(),
+                component_id: "secret".into(),
+                size: crate::hooks::ComponentSize::Variable(16),
+                rows: vec![(first_id, vec![5, 6])],
+            });
+    }
 
     let script = &mut save.script;
     script.numbers.insert("K_FIXTURE_NUMBER".into(), 7);
@@ -199,6 +222,8 @@ fn fill(save: &mut Save, ground: &Level) {
     script.journal.push(("k_fixture_quest".into(), 20));
     script.xp.insert(crate::inventory::PARTY, 1_500);
     script.gold = 250;
+    script.hints.gameplay = 4;
+    script.hints.story[0] = 2;
     script.purses.insert(2, 15);
     script.components = 4;
     script.chemicals = 6;
@@ -208,9 +233,14 @@ fn fill(save: &mut Save, ground: &Level) {
     script.heartless.insert(2);
     script.listening.insert(2);
     script.uncommandable.insert(2);
-    script.unoriented.insert(2);
+    script.orient_on_click.insert(2, false);
+    script.orient_on_click.insert(3, true);
+    script.lock_turn.insert(2);
+    script.lock_head.insert(2);
     script.always_update.insert(2);
     script.pazaak_won = true;
+    script.credits_started = true;
+    script.seen_templates.insert("g_i_datapad001".into());
     script.last_detect_ms = 2_000;
     script.next = 9;
     script.next_effect = 3;
@@ -222,6 +252,7 @@ fn fill(save: &mut Save, ground: &Level) {
     script.galaxy.available.extend([1, 2]);
     script.galaxy.selectable.insert(1);
     script.galaxy.selected = Some(1);
+    script.galaxy.current = Some(2);
     script.stealth_xp.insert(
         GROUND.into(),
         crate::script::StealthXp {
@@ -268,6 +299,32 @@ fn fill(save: &mut Save, ground: &Level) {
             template_data: Some(crate::pack::creature_bytes(&facts).into()),
         },
     );
+}
+
+/// The kitchen sink `sink` as v0.25.0-rc.2 saved a game that it had loaded
+/// from v0.25.0-rc.1, and the template its companion should have once that
+/// save is loaded. The companion's template has a sheet, written in the
+/// layout from before the Wrist Launcher's item slot, but the save is
+/// written with this build's versions. rc.2 left such templates as they
+/// were, then could not read them back (`migrate::save`).
+pub fn resaved_companion(sink: &Save) -> (Vec<u8>, Vec<u8>) {
+    let mut save = sink.clone();
+    let npc = save
+        .script
+        .party
+        .available
+        .get_mut(&0)
+        .expect("the kitchen sink keeps a companion");
+    let bytes = npc.template_data.as_deref().expect("its template");
+    let mut facts = crate::pack::creature_of(bytes, crate::wire::Versions::THIS_BUILD)
+        .expect("its template reads");
+    facts.sheet = Some(crate::combat::sheet::Sheet::dev_soldier());
+    let before = crate::wire::Versions {
+        snapshot: crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05.1 - 1,
+        ..crate::wire::Versions::THIS_BUILD
+    };
+    npc.template_data = Some(crate::pack::creature_bytes_as(&facts, before).into());
+    (save.encode(), crate::pack::creature_bytes(&facts))
 }
 
 /// The module the kitchen sink left before the proving ground, kept in its
@@ -394,16 +451,21 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         targeted_blocks: _,
         waiting: _,
         damage_taken: _,
+        cheats: _,
         shared: _,
         authority: _,
         next_id: _,
+        next_cell: _,
+        mod_components: _,
+        authority_components: _,
     } = &save.snapshot;
     check!("snapshot", save.snapshot, start;
         tick, time_ms, place, entities, transition, stash, area_sound, fade,
         world_fade_in, video_effect, talk, goods, spawned, roster, progress, personas,
         seats_held, lost, in_combat, paused_by, ready, kept, leading, solo, minigame,
         pazaak, explored, visuals, departing, screens, remotes, standing, puppets, saber_rules,
-        targeted_blocks, waiting, damage_taken, shared, authority, next_id,
+        targeted_blocks, waiting, damage_taken, cheats, shared, authority, next_id, next_cell,
+        mod_components, authority_components,
     );
     let State {
         numbers: _,
@@ -421,7 +483,9 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         locations: _,
         last: _,
         uncommandable: _,
-        unoriented: _,
+        orient_on_click: _,
+        lock_turn: _,
+        lock_head: _,
         always_update: _,
         occupants: _,
         spawned: _,
@@ -485,11 +549,17 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         cost_multipliers: _,
         button_mash: _,
         subscreen: _,
+        hints: _,
+        credits_started: _,
+        seen_templates: _,
+        seed_seen_datapads: _,
     } = &save.script;
     check!("script", save.script, blank;
         numbers, booleans, strings, places, unescapable, left, locals, pending,
-        delayed, next, bench_up, actions, locations, last, uncommandable, unoriented,
-        always_update, occupants, spawned, perceived, rounds, effects, spell_events, applied,
+        delayed, next, bench_up, actions, locations, last, uncommandable,
+        orient_on_click,
+        lock_turn, lock_head, always_update, occupants, spawned, perceived, rounds, effects,
+        spell_events, applied,
         removed, bashes, next_effect, listening, patterns, items, next_item,
         gold, purses, party, talk, heartless, trades, journal, xp, careers,
         unspent, levelling, strikes, swung, known, kept, galaxy, corpses, goals, intents,
@@ -497,7 +567,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         perception, stealth_xp, stealth_loss, pazaak, pazaak_won, components,
         chemicals, hoards, beats, transit, movies, movie_runs, no_clicks_until,
         keep_stealth, summary_owed, return_button, encounters, encounter_creatures, floor,
-        cost_multipliers, button_mash, subscreen,
+        cost_multipliers, button_mash, subscreen, hints, credits_started, seen_templates,
     );
     out
 }

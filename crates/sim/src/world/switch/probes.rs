@@ -20,10 +20,18 @@ const TEMPLATES: [(u8, &str); 2] = [(MADE, "probe_switch"), (STANDING, "probe_sw
 const UNKNOWN: u8 = 7;
 /// The custom token `probe_first` sets to `GetTag(GetFirstPC())`.
 const FIRST_TOKEN: i32 = 12;
+/// The custom token `probe_first` sets to `GetIsObjectValid(GetFirstPC())`.
+const FIRST_VALID_TOKEN: i32 = 18;
+/// The custom token `probe_first` sets to `GetIsPC` of the standing
+/// companion.
+const STANDING_IS_PC_TOKEN: i32 = 19;
 /// The custom tokens `probe_droid` and `probe_let_go` set (`library`).
 const DROID_TOKENS: [i32; 4] = [13, 14, 15, 16];
 /// The custom token `probe_rejoin` sets to what `AddPartyMember` returned.
 const REJOINED_TOKEN: i32 = 17;
+/// The custom tokens `probe_sw_strip` and `probe_sw_return` set to what
+/// their switches returned.
+const STRIP_TOKENS: [i32; 2] = [20, 21];
 /// TSL's one-handed Kreia's `appearance.2da` row (`Party_NPC_Kreia_Gimped`),
 /// the body 107PER gives her.
 const ONE_HANDED: u16 = 627;
@@ -36,10 +44,14 @@ const ONE_HANDED: u16 = 627;
 /// - `probe_sw_seen`: 5 `GetTag(GetPCSpeaker())` (no conversation: the
 ///   first PC), 6 `GetPartyMemberCount()`;
 /// - `probe_sw_back`: 7 `SwitchPlayerCharacter(NPC_PLAYER)`, then 8
-///   `GetTag(GetFirstPC())` (the player's own: no tag), 9
+///   `GetTag(GetFirstPC())` (the main character: no tag), 9
 ///   `GetIsPC(GetObjectByTag(the made companion))`, 10
 ///   `SwitchPlayerCharacter(UNKNOWN)`;
-/// - `probe_first`: `FIRST_TOKEN` `GetTag(GetFirstPC())`.
+/// - `probe_min_one_on` and `probe_min_one_off`: `SetMinOneHP(GetFirstPC(),
+///   TRUE)` and `SetMinOneHP(GetFirstPC(), FALSE)`;
+/// - `probe_first`: `FIRST_TOKEN` `GetTag(GetFirstPC())`,
+///   `FIRST_VALID_TOKEN` `GetIsObjectValid(GetFirstPC())` and
+///   `STANDING_IS_PC_TOKEN` `GetIsPC(the standing companion)`.
 fn library() -> crate::script::Library {
     use fmt_odyssey::ncs::{Const, Op};
     const CATALOG: &str = r#"
@@ -79,6 +91,14 @@ int AddAvailableNPCByObject(int nNPC, object oCreature);
 int RemoveAvailableNPC(int nNPC);
 // 17
 int AddPartyMember(int nNPC, object oCreature);
+// 18
+int GetIsObjectValid(object oObject);
+// 19
+void SetMinOneHP(object oCreature, int nMinOne);
+// 20
+object GetFirstItemInInventory(object oTarget=OBJECT_SELF);
+// 21
+void GiveItem(object oItem, object oGiveTo);
 "#;
     let call = |routine: u16, args: u8| Op::Action { routine, args };
     let int = |value: i32| Op::Const(Const::Int(value));
@@ -168,17 +188,40 @@ int AddPartyMember(int nNPC, object oCreature);
         changed.op(op.clone());
     }
     changed.op(call(14, 2)).op(Op::Retn);
-    // `probe_first`: 12 `GetTag(GetFirstPC())`.
     let mut first = script_ncs::probes::Asm::default();
     token(&mut first, FIRST_TOKEN, &first_tag, true);
+    token(
+        &mut first,
+        FIRST_VALID_TOKEN,
+        &[call(4, 0), call(18, 1)],
+        false,
+    );
+    token(
+        &mut first,
+        STANDING_IS_PC_TOKEN,
+        &[
+            standing[0].clone(),
+            standing[1].clone(),
+            standing[2].clone(),
+            call(6, 1),
+        ],
+        false,
+    );
     first.op(Op::Retn);
+    // `probe_min_one_on` and `probe_min_one_off`, as Taris's duel scripts
+    // `k_ptar_duelring` and `k_ptar_duelend` set and clear it.
+    let min_one = |on: i32| {
+        let mut asm = script_ncs::probes::Asm::default();
+        asm.op(int(on)).op(call(4, 0)).op(call(19, 2)).op(Op::Retn);
+        asm.build()
+    };
     // `probe_droid`, as TSL's Telos makes B-4D4 the player (`a_b4d4control`):
     // 13 `AddAvailableNPCByObject(STANDING, the standing one)`, 14
     // `SwitchPlayerCharacter(STANDING)`, then the standing one destroyed.
     // `probe_let_go`, as it lets him go (`a_czerkapad`): 15
     // `RemoveAvailableNPC(STANDING)`, 16 `SwitchPlayerCharacter(NPC_PLAYER)`.
     let mut droid = script_ncs::probes::Asm::default();
-    let by_object: Vec<Op> = (standing.into_iter())
+    let by_object: Vec<Op> = (standing.iter().cloned())
         .chain([int(i32::from(STANDING)), call(15, 2)])
         .collect();
     token(&mut droid, DROID_TOKENS[0], &by_object, false);
@@ -206,6 +249,25 @@ int AddPartyMember(int nNPC, object oCreature);
         .collect();
     token(&mut rejoin, REJOINED_TOKEN, &rejoined, false);
     rejoin.op(Op::Retn);
+    // `probe_sw_strip`, as Brotherhood of Shadow's Taris flashback empties
+    // the character switched to (`tem_change`): `SwitchPlayerCharacter(MADE)`,
+    // then `GiveItem(GetFirstItemInInventory(GetFirstPC()), the standing
+    // one)`. `probe_sw_return`, as it gives the items back (`load_ebon`):
+    // `SwitchPlayerCharacter(NPC_PLAYER)`, then
+    // `GiveItem(GetFirstItemInInventory(the standing one), GetFirstPC())`.
+    let give = |asm: &mut script_ncs::probes::Asm, to: &[Op], from: &[Op]| {
+        for op in to.iter().chain(from).chain(&[call(20, 1), call(21, 2)]) {
+            asm.op(op.clone());
+        }
+    };
+    let mut strip = script_ncs::probes::Asm::default();
+    token(&mut strip, STRIP_TOKENS[0], &switch(i32::from(MADE)), false);
+    give(&mut strip, &standing, &[call(4, 0)]);
+    strip.op(Op::Retn);
+    let mut give_back = script_ncs::probes::Asm::default();
+    token(&mut give_back, STRIP_TOKENS[1], &switch(-1), false);
+    give(&mut give_back, &[call(4, 0)], &standing);
+    give_back.op(Op::Retn);
     let scripts = TEMPLATES.iter().map(|(npc, _)| to(*npc)).chain([
         ("probe_sw_seen".to_string(), seen.build()),
         ("probe_sw_back".to_string(), back.build()),
@@ -214,9 +276,13 @@ int AddPartyMember(int nNPC, object oCreature);
         ("probe_spawn".to_string(), spawn.build()),
         ("probe_spawn_changed".to_string(), changed.build()),
         ("probe_first".to_string(), first.build()),
+        ("probe_min_one_on".to_string(), min_one(1)),
+        ("probe_min_one_off".to_string(), min_one(0)),
         ("probe_droid".to_string(), droid.build()),
         ("probe_let_go".to_string(), let_go.build()),
         ("probe_rejoin".to_string(), rejoin.build()),
+        ("probe_sw_strip".to_string(), strip.build()),
+        ("probe_sw_return".to_string(), give_back.build()),
     ]);
     let creatures = TEMPLATES
         .iter()
@@ -463,6 +529,7 @@ pub fn probes() -> crate::probe::Checks {
     checks.push(("body_changed_as_it_is_made", changed_as_made()));
     checks.push(("taken_armour_not_doubled", taken_not_doubled()));
     checks.push(("kept_leaving_a_module", kept_leaving_module()));
+    checks.push(("hidden_member_arrives_drawn", hidden_member_arrives_drawn()));
     checks.push(("guest_gives_way", guest_gives_way()));
     checks.push((
         "other_seat_keeps_its_companion_through_a_switch",
@@ -472,9 +539,290 @@ pub fn probes() -> crate::probe::Checks {
     checks.push(("install_after_switching_back", install_after_back()));
     checks.push(("led_companion_throws_punches", led_punches()));
     checks.push(("led_companion_has_its_players_aids", led_aids()));
-    checks.push(("led_companion_is_first_pc", led_first_pc()));
+    checks.push(("first_pc_is_the_main_character_while_led", led_first_pc()));
+    checks.push((
+        "min_one_hp_set_while_led_stays_on_the_main_character",
+        led_min_one_hp(),
+    ));
     checks.push(("led_companion_faces_the_arrival", led_faces_arrival()));
+    checks.push(("xp_gained_while_switched_stays_behind", xp_stays_behind()));
+    checks.push(("object_switch_keeps_own_xp", object_switch_keeps_own_xp()));
+    checks.push((
+        "unjoined_switch_cannot_level_up_even_with_high_xp",
+        unjoined_switch_cannot_level_up_even_with_high_xp(),
+    ));
+    checks.push(("items_follow_a_switch_in_its_script", items_follow_switch()));
     checks
+}
+
+/// A script that switches seat 0 and then reads or fills `GetFirstPC()`'s
+/// inventory in the same run works on the party's inventory, as
+/// `GetFirstPC` already answers the creature switched to. Switched back
+/// in a run, `GetFirstPC()` is the seat's own character again, and what
+/// the script gives it goes into the party's inventory. Brotherhood of
+/// Shadow's Taris flashback empties the party's inventory into a container
+/// this way, and later fills it again from that container.
+fn items_follow_switch() -> Result<String, String> {
+    use crate::inventory::{Item, PARTY};
+    let (mut world, _, standing) = switch_world(1, false)?;
+    let item = |holder: u32| Item {
+        template: "probe_item".into(),
+        holder,
+        slot: None,
+        stack: 1,
+        charges: 0,
+        droppable: true,
+        plot: false,
+        identified: true,
+        infinite: false,
+        non_equippable: false,
+        upgrades: 0,
+        fitted: Vec::new(),
+    };
+    // The standing companion's own item sorts first, so the switch back
+    // gives that one to the player.
+    const ITS_OWN: u32 = 0x7C00_F000;
+    const THE_PARTYS: u32 = ITS_OWN + 1;
+    let mut state = world.script_state().clone();
+    state.items.insert(ITS_OWN, item(standing.0));
+    state.items.insert(THE_PARTYS, item(PARTY));
+    world.set_script_state(state);
+    run(&mut world, 1, 0);
+    let holder = |world: &SimWorld, id: u32| world.script_state().items.get(&id).map(|i| i.holder);
+    queue(&mut world, "probe_sw_strip");
+    run(&mut world, 1, 0);
+    let stripped = holder(&world, THE_PARTYS);
+    queue(&mut world, "probe_sw_return");
+    let back = run(&mut world, 1, 0);
+    let returned = holder(&world, ITS_OWN);
+    let switches = tokens(&back, STRIP_TOKENS[0]..=STRIP_TOKENS[1]);
+    check(
+        stripped == Some(standing.0) && returned == Some(PARTY) && switches == ["1", "1"],
+        format!(
+            "the party's item given away by the switched script is held by {stripped:?} (the standing companion is {}); the item given back is held by {returned:?} (the party is {PARTY}); the switches returned {switches:?}",
+            standing.0
+        ),
+    )
+}
+
+/// The experience the party gains while seat 0 plays a companion does not
+/// reach seat 0's own character. Switched back, the party's XP is what it
+/// was at the switch, as both executables give experience only to the
+/// party's members and the character played (TSL's prologue: T3-M4's
+/// experience is not the Exile's on Peragus).
+fn xp_stays_behind() -> Result<String, String> {
+    use crate::inventory::PARTY;
+    let (mut world, ..) = switch_world(1, false)?;
+    let mut state = world.script_state().clone();
+    state.set_xp(PARTY, 1000);
+    world.set_script_state(state);
+    run(&mut world, 1, 0);
+    queue(&mut world, &format!("probe_sw_to{MADE}"));
+    run(&mut world, 1, 0);
+    run(&mut world, 1, 0);
+    let mut state = world.script_state().clone();
+    state.give_xp(PARTY, 750);
+    let during = state.xp(PARTY);
+    world.set_script_state(state);
+    queue(&mut world, "probe_sw_back");
+    run(&mut world, 1, 0);
+    let after = world.script_state().xp(PARTY);
+    check(
+        during == 1750 && after == 1000,
+        format!(
+            "the party's XP while switched {during}, switched back {after} (1000 at the switch)"
+        ),
+    )
+}
+
+/// A creature added to the party table by `AddAvailableNPCByObject` without
+/// joining the party (`AddPartyMember`) keeps its own XP when switched to,
+/// rather than inheriting the party's XP pool (TSL's B-4D4 on Telos and
+/// Bao-Dur's Remote on Malachor V). While switched, it cannot level up off
+/// the Exile's XP; once removed and switched back, the Exile's XP returns.
+fn object_switch_keeps_own_xp() -> Result<String, String> {
+    use crate::inventory::PARTY;
+    use crate::levels::{Choices, Class, Classes, SKILLS};
+
+    let (base_level, number) = ground(Some("tsl"))?;
+    let class = Class {
+        hit_die: 8,
+        skill_points: 2,
+        bab: (0..20).collect(),
+        saves: vec![[1, 1, 1]; 20],
+        defence: vec![0; 20],
+        feat_picks: vec![0; 20],
+        power_picks: vec![0; 20],
+        skill_order: (0..SKILLS as u8).collect(),
+        ..Class::default()
+    };
+    let classes = Classes {
+        classes: vec![class],
+        levels: vec![0, 1000, 3000],
+        ..Classes::default()
+    };
+    let level = base_level.with_scripts(library().with_classes(classes));
+    let mut world = SimWorld::new(WorldConfig::one_seat(), level).map_err(|e| e.to_string())?;
+    let standing = world
+        .snapshot()
+        .entities
+        .iter()
+        .find(|entity| entity.kind == Kind::Object(ObjectKind::Creature, number))
+        .map(|entity| entity.id)
+        .ok_or("no standing companion")?;
+    let mut state = world.script_state().clone();
+    state.party.available.remove(&STANDING);
+    state.set_xp(PARTY, 15_000);
+    world.set_script_state(state);
+    run(&mut world, 1, 0);
+
+    queue(&mut world, "probe_droid");
+    run(&mut world, 1, 0);
+    let switched = run(&mut world, 1, 0);
+    let droid_id = switched
+        .body(Seat(0))
+        .map(|e| e.id)
+        .ok_or("no switched body")?;
+    let level_before = switched
+        .get(droid_id)
+        .and_then(|e| e.sheet)
+        .map_or(0, |s| s.level);
+    let during_xp = world.script_state().xp(PARTY);
+
+    // Attempt to level up the switched droid; must be refused (0 XP).
+    let mut input = TickInput::default();
+    input.insert(Seat(0), Command::default());
+    input.act(Seat(0), crate::action::Action::LevelUp(Choices::default()));
+    let tick = world.tick() + 1;
+    let after_try = crate::step(&mut world, tick, &input, 8, StepReason::Authority);
+    let level_after = after_try
+        .get(droid_id)
+        .and_then(|e| e.sheet)
+        .map_or(0, |s| s.level);
+
+    queue(&mut world, "probe_let_go");
+    run(&mut world, 1, 0);
+    let back = run(&mut world, 1, 0);
+    let returned_xp = world.script_state().xp(PARTY);
+
+    check(
+        droid_id != standing
+            && during_xp == 0
+            && switched.progress.xp == 0
+            && level_before == level_after
+            && returned_xp == 15_000
+            && back.progress.xp == 15_000,
+        format!(
+            "while switched: state xp {during_xp}, progress xp {}, level {level_before}->{level_after}; back: state xp {returned_xp}, progress xp {}",
+            switched.progress.xp, back.progress.xp
+        ),
+    )
+}
+
+/// An unjoined object-added switched character (TSL's B-4D4 or Remote) cannot
+/// level up even when the XP pool is high enough (for instance from an older
+/// save or gained while switched), and exposes `progress.unjoined_switch = true`
+/// so the Character screen hides Level Up. An unjoined template-added switch
+/// (like T3-M4 in TSL's prologue) leaves `unjoined_switch = false` and can
+/// still level up.
+fn unjoined_switch_cannot_level_up_even_with_high_xp() -> Result<String, String> {
+    use crate::inventory::PARTY;
+    use crate::levels::{Choices, Class, Classes, SKILLS};
+
+    let (base_level, _) = ground(Some("tsl"))?;
+    let class = Class {
+        hit_die: 8,
+        skill_points: 2,
+        bab: (0..20).collect(),
+        saves: vec![[1, 1, 1]; 20],
+        defence: vec![0; 20],
+        feat_picks: vec![0; 20],
+        power_picks: vec![0; 20],
+        skill_order: (0..SKILLS as u8).collect(),
+        ..Class::default()
+    };
+    let classes = Classes {
+        classes: vec![class],
+        levels: vec![0, 1000, 3000],
+        ..Classes::default()
+    };
+    let level = base_level.with_scripts(library().with_classes(classes));
+    let mut world = SimWorld::new(WorldConfig::one_seat(), level).map_err(|e| e.to_string())?;
+    let mut state = world.script_state().clone();
+    state.party.available.remove(&STANDING);
+    state.set_xp(PARTY, 15_000);
+    world.set_script_state(state);
+    run(&mut world, 1, 0);
+
+    queue(&mut world, "probe_droid");
+    run(&mut world, 1, 0);
+    let switched = run(&mut world, 1, 0);
+    let droid_id = switched
+        .body(Seat(0))
+        .map(|e| e.id)
+        .ok_or("no switched body")?;
+    let level_before = switched
+        .get(droid_id)
+        .and_then(|e| e.sheet)
+        .map_or(0, |s| s.level);
+
+    // Force high XP in the switched pool to simulate an older save or XP gain
+    // while controlling B-4D4.
+    let mut state = world.script_state().clone();
+    state.set_xp(PARTY, 15_000);
+    world.set_script_state(state);
+
+    let mut input = TickInput::default();
+    input.insert(Seat(0), Command::default());
+    input.act(Seat(0), crate::action::Action::LevelUp(Choices::default()));
+    let tick = world.tick() + 1;
+    let after_try = crate::step(&mut world, tick, &input, 8, StepReason::Authority);
+    let level_after = after_try
+        .get(droid_id)
+        .and_then(|e| e.sheet)
+        .map_or(0, |s| s.level);
+
+    queue(&mut world, "probe_let_go");
+    run(&mut world, 1, 0);
+    let back = run(&mut world, 1, 0);
+
+    // Now switch to an unjoined template-added NPC (like T3-M4 in TSL's prologue).
+    queue(&mut world, "probe_sw_to2");
+    run(&mut world, 1, 0);
+    let tpl_switched = run(&mut world, 1, 0);
+    let tpl_id = tpl_switched
+        .body(Seat(0))
+        .map(|e| e.id)
+        .ok_or("no template-switched body")?;
+    let tpl_before = tpl_switched
+        .get(tpl_id)
+        .and_then(|e| e.sheet)
+        .map_or(0, |s| s.level);
+    let mut tpl_input = TickInput::default();
+    tpl_input.insert(Seat(0), Command::default());
+    tpl_input.act(Seat(0), crate::action::Action::LevelUp(Choices::default()));
+    let tpl_tick = world.tick() + 1;
+    let tpl_after = crate::step(&mut world, tpl_tick, &tpl_input, 8, StepReason::Authority);
+    let tpl_after_level = tpl_after
+        .get(tpl_id)
+        .and_then(|e| e.sheet)
+        .map_or(0, |s| s.level);
+
+    check(
+        switched.progress.unjoined_switch
+            && after_try.progress.unjoined_switch
+            && !back.progress.unjoined_switch
+            && level_before == level_after
+            && !tpl_switched.progress.unjoined_switch
+            && tpl_after_level == tpl_before + 1,
+        format!(
+            "object unjoined_switch {}->{}/{}, level {level_before}->{level_after}; template unjoined_switch {}, level {tpl_before}->{tpl_after_level}",
+            switched.progress.unjoined_switch,
+            after_try.progress.unjoined_switch,
+            back.progress.unjoined_switch,
+            tpl_switched.progress.unjoined_switch,
+        ),
+    )
 }
 
 /// Seat 0 leading `body` (the portrait click, `Action::Lead`): the step.
@@ -486,23 +834,72 @@ fn lead(world: &mut SimWorld, body: SimId) -> Snapshot {
     crate::step(world, tick, &input, 8, StepReason::Authority)
 }
 
-/// `GetFirstPC()` is the body the first seat controls: the standing
-/// companion while it leads, the player's own once its portrait takes the
-/// lead back (TSL's Goto's yacht: the command centre's trigger, asking
-/// for `GetFirstPC()`, entered by Mira at the head of the party).
+/// `GetFirstPC()` is the main character, whoever leads the party, as in
+/// the original (TSL's Goto's yacht: the command centre's trigger asks
+/// for `GetFirstPC()`, and Mira at the head of the party does not fire it
+/// when she enters). A main character is the character the story is about.
+/// `GetIsPC` is true for the companion the first seat leads, because the
+/// original reads it from the character a player controls.
 fn led_first_pc() -> Result<String, String> {
     let (mut world, _, standing) = switch_world(1, true)?;
     let start = run(&mut world, 1, 0);
-    let own = start.own(Seat(0)).map(|e| e.id).ok_or("no player")?;
+    let main = start
+        .own(Seat(0))
+        .map(|e| e.id)
+        .ok_or("no main character")?;
     let first = |world: &mut SimWorld, body: SimId| {
         lead(world, body);
         queue(world, "probe_first");
-        tokens(&run(world, 1, 0), FIRST_TOKEN..=FIRST_TOKEN).concat()
+        let snapshot = run(world, 1, 0);
+        tokens(&snapshot, FIRST_TOKEN..=FIRST_TOKEN)
+            .into_iter()
+            .chain(tokens(&snapshot, FIRST_VALID_TOKEN..=STANDING_IS_PC_TOKEN))
+            .collect::<Vec<_>>()
     };
-    let (led, back) = (first(&mut world, standing), first(&mut world, own));
+    let (led, back) = (first(&mut world, standing), first(&mut world, main));
     check(
-        led == TEMPLATES[1].1 && back.is_empty(),
-        format!("GetFirstPC()'s tag with the companion leading {led:?}, the player again {back:?}"),
+        led == ["", "1", "1"] && back == ["", "1", "0"],
+        format!(
+            "GetFirstPC()'s tag, its validity and GetIsPC(the companion) with the companion leading {led:?}, with the main character leading {back:?}"
+        ),
+    )
+}
+
+/// A script that sets `SetMinOneHP(GetFirstPC(), TRUE)` while a companion
+/// leads, and clears it with `FALSE` after the main character leads again,
+/// as Taris's duel scripts do (`k_ptar_duelring` and `k_ptar_duelend`),
+/// leaves the flag on the main character and then off it. The companion
+/// never gets the flag.
+fn led_min_one_hp() -> Result<String, String> {
+    let (mut world, _, standing) = switch_world(1, true)?;
+    let start = run(&mut world, 1, 0);
+    let main = start
+        .own(Seat(0))
+        .map(|e| e.id)
+        .ok_or("no main character")?;
+    let kept = |snapshot: &Snapshot, id: SimId| {
+        let sheet = snapshot.get(id).and_then(|entity| entity.sheet);
+        sheet.is_some_and(|sheet| sheet.flags & crate::combat::sheet::flags::MIN_ONE_HP != 0)
+    };
+    lead(&mut world, standing);
+    queue(&mut world, "probe_min_one_on");
+    let during = run(&mut world, 1, 0);
+    lead(&mut world, main);
+    queue(&mut world, "probe_min_one_off");
+    let after = run(&mut world, 1, 0);
+    let seen = (
+        kept(&during, main),
+        kept(&during, standing),
+        kept(&after, main),
+        kept(&after, standing),
+    );
+    check(
+        seen == (true, false, false, false),
+        format!(
+            "kept at 1 HP, as (main character, companion) while the companion leads {:?} and after the main character leads again {:?}",
+            (seen.0, seen.1),
+            (seen.2, seen.3)
+        ),
     )
 }
 
@@ -723,19 +1120,16 @@ fn led_faces_arrival() -> Result<String, String> {
 /// A companion standing in a module the party leaves, not in the party, is
 /// kept by the party table as it stands, its body too (TSL's executable at a
 /// module change: 107PER's one-handed Kreia, spawned on the Ebon Hawk); one
-/// made from the table then has that body.
+/// made from the table then has that body. A script hid it in the module
+/// left (`EnableRendering`), and the one made from the table is drawn: the
+/// table keeps its body, not that flag.
 fn kept_leaving_module() -> Result<String, String> {
     let (mut world, level, standing) = switch_world(1, false)?;
     let one_handed = crate::combat::Look {
         appearance: Some(ONE_HANDED),
         head: None,
     };
-    let mut fighters = world.world.query::<(&Id, &mut Fighting)>();
-    for (id, mut fighting) in fighters.iter_mut(&mut world.world) {
-        if id.0 == standing {
-            fighting.0.look = one_handed;
-        }
-    }
+    hide_as(&mut world, standing, Some(one_handed));
     run(&mut world, 1, 0);
     world
         .install(level, None)
@@ -750,13 +1144,44 @@ fn kept_leaving_module() -> Result<String, String> {
         .and_then(|slot| slot.object)
         .and_then(|id| after.get(SimId(id)))
         .and_then(|entity| entity.fighter)
-        .map(|fighter| fighter.look);
+        .map(|fighter| (fighter.look, fighter.hidden));
     check(
-        kept == Some((standing.0, one_handed)) && made == Some(one_handed),
+        kept == Some((standing.0, one_handed)) && made == Some((one_handed, false)),
         format!(
-            "kept {kept:?} (from #{}), made from it {made:?}",
+            "kept {kept:?} (from #{}), made from it (look, hidden) {made:?}",
             standing.0
         ),
+    )
+}
+
+/// Creature `who` hidden as a script's `EnableRendering(who, FALSE)` hides
+/// it, and given `look` when there is one.
+fn hide_as(world: &mut SimWorld, who: SimId, look: Option<crate::combat::Look>) {
+    let mut fighters = world.world.query::<(&Id, &mut Fighting)>();
+    for (id, mut fighting) in fighters.iter_mut(&mut world.world) {
+        if id.0 == who {
+            fighting.0.hidden = true;
+            fighting.0.look = look.unwrap_or(fighting.0.look);
+        }
+    }
+}
+
+/// A companion in the party that a script hid is drawn in the module the
+/// party goes to: the flag stays with the module left.
+fn hidden_member_arrives_drawn() -> Result<String, String> {
+    let (mut world, level, standing) = switch_world(1, true)?;
+    hide_as(&mut world, standing, None);
+    run(&mut world, 1, 0);
+    world
+        .install(level, None)
+        .map_err(|error| error.to_string())?;
+    let after = run(&mut world, 1, 0);
+    let hidden = (after.get(standing))
+        .and_then(|entity| entity.fighter)
+        .map(|fighter| fighter.hidden);
+    check(
+        hidden == Some(false),
+        format!("the companion #{} arrives hidden: {hidden:?}", standing.0),
     )
 }
 
@@ -895,6 +1320,8 @@ fn saved(ran: &Ran) -> Result<String, String> {
         snapshot: world.snapshot(),
         script: world.script_state().clone(),
         stances: world.stance_ids(),
+        power_labels: world.power_labels(),
+        feat_labels: world.feat_labels(),
     };
     let loaded = crate::Save::decode(&save.encode()).map_err(|error| error.to_string())?;
     let mut again = loaded.world(&ran.level, 1, None)?;

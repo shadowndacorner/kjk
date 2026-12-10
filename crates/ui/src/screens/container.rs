@@ -20,8 +20,8 @@
 use fmt_odyssey::gui::Control;
 
 use crate::intent::{GameAction, Intent};
-use crate::paint::{ControlState, ListView, Row};
-use crate::screen::{Screen, ScreenId};
+use crate::paint::{ControlState, ListView, Look, Row};
+use crate::screen::{ListMode, Screen, ScreenId};
 use crate::screens::tab::{enabled, skin_line, text};
 use crate::strings;
 use crate::vm::{LootRow, ViewModel};
@@ -243,6 +243,10 @@ impl Screen for Container {
         "container"
     }
 
+    fn list_mode(&self, _list: &str) -> ListMode {
+        ListMode::Instant
+    }
+
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
         let text = |words: &str| ControlState {
             text: Some(strings::bytes(words)),
@@ -263,7 +267,10 @@ impl Screen for Container {
                             text: row.name.clone(),
                             icon: row.icon.clone(),
                             count: Some(row.count),
-                            dimmed: row.pending,
+                            look: Look {
+                                dimmed: row.pending,
+                                ..Look::default()
+                            },
                             ..Row::default()
                         })
                         .collect(),

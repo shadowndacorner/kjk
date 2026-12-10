@@ -26,6 +26,14 @@ pub(crate) struct Quads {
     pub colours: Option<Vec<[f32; 4]>>,
 }
 
+impl Quads {
+    pub const EMPTY: Quads = Quads {
+        positions: Vec::new(),
+        uvs: Vec::new(),
+        colours: None,
+    };
+}
+
 impl QuadList {
     pub fn new(mut material: OdysseyMaterial, coloured: bool, assets: SprayAssets) -> QuadList {
         let (meshes, buffers, materials) = assets;
@@ -82,7 +90,7 @@ impl QuadList {
                 material.particles = self.list.clone();
             }
         } else if let Some(mut list) = buffers.get_mut(&self.list) {
-            list.data = Some(bytes);
+            let _ = crate::shader_data::replace_bytes(&mut list, bytes);
         }
     }
 }

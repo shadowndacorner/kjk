@@ -28,6 +28,7 @@ pub mod events;
 pub mod fx;
 pub mod g2;
 pub mod grapple;
+pub mod loose;
 mod playback;
 pub mod rig;
 mod rules;
@@ -70,7 +71,10 @@ fn hidden(name: &str, flags: u32, skin: Option<&String>) -> bool {
 
 /// The model in its base pose, LOD 0. `texture` on each mesh is the
 /// surface's shader path from the skin (else the GLM's own), for the caller
-/// to resolve.
+/// to resolve. A GLM's triangles turn clockwise seen from their front, as
+/// Jedi Academy draws them, and KOTOR's turn counter-clockwise. Each
+/// triangle's last two corners are swapped, so a culled JA mesh shows its
+/// outside as a KOTOR mesh does.
 pub fn model(glm: &Glm, gla: &Gla, skin: &BTreeMap<String, String>) -> ModelIr {
     let mut nodes = vec![NodeIr {
         name: glm.name.clone(),
@@ -141,7 +145,11 @@ pub fn model(glm: &Glm, gla: &Gla, skin: &BTreeMap<String, String>) -> ModelIr {
             normals: surface.normals.clone(),
             uv1: surface.uvs.clone(),
             uv2: Vec::new(),
-            indices: surface.triangles.iter().flatten().copied().collect(),
+            indices: surface
+                .triangles
+                .iter()
+                .flat_map(|&[a, b, c]| [a, c, b])
+                .collect(),
             texture: (!texture.is_empty()).then_some(texture),
             lightmap: None,
             transparency_hint: 0,
@@ -153,6 +161,7 @@ pub fn model(glm: &Glm, gla: &Gla, skin: &BTreeMap<String, String>) -> ModelIr {
             diffuse: [1.0; 3],
             uv_scroll: None,
             dangly: None,
+            referenced: false,
             skin: Some(SkinIr {
                 joints: (1..=slots).collect(),
                 inverse_binds: vec![IDENTITY; slots],

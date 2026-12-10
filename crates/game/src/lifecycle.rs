@@ -12,6 +12,7 @@ use asset_odyssey::module::ModuleIr;
 use asset_odyssey::texture::TextureIr;
 use session::{Plan, Request};
 use sim::motion::AnimTable;
+use sim::script::Hints;
 
 use vfs::resolver::Resolver;
 use vfs::{DirIndex, Discovery, Game};
@@ -19,6 +20,12 @@ use vfs::{DirIndex, Discovery, Game};
 use crate::installs::{self, Install};
 use crate::modules::ResolverSource;
 use crate::viewer::{self, LoadedScene};
+
+/// How far a module's preparation has got (0 to 1, the loading screen's
+/// bar) once its archives are open, and once its plan and scene are done.
+/// The plan fills what lies between.
+const OPENED: f32 = 0.25;
+const PLANNED: f32 = 0.9;
 
 /// Whether this process's plans open the ways the games keep sealed
 /// (`data/links`, `session::Overrides::playtest_links`): set once at start
@@ -44,6 +51,16 @@ pub struct Installer {
     /// Its plans open the sealed ways whatever the process does
     /// (`playtest_links`).
     links: bool,
+}
+
+/// What a loading screen needs to pick its hint. It holds where the hints
+/// stand in the world or save the module is loaded for. It also says whether
+/// that world or save has been in the module before, which the original asks
+/// as `GetModulePreviouslyVisited`. Showing a hint moves `hints` on.
+#[derive(Debug, Clone, Copy)]
+pub struct HintAsk {
+    pub hints: sim::script::Hints,
+    pub visited: bool,
 }
 
 /// What a loading screen shows: the module's image, the progress bar's
@@ -161,7 +178,7 @@ pub fn module_resolver_probes() -> sim::probe::Checks {
             None,
             crate::alignment_look::neutral(false),
         );
-        crate::persona::wear((&resolver, None), &mut tables, look)
+        crate::persona::wear((&resolver, (None, None)), &mut tables, look)
     });
     let left = resources.enter("tar_m02aa");
     let elsewhere = has(resources.get());
@@ -288,7 +305,22 @@ impl Installer {
         anims: Arc<AnimTable>,
         imported: bool,
     ) -> Result<Self, String> {
-        let install = installs::open(discovery, game)?;
+        Self::open_with_profile(discovery, game, anims, imported, None)
+    }
+
+    /// Opens an installer for `game`, staging `profile` when provided and
+    /// matching `game`.
+    pub fn open_with_profile(
+        discovery: &Discovery,
+        game: Game,
+        anims: Arc<AnimTable>,
+        imported: bool,
+        profile: Option<&crate::profile::LoadedProfile>,
+    ) -> Result<Self, String> {
+        let install = match profile.filter(|loaded| loaded.profile.game == game) {
+            Some(loaded) => installs::open_with_profile(discovery, game, loaded, None)?,
+            None => installs::open(discovery, game)?,
+        };
         let areas = crate::import_verbs::area_cache(&install, imported);
         Ok(Installer {
             game,
@@ -375,14 +407,17 @@ impl Installer {
     #[cfg(feature = "probes")]
     pub fn plan_without_encounters(&self, request: &Request) -> Result<session::Plan, String> {
         let resolver = self.resolver(&request.module)?;
-        session::plan_with(
+        let mut plan = session::plan_with(
             &ResolverSource(&resolver),
             request,
             self.anims.clone(),
             self.overrides(false),
             Some(&self.areas),
+            &|_| {},
         )
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+        plan.level = plan.level.clone().with_mods(self.install.mods()?);
+        Ok(plan)
     }
 
     /// `module` planned for one seat arriving at `arrive` (the module's
@@ -405,7 +440,7 @@ impl Installer {
         let started = Instant::now();
         let resolver = self.resolver(&request.module)?;
         let open_ms = started.elapsed().as_secs_f64() * 1000.0;
-        progress(0.25);
+        progress(OPENED);
         // The scene needs only the module's IR, read again for it (a few
         // milliseconds): it is built beside the plan rather than after.
         let ((plan, plan_ms), scene) = std::thread::scope(|scope| {
@@ -417,13 +452,15 @@ impl Installer {
                 self.anims.clone(),
                 self.overrides(true),
                 Some(&self.areas),
+                &|done| progress(OPENED + done * (PLANNED - OPENED)),
             );
             let plan_ms = started.elapsed().as_secs_f64() * 1000.0;
             let scene =
                 scene.map(|building| building.join().expect("the scene's thread does not panic"));
             ((plan, plan_ms), scene)
         });
-        let plan = plan.map_err(|error| error.to_string())?;
+        let mut plan = plan.map_err(|error| error.to_string())?;
+        plan.level = plan.level.clone().with_mods(self.install.mods()?);
         let (scene, scene_ms) = match scene {
             Some(built) => {
                 let (mut scene, ms) = built?;
@@ -432,7 +469,7 @@ impl Installer {
             }
             None => (None, 0.0),
         };
-        progress(0.9);
+        progress(PLANNED);
         Ok(Prepared {
             plan,
             scene,
@@ -449,7 +486,7 @@ impl Installer {
         resolver: &Resolver,
         level: &sim::Level,
     ) -> std::collections::BTreeMap<String, std::sync::Arc<asset_odyssey::model::ModelIr>> {
-        let names: std::collections::BTreeSet<String> = level
+        let names: Vec<String> = level
             .scripts()
             .into_iter()
             .flat_map(|library| library.dialogues())
@@ -459,14 +496,16 @@ impl Installer {
             })
             .map(|name| name.to_ascii_lowercase())
             .filter(|name| !name.is_empty())
-            .collect();
-        names
+            .collect::<std::collections::BTreeSet<String>>()
             .into_iter()
-            .filter_map(|name| {
-                let model = viewer::model(resolver, &name).ok()??;
-                Some((name, std::sync::Arc::new(model)))
-            })
-            .collect()
+            .collect();
+        viewer::par_map(&names, |name| {
+            let model = viewer::model_arc(resolver, name).ok()??;
+            Some((name.clone(), model))
+        })
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     /// `module`'s entry area as a scene, with its sound read, and how long
@@ -527,10 +566,41 @@ impl Installer {
             })
     }
 
+    /// The hint the loading screen shows for `module`, and `ask` moved on.
+    /// A module the party has been to shows a story hint and any other a
+    /// gameplay hint. Each kind goes down its column one row for each
+    /// loading screen, and starts over at the first row once the next row
+    /// has no value. KOTOR 1 keeps one story counter and takes its hints
+    /// from `loadscreenhints.2da`. KOTOR 2 keeps one for each planet, the
+    /// digit its module's name starts with, and takes them from
+    /// `loadstoryhints.2da`.
+    fn hint(&self, module: &str, ask: &mut HintAsk) -> Option<String> {
+        let base = self.install.base().ok()?;
+        let strref = if !ask.visited {
+            let table = base.two_da("loadscreenhints")?;
+            let cell = |row| table.int(row, "gameplayhint");
+            Hints::take_row(&mut ask.hints.gameplay, cell)
+        } else if self.game == Game::Kotor1 {
+            let table = base.two_da("loadscreenhints")?;
+            let cell = |row| table.int(row, "storyhint");
+            Hints::take_row(&mut ask.hints.story[0], cell)
+        } else {
+            let table = base.two_da("loadstoryhints")?;
+            let planet = module.bytes().next()?.wrapping_sub(b'0');
+            let area = |row| table.int(row, "areanumber");
+            let hint = |row| table.int(row, "storyhint");
+            let next = ask.hints.story.get_mut(usize::from(planet))?;
+            Hints::take_planet_row(next, planet, table.cells.len(), area, hint)
+        };
+        self.text(u32::try_from(strref?).ok()?)
+    }
+
     /// What the loading screen shows for `module`: its image (reone's
     /// `load_<module>`, else the area's `loadscreens.2da` row), the bar's
-    /// fill (`loadscreen.gui`'s `bluefill`), the area's name.
-    pub fn loading_screen(&self, module: &str) -> LoadingScreen {
+    /// fill (`loadscreen.gui`'s `bluefill`), and the hint under "Loading". A
+    /// module with no `load_<module>` image and no hint shows the area's
+    /// name there.
+    pub fn loading_screen(&self, module: &str, ask: Option<&mut HintAsk>) -> LoadingScreen {
         let global = self.install.base().ok();
         let bar = global.and_then(|resolver| viewer::texture(resolver, "bluefill"));
         let name = format!("load_{module}");
@@ -539,7 +609,7 @@ impl Installer {
                 image: Some(image),
                 name: Some(name),
                 bar,
-                title: None,
+                title: ask.and_then(|ask| self.hint(module, ask)),
             };
         }
         let Ok(resolver) = self.resolver(module) else {
@@ -563,9 +633,10 @@ impl Installer {
                 .resref(row as usize, "bmpresref")?;
             Some((viewer::texture(&resolver, &name)?, name))
         });
-        let title = area
-            .and_then(|area| area.name_strref)
-            .and_then(|strref| self.text(strref));
+        let title = ask.and_then(|ask| self.hint(module, ask)).or_else(|| {
+            area.and_then(|area| area.name_strref)
+                .and_then(|strref| self.text(strref))
+        });
         let (image, name) = found.unzip();
         LoadingScreen {
             image,

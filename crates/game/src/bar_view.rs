@@ -19,6 +19,8 @@
 //!   so the character stands still while it sets the mine.
 //! - A feat attack is chosen for the weapon in hand on the press
 //!   (`Action::Feat`).
+//! - A device, such as the Sonic Emitter, is used on the character itself
+//!   on the press, as the inventory's Use button uses it (`device_use`).
 //!
 //! A slot's Force power or mine pressed while the character is busy, or
 //! while uses from the power wheel wait, joins the wheel's queue of uses
@@ -37,6 +39,7 @@ use sim::combat::bar::{self, Content, Rules, SLOTS};
 use sim::combat::items::{Readied, Shelf};
 use sim::combat::picks::Picks;
 use sim::combat::{Fighter, Sheet, force};
+use sim::inventory::Device;
 use sim::{Seat, SimId, Snapshot};
 
 use crate::loot::Outgoing;
@@ -52,6 +55,8 @@ pub struct BarUse {
     pub force: Option<u16>,
     /// The button bits the slot in use holds down (`sim::input::buttons`).
     pub buttons: u16,
+    /// The hold bits the slot in use holds down (`sim::holds`).
+    pub holds: u8,
     /// The actions the slot in use sends this frame.
     pub actions: Vec<Action>,
     /// The slot in use, from 0, whether or not the character can use what
@@ -81,7 +86,17 @@ pub struct Means<'a> {
     pub choices: Vec<u16>,
     /// What the character can put on the bar now (`bar::assignable`).
     pub assignable: Vec<Content>,
+    /// The devices the party carries (`sim::inventory::devices`). A device's
+    /// slot uses the item named here.
+    pub devices: Vec<Device>,
     pub now_ms: u64,
+}
+
+impl Means<'_> {
+    /// The device the party carries that casts `spells.2da` row `row`.
+    pub fn device(&self, row: u16) -> Option<&Device> {
+        self.devices.iter().find(|device| device.row == row)
+    }
 }
 
 /// Whether the character has the Force points to start the power that
@@ -130,37 +145,64 @@ pub(crate) fn with_bar_of<R>(
     level: &sim::Level,
     run: impl FnOnce(&Means, &Rules) -> R,
 ) -> Option<R> {
-    let sheet = crate::cast::worn_sheet(snapshot, body, level);
+    let mut sheet = crate::cast::worn_sheet(snapshot, body, level);
     let fighter = body.fighter.as_ref()?;
     let library = level.scripts().map(|library| &**library);
+    let persona = match body.kind {
+        sim::Kind::Avatar(seat) => sim::persona::of(&snapshot.personas, seat),
+        _ => None,
+    };
+    let instances = sim::Instances::in_snapshot(level, snapshot);
+    let data = instances.of_entity(body);
+    let hands_locked = sim::script::body_hands_locked(library, fighter.look, data, persona);
+    if hands_locked {
+        sheet.items = Default::default();
+    }
     let mines =
         library.is_some_and(|library| sim::traps::party_has_kit(&snapshot.goods, library.items()));
-    let cost = |row| level.module()?.power_cost(row, &sheet, true, body.position);
+    let devices = library.map_or(Vec::new(), |library| {
+        let rows = |row| library.item_row(row);
+        sim::inventory::devices(&snapshot.goods, library.items(), sheet.race, rows)
+    });
+    let device_rows: Vec<u16> = devices.iter().map(|device| device.row).collect();
+    let shapes = force::Shapes::of(library);
+    let cost = |row| {
+        level
+            .module()?
+            .power_cost(row, &sheet, true, body.position, shapes)
+    };
     let barred = |row| {
         level
             .module()
             .is_some_and(|module| module.power_barred(row, sheet.gear.force_items))
     };
-    Some(Rules::with(library, mines, |rules| {
-        let means = Means {
-            sheet,
-            fighter,
-            me: body.id,
-            cost: &cost,
-            barred: &barred,
-            choices: force::choices(&sheet.powers, library),
-            assignable: bar::assignable(&sheet, rules),
-            now_ms: snapshot.time_ms,
-        };
-        run(&means, rules)
-    }))
+    Some(Rules::with(
+        level.game(),
+        library,
+        (mines, &device_rows),
+        |rules| {
+            let means = Means {
+                sheet,
+                fighter,
+                me: body.id,
+                cost: &cost,
+                barred: &barred,
+                choices: force::choices(&force::known_powers(&sheet), library),
+                assignable: bar::assignable(&sheet, rules),
+                devices,
+                now_ms: snapshot.time_ms,
+            };
+            run(&means, rules)
+        },
+    ))
 }
 
 /// Whether the character can use `content` now. A power must be one it can
 /// cast, and not one the items it wears bar (`Means::barred`). Its cost is
 /// left to the sim (`payable`). An item kind must have
 /// an item left that the sim's key would use. A feat attack must be known
-/// and fit the weapon in hand. Mines need a mine kit and a rank in
+/// and fit the weapon in hand. With a single blade in hand, a melee feat
+/// attack fits and switches the blade to its style. Mines need a mine kit and a rank in
 /// Demolitions. Stealth mode needs a stealth field generator and a rank in
 /// Stealth (`bar::assignable`).
 pub fn usable(content: Content, means: &Means) -> bool {
@@ -171,26 +213,56 @@ pub fn usable(content: Content, means: &Means) -> bool {
         }
         Content::Item(shelf) => fighter.pack.keyed(sheet, shelf, means.now_ms).is_some(),
         // A double-bladed weapon with one blade lit fights as a single
-        // blade, which has no feat attack to choose.
+        // blade, but keeps the double-bladed weapon's feat choice, which it
+        // cannot use then. Shield Breaker applies to any non-ranged strike.
+        Content::Feat(sim::combat::bar::FeatLine::ShieldBreaker) => {
+            let line = sim::combat::bar::FeatLine::ShieldBreaker;
+            line.known(sheet).is_some() && line.fits(sheet, fighter.hand)
+        }
         Content::Feat(line) => {
             !fighter.saber.second_off
                 && line.known(sheet).is_some()
                 && line.fits(sheet, fighter.hand)
         }
         Content::Mine | Content::Stealth => means.assignable.contains(&content),
+        Content::Device(row) => means.device(row).is_some(),
     }
 }
 
+/// What pressing a slot that holds `content` sends when `content` is a
+/// device: its item used by the character on itself, as the inventory's
+/// Use button would. The host refuses a use the player may not make, as it
+/// refuses one from the inventory. Any other content, or a key that is only
+/// held, sends nothing here (`slot_use`).
+pub fn device_use(content: Content, means: &Means, pressed: bool) -> Option<Action> {
+    let Content::Device(row) = content else {
+        return None;
+    };
+    let device = means.device(row).filter(|_| pressed)?;
+    Some(Action::UseItem {
+        who: means.me.0,
+        item: device.item,
+        target: means.me.0,
+    })
+}
+
 /// Whether the slot holding `content` shows as on: the feat attack the
-/// weapon in hand uses now (a gun's first known line too), stealth mode
-/// while the character is in stealth, or the grenades while the character
-/// has a grenade readied.
+/// weapon in hand uses now (a gun's first known line too), the feat attack
+/// whose style a single blade fights in or will switch to
+/// (`Picks::switches_to`), stealth mode while the character is in stealth,
+/// or the grenades while the character has a grenade readied.
 pub fn lit(content: Content, sheet: &Sheet, fighter: &Fighter) -> bool {
     match content {
-        Content::Feat(line) => Picks::in_use(sheet, fighter.hand) == Some(line),
+        Content::Feat(sim::combat::bar::FeatLine::ShieldBreaker) => fighter.shield_breaker,
+        Content::Feat(line) => {
+            let saber = &fighter.saber;
+            Picks::in_use(sheet, fighter.hand) == Some(line)
+                || Picks::switches_to(sheet, fighter.hand, line)
+                    .is_some_and(|style| saber.queued.or(saber.style) == Some(style))
+        }
         Content::Stealth => fighter.covert.stealth,
         Content::Item(Shelf::Grenade) => fighter.pack.readied == Readied::On,
-        Content::Power(_) | Content::Item(_) | Content::Mine => false,
+        Content::Power(_) | Content::Item(_) | Content::Mine | Content::Device(_) => false,
     }
 }
 
@@ -250,7 +322,10 @@ pub fn slot_use(
                 out.actions.push(Action::Grenade(GrenadeOrder::Toggle));
             }
         }
-        Content::Item(shelf) => out.buttons = shelf.button(),
+        Content::Item(shelf) => {
+            out.buttons = shelf.button();
+            out.holds = shelf.holds();
+        }
         // The sim lays a mine and turns stealth on or off as its button
         // goes down (`world::covert`), so the button is held with the key.
         Content::Mine => {
@@ -263,8 +338,100 @@ pub fn slot_use(
                 out.actions.push(Action::Feat { hand, line });
             }
         }
+        // The item a device's slot uses is known only to the bar's caller
+        // (`device_use`).
+        Content::Device(_) => {}
     }
     out
+}
+
+/// Looks up a `spells.2da` row by its label (case-insensitive) on `level`.
+pub fn power_row_by_label(level: &sim::Level, label: &str) -> Option<u16> {
+    level
+        .scripts()?
+        .power_labels()
+        .iter()
+        .find(|(_, l)| l.eq_ignore_ascii_case(label))
+        .map(|(row, _)| *row)
+}
+
+/// Evaluates a mod `cast` input key (`[inputs.<id>]`, `kind = "cast"`) for
+/// `power_label`, running the same path as an action bar slot holding that
+/// power (`slot_use`), including queuing onto the power wheel while the
+/// character is busy or uses are already waiting (`waiting`).
+#[allow(clippy::too_many_arguments)]
+pub fn mod_cast_step(
+    snapshot: &Snapshot,
+    seat: Seat,
+    level: &sim::Level,
+    power_label: &str,
+    foe: Option<u32>,
+    pressed: bool,
+    held: bool,
+    waiting: bool,
+) -> Option<Result<BarUse, crate::wheel_view::Due>> {
+    let row = power_row_by_label(level, power_label)?;
+    let content = Content::Power(row);
+    with_bar(snapshot, seat, level, |means, rules| {
+        let target = cast_target(rules, content, foe, means.me.0);
+        let usable = usable(content, means);
+        let busy = !crate::wheel_view::ready(content, means.fighter, means.now_ms);
+        let shapes = sim::combat::force::Shapes::of(rules.library);
+        if pressed && usable && queues(content, shapes) && (waiting || busy) {
+            return Err(crate::wheel_view::Due::new(content, means, target, None));
+        }
+        let hand = means.fighter.hand;
+        Ok(slot_use(
+            content,
+            &means.choices,
+            usable,
+            pressed,
+            held,
+            hand,
+            target,
+        ))
+    })
+}
+
+/// Evaluates a mod `cast` input key (`[inputs.<id>]`, `kind = "cast"`) for
+/// `power_label`, running the same path as an action bar slot holding that
+/// power (`slot_use`). Returns `None` if `power_label` is not in `spells.2da`
+/// or `seat` has no living fighter body.
+pub fn mod_cast_use(
+    snapshot: &Snapshot,
+    seat: Seat,
+    level: &sim::Level,
+    power_label: &str,
+    foe: Option<u32>,
+    pressed: bool,
+    held: bool,
+) -> Option<BarUse> {
+    mod_cast_step(
+        snapshot,
+        seat,
+        level,
+        power_label,
+        foe,
+        pressed,
+        held,
+        false,
+    )
+    .and_then(Result::ok)
+}
+
+/// Merges `added` into `into` without dropping a previously set force power,
+/// buttons, or holds (for example when a mod cast key and an action bar slot
+/// are active on the same frame).
+pub fn merge_bar_use(into: &mut BarUse, added: BarUse, slot: Option<usize>, still: bool) {
+    if let Some(slot) = slot {
+        into.held = Some(slot);
+    }
+    into.still = still || into.still || added.still;
+    if into.force.is_none() {
+        into.force = added.force;
+    }
+    into.buttons |= added.buttons;
+    into.holds |= added.holds;
 }
 
 /// The slot in use this frame: `was` while its key stays held, else the
@@ -329,7 +496,11 @@ impl Plugin for BarViewPlugin {
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn use_bar(
-    actions: Option<Res<Actions>>,
+    (actions, mod_actions, mod_keys): (
+        Option<Res<Actions>>,
+        Option<Res<crate::pad::ModActions>>,
+        Option<Res<crate::settings::ModKeyMap>>,
+    ),
     (replies, showing, ui): (
         Option<Res<crate::dialogue_view::ReplyInput>>,
         Option<Res<crate::movie_view::Showing>>,
@@ -346,10 +517,11 @@ fn use_bar(
     ),
     mut outgoing: Option<ResMut<Outgoing>>,
     mut bar_use: ResMut<BarUse>,
-    (mut was, mut kept, mut watched, mut queued): (
+    (mut was, mut kept, mut watched, mut queued, mut queued_mod): (
         Local<Option<usize>>,
         Local<u64>,
         Local<bool>,
+        Local<Option<usize>>,
         Local<Option<usize>>,
     ),
 ) {
@@ -387,6 +559,69 @@ fn use_bar(
     };
     let busy = crate::pick_view::busy(ui.as_deref(), replies.as_deref(), showing.as_deref());
     let closed = busy || wheel.as_ref().is_some_and(|wheel| wheel.open);
+    // Mod action & cast keys (`[inputs.<id>]`) while play has the keys.
+    if !closed
+        && let (Some(mod_actions), Some(mod_keys)) = (mod_actions.as_deref(), mod_keys.as_deref())
+    {
+        for &idx in &mod_actions.pressed {
+            if let Some((entry, _)) = mod_keys.entries.get(idx)
+                && let session::mod_hooks::ResolvedModInputKind::Action { tag, .. } = entry.kind
+                && let Some(outgoing) = outgoing.as_mut()
+            {
+                outgoing.0.push(Action::Mod {
+                    mod_index: entry.mod_index,
+                    tag,
+                    payload: Vec::new(),
+                });
+            }
+        }
+        if let (Some(presented), Some(own), Some(swap)) =
+            (presented.as_ref(), own.as_ref(), swap.as_ref())
+        {
+            // A mod cast key whose press joined the queue does nothing more while held.
+            *queued_mod = queued_mod
+                .filter(|idx| mod_actions.held.contains(idx) && !mod_actions.pressed.contains(idx));
+            let snapshot = presented.0.current();
+            let target_foe = foe(targeted.as_deref(), snapshot);
+            for &idx in &mod_actions.held {
+                if *queued_mod == Some(idx) {
+                    continue;
+                }
+                let Some((entry, _)) = mod_keys.entries.get(idx) else {
+                    continue;
+                };
+                let session::mod_hooks::ResolvedModInputKind::Cast { power } = &entry.kind else {
+                    continue;
+                };
+                let pressed = mod_actions.pressed.contains(&idx);
+                let waiting = wheel.as_ref().is_some_and(|wheel| wheel.queued());
+                match mod_cast_step(
+                    snapshot,
+                    own.0,
+                    &swap.level,
+                    power,
+                    target_foe,
+                    pressed,
+                    true,
+                    waiting,
+                ) {
+                    Some(Ok(used)) => {
+                        if let Some(outgoing) = outgoing.as_mut() {
+                            outgoing.0.extend(used.actions.iter().cloned());
+                        }
+                        merge_bar_use(&mut bar_use, used, None, false);
+                    }
+                    Some(Err(due)) => {
+                        if let Some(wheel) = wheel.as_mut() {
+                            wheel.queue(due);
+                            *queued_mod = Some(idx);
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
     let (held, pressed) = held_back(closed, &mut kept, &actions);
     let taken = step(&mut was, held, pressed);
     // A slot whose press joined the queue does nothing more while its key
@@ -407,7 +642,7 @@ fn use_bar(
         // The droid's stim dart is its kit's third button, read as the
         // medpac button (`sim::remote`).
         if slot == 0 {
-            bar_use.buttons = buttons::MEDPAC;
+            bar_use.buttons |= buttons::MEDPAC;
         }
         return;
     }
@@ -418,21 +653,16 @@ fn use_bar(
         let target = cast_target(rules, content, foe, means.me.0);
         let usable = usable(content, means);
         let busy = !crate::wheel_view::ready(content, means.fighter, means.now_ms);
-        if pressed && usable && queues(content) && (waiting || busy) {
+        let shapes = sim::combat::force::Shapes::of(rules.library);
+        if pressed && usable && queues(content, shapes) && (waiting || busy) {
             return Some(Err(crate::wheel_view::Due::new(
                 content, means, target, None,
             )));
         }
         let hand = means.fighter.hand;
-        Some(Ok(slot_use(
-            content,
-            &means.choices,
-            usable,
-            pressed,
-            true,
-            hand,
-            target,
-        )))
+        let mut used = slot_use(content, &means.choices, usable, pressed, true, hand, target);
+        used.actions.extend(device_use(content, means, pressed));
+        Some(Ok(used))
     });
     let used = match used.flatten() {
         Some(Ok(used)) => used,
@@ -448,19 +678,31 @@ fn use_bar(
     if let Some(outgoing) = outgoing.as_mut() {
         outgoing.0.extend(used.actions.iter().cloned());
     }
-    *bar_use = BarUse {
-        held: Some(slot),
-        still: still || used.still,
-        ..used
-    };
+    merge_bar_use(&mut bar_use, used, Some(slot), still);
 }
 
 /// Whether a slot's press of `content` joins the power wheel's queue of
-/// uses while the character is busy or uses wait there: a Force power or a
-/// mine. Items stay with the item picker (`pick_view`), which reads their
-/// keys itself.
-fn queues(content: Content) -> bool {
-    matches!(content, Content::Power(_) | Content::Mine)
+/// uses while the character is busy or uses wait there: a non-channeled
+/// Force power or a mine. Channeled powers (`Power::Lightning`,
+/// `Power::Drain`, `Power::Grip`) keep feeding `FORCE_POWER` while their
+/// bar key is held so they start as soon as the hand clears and continue
+/// channeling seamlessly; items stay with the item picker (`pick_view`),
+/// which reads their keys itself. `shapes` says which power each row casts
+/// as.
+fn queues(content: Content, shapes: &sim::combat::force::Shapes) -> bool {
+    match content {
+        Content::Power(row) => !matches!(
+            shapes.of_row(row),
+            Some((
+                sim::combat::force::Power::Lightning
+                    | sim::combat::force::Power::Drain
+                    | sim::combat::force::Power::Grip,
+                _,
+            ))
+        ),
+        Content::Mine => true,
+        _ => false,
+    }
 }
 
 /// The bar's rules, no window (`kjk sim probes`, group "action_bar").
@@ -472,9 +714,11 @@ pub mod probes {
     use bevy::input::keyboard::KeyCode;
     use sim::combat::bar::FeatLine;
     use sim::combat::items::Shelf;
+    use sim::combat::saber::Style;
     use sim::combat::sheet::feats;
     use sim::combat::spells::{
-        FORCE_POWER_FORCE_PUSH as PUSH, FORCE_POWER_HEAL as HEAL,
+        FORCE_POWER_DEATH_FIELD as DEATH_FIELD, FORCE_POWER_FORCE_PUSH as PUSH,
+        FORCE_POWER_FORCE_STORM as STORM, FORCE_POWER_HEAL as HEAL, FORCE_POWER_KILL as KILL,
         FORCE_POWER_LIGHTNING as LIGHTNING, FORCE_POWER_SPEED_BURST as SPEED,
     };
     use sim::probe::{Checks, check};
@@ -485,12 +729,17 @@ pub mod probes {
             ("unusable slots do nothing", unusable()),
             ("first held wins", first_held_wins()),
             ("lit slots", lit_slots()),
+            ("single blade feat buttons", single_blade_feats()),
             ("usable slots", usable_slots()),
             ("powers the armour bars", barred_powers()),
             ("reply keys use no slot", reply_keys()),
             ("conversation keys", talk_keys()),
             ("wheel keys use no slot", wheel_keys()),
             ("held powers ignore the start cost", held_powers()),
+            (
+                "channeled powers bypass the queue",
+                channeled_powers_bypass_queue(),
+            ),
             ("Force Pull reads Force Push", pull_reads_push()),
             (
                 "power descriptions quote the rulebook",
@@ -908,18 +1157,24 @@ pub mod probes {
         (cost, barred): (Cost<'_>, &dyn Fn(u16) -> bool),
         run: impl FnOnce(&Means) -> R,
     ) -> R {
-        Rules::with(None, false, |rules| {
-            run(&Means {
-                sheet,
-                fighter,
-                me: SimId(ME),
-                cost,
-                barred,
-                choices: force::choices(&sheet.powers, None),
-                assignable: bar::assignable(&sheet, rules),
-                now_ms: 0,
-            })
-        })
+        Rules::with(
+            sim::combat::passive::Game::K1,
+            None,
+            (false, &[]),
+            |rules| {
+                run(&Means {
+                    sheet,
+                    fighter,
+                    me: SimId(ME),
+                    cost,
+                    barred,
+                    choices: force::choices(&sheet.powers, None),
+                    assignable: bar::assignable(&sheet, rules),
+                    devices: Vec::new(),
+                    now_ms: 0,
+                })
+            },
+        )
     }
 
     /// Pull has no `spells.2da` row of its own and uses Push's. The HUD dims
@@ -944,14 +1199,14 @@ pub mod probes {
         let stack = ui::screen::Stack::new(ui::screens::open);
         let mut gui = crate::ui_view::Ui::new(stack, Some(assets), Default::default(), true);
         let chosen = crate::hud::Chosen::default();
-        let name = crate::hud::bar_name(
-            &mut gui,
-            Content::Power(force::PULL),
-            &sheet,
-            (&chosen, None),
-        );
+        let stock = crate::hud::Stock {
+            chosen: &chosen,
+            mine: None,
+            devices: &[],
+        };
+        let name = crate::hud::bar_name(&mut gui, Content::Power(force::PULL), &sheet, stock);
         let told = |gui: &mut crate::ui_view::Ui, row| {
-            crate::hud::bar_description(gui, Content::Power(row), &sheet, &chosen)
+            crate::hud::bar_description(gui, Content::Power(row), &sheet, stock)
         };
         let (pull, push) = (told(&mut gui, force::PULL), told(&mut gui, PUSH));
         check(
@@ -966,10 +1221,11 @@ pub mod probes {
     }
 
     /// The bar setup screen's description of Stun and of Stasis goes on
-    /// with the rulebook's lines, as the abilities page's does. The line on
-    /// the longest a stun lasts is among them, so the player reads the time
-    /// the game plays by beside the time KOTOR's own description gives
-    /// (Discord report, 2026-11-17). Needs KOTOR's install.
+    /// with the rulebook's lines, as the abilities page's does. The
+    /// paragraph on stuns and holds (`force.crowd`), which says the longest a
+    /// hold lasts, is among them, so the player reads the time the game plays
+    /// by beside the time KOTOR's own description gives (Discord report,
+    /// 2026-11-17). Needs KOTOR's install.
     fn rulebook_in_descriptions() -> Result<String, String> {
         use sim::combat::spells::{FORCE_POWER_STASIS as STASIS, FORCE_POWER_STUN as STUN};
         let discovery = crate::discover();
@@ -977,7 +1233,7 @@ pub mod probes {
             return check(true, "k1: no install".into());
         };
         let longest = rules::applying("spell:FORCE_POWER_STUN")
-            .find(|entry| entry.path == "force.crowd.hold_ms")
+            .find(|entry| entry.path == "force.crowd")
             .map(|entry| {
                 entry
                     .summary
@@ -985,15 +1241,22 @@ pub mod probes {
                     .collect::<Vec<_>>()
                     .join(" ")
             })
-            .ok_or("the rulebook has no maximum stun time for Stun")?;
+            .ok_or("the rulebook has no paragraph on how long Stun holds")?;
         let stack = ui::screen::Stack::new(ui::screens::open);
         let mut gui = crate::ui_view::Ui::new(stack, Some(assets), Default::default(), true);
         let (sheet, _) = soldier();
         let chosen = crate::hud::Chosen::default();
+        let stock = crate::hud::Stock {
+            chosen: &chosen,
+            mine: None,
+            devices: &[],
+        };
+        // The description is in the talk table's encoding, as the game's
+        // fonts draw it (the paragraph's "90°" one byte there).
+        let quoted = crate::rulebook_text::game_bytes(&longest);
         let quotes = [STUN, STASIS].map(|row| {
-            let told = crate::hud::bar_description(&mut gui, Content::Power(row), &sheet, &chosen);
-            told.windows(longest.len())
-                .any(|part| part == longest.as_bytes())
+            let told = crate::hud::bar_description(&mut gui, Content::Power(row), &sheet, stock);
+            told.windows(quoted.len()).any(|part| part == quoted)
         });
         check(
             quotes == [true, true],
@@ -1013,6 +1276,7 @@ pub mod probes {
         BarUse {
             force,
             buttons,
+            holds: 0,
             actions,
             held: None,
             // A mine being laid keeps the character still.
@@ -1032,10 +1296,15 @@ pub mod probes {
             Content::Power(row) if listed => &[row],
             _ => &[],
         };
-        Rules::with(None, false, |rules| {
-            let target = cast_target(rules, content, foe, ME);
-            slot_use(content, choices, usable, keys.0, keys.1, HAND, target)
-        })
+        Rules::with(
+            sim::combat::passive::Game::K1,
+            None,
+            (false, &[]),
+            |rules| {
+                let target = cast_target(rules, content, foe, ME);
+                slot_use(content, choices, usable, keys.0, keys.1, HAND, target)
+            },
+        )
     }
 
     fn slot_uses() -> Result<String, String> {
@@ -1178,7 +1447,7 @@ pub mod probes {
             ),
         ];
         // Grenades are readied by their press (the cases above). Every
-        // other kind of item holds its button down while the key is held.
+        // other kind of item holds its buttons or hold bits down while held.
         cases.extend(
             Shelf::ALL
                 .into_iter()
@@ -1191,7 +1460,10 @@ pub mod probes {
                         false,
                         true,
                         None,
-                        uses(None, shelf.button(), vec![]),
+                        BarUse {
+                            holds: shelf.holds(),
+                            ..uses(None, shelf.button(), vec![])
+                        },
                     )
                 }),
         );
@@ -1214,13 +1486,14 @@ pub mod probes {
     }
 
     /// Every kind of content.
-    const CONTENTS: [(Content, bool); 9] = [
+    const CONTENTS: [(Content, bool); 10] = [
         (Content::Power(PUSH), true),
         (Content::Power(HEAL), false),
         (Content::Item(Shelf::Medpac), false),
         (Content::Item(Shelf::Stim), false),
         (Content::Item(Shelf::Shield), false),
         (Content::Item(Shelf::Grenade), false),
+        (Content::Item(Shelf::Launcher), false),
         (Content::Mine, false),
         (Content::Stealth, false),
         (Content::Feat(FeatLine::PowerAttack), false),
@@ -1303,6 +1576,61 @@ pub mod probes {
         )
     }
 
+    /// The soldier with every melee feat attack and `blades` lightsabers in
+    /// hand, fighting in `style`, with `queued` waiting.
+    fn swordsman(blades: usize, style: Style, queued: Option<Style>) -> (Sheet, Fighter) {
+        use sim::combat::sheet::{Delivery, SaberShape};
+        let (mut sheet, mut fighter) = soldier();
+        let mut weapon = sheet.main_weapon();
+        weapon.delivery = Delivery::Saber(SaberShape::Single);
+        sheet.weapons = [Some(weapon), (blades > 1).then_some(weapon)];
+        sheet.feats = [
+            feats::FLURRY[0],
+            feats::CRITICAL_STRIKE[0],
+            feats::POWER_ATTACK[0],
+        ]
+        .into_iter()
+        .fold(sheet.feats, |known, row| known.with(row));
+        fighter.saber.style = Some(style);
+        fighter.saber.queued = queued;
+        (sheet, fighter)
+    }
+
+    /// With one lightsaber in hand, the three melee feat attacks are usable,
+    /// and the one whose style the blade fights in shows as on. A style
+    /// waiting for the weapon timer shows its feat attack as on instead.
+    /// With two lightsabers, no feat attack shows as on before one is
+    /// chosen, whatever the style.
+    fn single_blade_feats() -> Result<String, String> {
+        let melee = [
+            FeatLine::Flurry,
+            FeatLine::CriticalStrike,
+            FeatLine::PowerAttack,
+        ];
+        let seen = |(sheet, fighter): (Sheet, Fighter)| {
+            let usable = with_means(sheet, &fighter, &|_| None, |means| {
+                melee.map(|line| usable(Content::Feat(line), means))
+            });
+            (
+                usable,
+                melee.map(|line| lit(Content::Feat(line), &sheet, &fighter)),
+            )
+        };
+        let fast = seen(swordsman(1, Style::Fast, None));
+        let switching = seen(swordsman(1, Style::Fast, Some(Style::Strong)));
+        let pair = seen(swordsman(2, Style::Dual, None));
+        let all = [true; 3];
+        check(
+            fast == (all, [true, false, false])
+                && switching == (all, [false, false, true])
+                && pair == (all, [false; 3]),
+            format!(
+                "usable and on for Flurry, Critical Strike, Power Attack: fast style {fast:?}, \
+                 strong style queued {switching:?}, two blades {pair:?}"
+            ),
+        )
+    }
+
     /// The soldier, with none of its items left, can use its pistol's feat
     /// attack. It cannot use a melee feat attack, a power it does not know,
     /// mines without a kit, stealth mode without a stealth field generator,
@@ -1352,6 +1680,27 @@ pub mod probes {
         check(
             seen == [true, false, false, false, false, false],
             format!("Power Blast, Power Attack, Push, mines, stealth, medpacs: {seen:?}"),
+        )
+    }
+
+    fn channeled_powers_bypass_queue() -> Result<String, String> {
+        let none = sim::combat::force::Shapes::none();
+        let bypass = [STORM, LIGHTNING, DEATH_FIELD, KILL]
+            .into_iter()
+            .map(|row| (row, queues(Content::Power(row), none)))
+            .collect::<Vec<_>>();
+        let queued = [
+            Content::Power(PUSH),
+            Content::Power(HEAL),
+            Content::Power(SPEED),
+            Content::Mine,
+        ]
+        .into_iter()
+        .map(|content| queues(content, none))
+        .collect::<Vec<_>>();
+        check(
+            bypass.iter().all(|&(_, q)| !q) && queued.iter().all(|&q| q),
+            format!("channeled {bypass:?}, queued {queued:?}"),
         )
     }
 }

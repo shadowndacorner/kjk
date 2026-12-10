@@ -42,8 +42,8 @@ pub(in crate::script) fn advance(step: &mut Step) {
             step.mark(seat, answer.by, nth);
         }
     }
-    let (pcs, lent) = (view.pcs(&step.state.party), step.lent());
-    let pc = |id: ObjectId| party_pc(&pcs, lent, id);
+    let (mains, lent) = (view.main_characters(&step.state.party), step.lent());
+    let pc = |id: ObjectId| party_pc(&mains, lent, id);
     // The first answer wins: in seat order, one a conversation a step. A
     // leave is each seat's own, whoever answered.
     let mut answered = Vec::new();
@@ -63,8 +63,23 @@ pub(in crate::script) fn advance(step: &mut Step) {
         if answered.contains(&id) {
             continue;
         }
+        // A reply shown before it runs takes no other answer (issue 637).
+        // Any player in the conversation skips it once it has shown for
+        // `SKIP_AFTER_MS`, its lines skippable or not: it has no voice and
+        // shows only for the other players.
+        let skip_after_ms = step.book.dialogue.lines.skip_after_ms;
+        if let Some(chosen) = c.chosen {
+            if answer.pick == Pick::Skip
+                && answer.by != ObjectId::INVALID
+                && now >= chosen.from_ms + skip_after_ms
+            {
+                answered.push(id);
+                step.run_chosen(id);
+            }
+            continue;
+        }
         let library = step.library;
-        let skippable = now >= c.shown_ms + SKIP_AFTER_MS
+        let skippable = now >= c.shown_ms + skip_after_ms
             && library
                 .dialogue(&c.dialog)
                 .is_some_and(|dlg| skippable(dlg, c.entry));
@@ -72,7 +87,7 @@ pub(in crate::script) fn advance(step: &mut Step) {
         // played, `offer_replies`); another once the replies are up
         // (one sent for the line before, arriving late, takes nothing).
         let may =
-            own || (answer.by != ObjectId::INVALID && waiting && now >= c.shown_ms + SKIP_AFTER_MS);
+            own || (answer.by != ObjectId::INVALID && waiting && now >= c.shown_ms + skip_after_ms);
         match answer.pick {
             Pick::Reply(nth) => {
                 let Some(&reply) = c.replies.get(usize::from(nth)) else {
@@ -83,13 +98,13 @@ pub(in crate::script) fn advance(step: &mut Step) {
                 let moves = || {
                     library
                         .dialogue(&c.dialog)
-                        .is_some_and(|dlg| story(library, dlg, reply))
+                        .is_some_and(|dlg| story_with_rules(library, dlg, reply, step.book))
                 };
                 if !auto && may {
                     if pc(answer.by) || !moves() {
                         answered.push(id);
                         step.state.talk.conversations[at].asker = answer.by;
-                        step.pick(id, usize::from(nth));
+                        step.choose(id, usize::from(nth), answer.by);
                         continue;
                     }
                     let stands = std::iter::once(&c.listener).chain(&c.joined);
@@ -107,6 +122,31 @@ pub(in crate::script) fn advance(step: &mut Step) {
             }
             _ => {}
         }
+    }
+    // A reply shown before it runs runs once its time is over (issue 637).
+    let shown: Vec<u32> = (step.state.talk.conversations.iter())
+        .filter(|c| c.chosen.is_some_and(|chosen| now >= chosen.until_ms))
+        .map(|c| c.id)
+        .collect();
+    for id in shown {
+        step.run_chosen(id);
+    }
+    let ready: Vec<(u32, u32)> = step
+        .state
+        .talk
+        .pending_entry
+        .iter()
+        .filter(|(id, _)| {
+            step.state
+                .talk
+                .index(**id)
+                .is_some_and(|at| !step.state.talk.conversations[at].on_hold())
+        })
+        .map(|(&id, &entry)| (id, entry))
+        .collect();
+    for (id, entry) in ready {
+        step.state.talk.pending_entry.remove(&id);
+        step.show(id, entry);
     }
     let due: Vec<u32> = step
         .state
@@ -186,20 +226,20 @@ impl Step<'_> {
     /// it ends (Taris's Sith base, `tar09_trap_dlg`). A bolt in flight
     /// still lands. One not commandable keeps its own; a script's
     /// `CutsceneAttack` blows are no action. A co-op guest's private
-    /// conversation, holding no world, holds no one. The player is the
-    /// character it controls: a companion it leads with is the player of a
-    /// conversation a script started with `GetFirstPC()`, as Darth Bandon's
-    /// on Manaan (`k_pman_survivex`).
+    /// conversation, holding no world, holds no one. A conversation a
+    /// script starts with `GetFirstPC()`, the main character, holds the
+    /// hostiles even while a companion leads, as Darth Bandon's on Manaan
+    /// does (`k_pman_survivex`).
     fn hold_hostiles(&mut self) {
         let view = self.view;
         if !view.held {
             return;
         }
-        let pcs = view.pcs(&self.state.party);
+        let mains = view.main_characters(&self.state.party);
         let led = crate::world::lent(&self.state.party).map(|body| ObjectId(body.0));
-        let Some(player) = (self.state.talk.conversations.iter())
+        let Some(speaker_faction) = (self.state.talk.conversations.iter())
             .map(|c| c.pc)
-            .find(|pc| pcs.contains(pc) || led == Some(*pc))
+            .find(|pc| mains.contains(pc) || led == Some(*pc))
             .and_then(|pc| self.out.faction(view, pc))
         else {
             return;
@@ -209,12 +249,12 @@ impl Step<'_> {
         // A line that turns a creature hostile holds it in the same step
         // (`Out::faction`), before its first blow.
         let hostiles: Vec<ObjectId> = (view.things.iter())
-            .filter(|thing| !pcs.contains(&thing.id) && !party.contains(&thing.id.0))
+            .filter(|thing| !mains.contains(&thing.id) && !party.contains(&thing.id.0))
             .filter(|thing| !self.state.uncommandable.contains(&thing.id.0))
             .filter(|thing| {
                 self.out
                     .faction(view, thing.id)
-                    .is_some_and(|faction| repute.hostile(faction, player))
+                    .is_some_and(|faction| repute.hostile(faction, speaker_faction))
             })
             .map(|thing| thing.id)
             .collect();
@@ -255,17 +295,17 @@ impl Engine<'_> {
             // Refused while a conversation holds the world, as both games'
             // executables refuse it (their dialog state set), its own
             // nodes' scripts too: a locked door's line as a scene walks
-            // someone into it is never said.
-            ActionStartConversation if self.state.talk.holds_world(&view.seat_bodies()) => {
-                Value::Int(0)
-            }
-            // Begun where the asker stands, however far: both games'
-            // `ActionStartConversation` set the action's ignore-start-range
-            // flag whatever `bIgnoreStartRange` says (TSL's and K1's Mac
-            // executables), so `AIActionDialogObject` never walks a script's
-            // asker up. Darth Sion, made 18 m from the Exile, talks from
-            // where he was made and walks to `wp_sion` as he speaks.
+            // someone into it is never said. A trigger's call that a guest's
+            // body set off is queued, and waits for the scene to end
+            // (`View::guest_call`).
             ActionStartConversation => {
+                let after_talk = super::running(&self.state.talk, &self.event);
+                if self.state.talk.holds_world(&view.seat_bodies())
+                    && !view.guest_call(self.event.cue)
+                    && after_talk.is_none()
+                {
+                    return Value::Int(0);
+                }
                 let with = object(args, 0);
                 self.queue(
                     caller,
@@ -274,6 +314,7 @@ impl Engine<'_> {
                         dialog: crate::script::resref(text(args, 1)),
                         asker: self.event.asker,
                         cue: self.event.cue,
+                        after_talk,
                     },
                 )
             }
@@ -291,6 +332,38 @@ impl Engine<'_> {
                 }
                 truth(false)
             }
+            // Refused while a conversation ends, in the end scripts it runs
+            // (`Runner::end`). TSL's executable begins a conversation from a
+            // script only when the script answers a request to talk (the
+            // owner's `OnDialog` after a click or `ActionStartConversation`),
+            // or when no conversation is on screen. The end scripts run
+            // before the screen closes. TSLRCM gives the Handmaiden's sisters
+            // at the Telos academy and the HK-50s in the HK factory
+            // `k_def_dialogue01` as their end-of-conversation script, and its
+            // `k_ai_master` dialogue branch calls `BeginConversation()`. With
+            // a last speaker to talk to, their conversation began again
+            // after every ending.
+            BeginConversation if self.state.talk.ending.is_some() => {
+                if let Some(dialog) = view.dialog_or_own(text(args, 0), caller) {
+                    self.report.talk.push(Line::Refused {
+                        ms: view.now_ms,
+                        dialog,
+                        why: "a conversation is ending",
+                    });
+                }
+                truth(false)
+            }
+            // With no object named, the conversation is with the caller's
+            // last speaker (`GetLastSpeaker`): whoever clicked it or spoke
+            // the line its dialogue script heard; else with whoever set off
+            // the script (a pazaak player, by the match's end script). One
+            // that nobody has spoken to has no one to talk to, and nothing
+            // begins. TSL's restored Handmaiden fight (TSLRCM) gives two of
+            // the sisters `k_def_dialogue01` as their end-of-conversation
+            // script. Its `k_ai_master` dialogue branch calls
+            // `BeginConversation()` as the sisters' conversation ends. When
+            // the first PC stood in for the missing speaker, the sisters'
+            // own conversation began again after every ending, for ever.
             BeginConversation => {
                 let dialog = view.dialog_or_own(text(args, 0), caller);
                 let Some(dialog) = dialog else {
@@ -301,10 +374,18 @@ impl Engine<'_> {
                     .last
                     .get(&(caller.0, last::SPEAKER))
                     .map(|id| ObjectId(*id));
-                let named = Some(object(args, 1))
+                let Some(named) = Some(object(args, 1))
                     .filter(|id| *id != ObjectId::INVALID)
                     .or(speaker)
-                    .unwrap_or_else(|| view.first_pc(&self.state.party));
+                    .or(self.event.asker)
+                else {
+                    self.report.talk.push(Line::Refused {
+                        ms: view.now_ms,
+                        dialog,
+                        why: "no one spoke to its owner",
+                    });
+                    return truth(false);
+                };
                 let (pc, asker) = view.speakers(&self.state.party, named, self.event.asker);
                 self.state.talk.asked.push(Start {
                     owner: caller,
@@ -313,6 +394,7 @@ impl Engine<'_> {
                     dialog,
                     bark: false,
                     cue: self.event.cue,
+                    after_talk: None,
                 });
                 truth(true)
             }
@@ -321,11 +403,12 @@ impl Engine<'_> {
                 if let Some(dialog) = dialog {
                     self.state.talk.asked.push(Start {
                         owner: caller,
-                        pc: view.first_pc(&self.state.party),
+                        pc: view.first_main_character(&self.state.party),
                         asker: ObjectId::INVALID,
                         dialog,
                         bark: true,
                         cue: None,
+                        after_talk: None,
                     });
                 }
                 Value::Int(0)
@@ -342,6 +425,7 @@ impl Engine<'_> {
                         self.report,
                         view.now_ms,
                         (object(args, 0), strref),
+                        self.book,
                     );
                 }
                 Value::Int(0)
@@ -356,7 +440,7 @@ impl Engine<'_> {
                 let pc = talk
                     .running
                     .or_else(|| talk.with(caller, host).map(|c| c.pc));
-                Value::Object(pc.unwrap_or_else(|| view.first_pc(&self.state.party)))
+                Value::Object(pc.unwrap_or_else(|| view.first_main_character(&self.state.party)))
             }
             // A cut to a placed camera now, for the conversation whose script
             // runs it (`running`), else the one the caller is in, else
@@ -370,21 +454,32 @@ impl Engine<'_> {
                 }
                 Value::Int(0)
             }
-            // An object put on (true) or taken off a lock list (S2) of the
-            // conversation whose script runs it, else of the one the
-            // caller takes part in; outside a conversation it does nothing.
+            // An object put on (true) or taken off the persistent dialog
+            // orientation/head lock lists (mirrored onto all active
+            // conversations so they take effect immediately and across calls).
             SetLockOrientationInDialog | SetLockHeadFollowInDialog => {
                 let (who, on) = (object(args, 0), int(args, 1) != 0);
-                if let Some(at) = self.acted_on(caller) {
-                    let c = &mut self.state.talk.conversations[at];
-                    let list = if bound == SetLockOrientationInDialog {
-                        &mut c.lock_turn
+                if who != ObjectId::INVALID {
+                    let state_list = if bound == SetLockOrientationInDialog {
+                        &mut self.state.lock_turn
                     } else {
-                        &mut c.lock_head
+                        &mut self.state.lock_head
                     };
-                    list.retain(|id| *id != who);
                     if on {
-                        list.push(who);
+                        state_list.insert(who.0);
+                    } else {
+                        state_list.remove(&who.0);
+                    }
+                    for c in &mut self.state.talk.conversations {
+                        let list = if bound == SetLockOrientationInDialog {
+                            &mut c.lock_turn
+                        } else {
+                            &mut c.lock_head
+                        };
+                        list.retain(|id| *id != who);
+                        if on {
+                            list.push(who);
+                        }
                     }
                 }
                 Value::Int(0)
@@ -468,14 +563,14 @@ impl Step<'_> {
     /// (an invisible placeable a scene speaks through: Taris's raid, the
     /// swoop pits' Brejik). reone keeps the asker's DLG [verify in the
     /// game]. A companion in the party is not such a one: the script
-    /// names it as its PC (`GetFirstPC()` while it led), and the asker's
-    /// DLG plays (the Endar Spire's room-3 door opened by Trask).
+    /// passes it as the one conversed with, and the asker's DLG plays
+    /// (the Endar Spire's room-3 door opened by Trask).
     pub(in crate::script) fn converse(
         &mut self,
         who: ObjectId,
         with: ObjectId,
         dialog: &str,
-        (asker, cue): (Option<ObjectId>, Option<crate::script::Cue>),
+        (asker, cue, after_talk): (Option<ObjectId>, Option<crate::script::Cue>, Option<u32>),
     ) {
         let view = self.view;
         // The players' side: their characters, and the body each seat acts
@@ -485,7 +580,7 @@ impl Step<'_> {
         // with the console's own dialog, TSL's 3C-FD at the Ebon Hawk's
         // security console; the Endar Spire's `k_pend_comp07` talks to
         // `GetLastUsedBy()`, whoever used it).
-        let characters = view.pcs(&self.state.party);
+        let characters = view.main_characters(&self.state.party);
         let mut pcs = characters.clone();
         pcs.extend(self.host());
         let guests = (view.seats.iter()).filter(|(seat, _)| *seat != crate::world::LEADER_SEAT.0);
@@ -506,9 +601,9 @@ impl Step<'_> {
             // `OnDialog` begins it: the owner is that one, whoever asked (a
             // scene's `a_start_miraend` runs for Visquis, naming Mira, who
             // says the lines with no `Speaker`).
-            (with, view.first_pc(&self.state.party))
+            (with, view.first_main_character(&self.state.party))
         } else {
-            (who, view.first_pc(&self.state.party))
+            (who, view.first_main_character(&self.state.party))
         };
         let through =
             (dialog.is_empty() && with != ObjectId::INVALID && !pcs.contains(&with) && !companion)
@@ -531,6 +626,7 @@ impl Step<'_> {
                 dialog,
                 bark: false,
                 cue,
+                after_talk,
             });
         }
     }

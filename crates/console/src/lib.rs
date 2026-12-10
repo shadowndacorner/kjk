@@ -22,12 +22,13 @@ use std::time::{Duration, Instant};
 
 use bevy::app::{AppExit, MainScheduleOrder};
 use bevy::prelude::*;
-use bevy::render::render_resource::{CachedPipelineState, Extent3d, PipelineCache};
+use bevy::render::render_resource::{CachedPipelineState, Extent3d, PipelineCache, TextureFormat};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use bevy::render::{Render, RenderApp, RenderSystems};
 
 pub use script::{CameraPose, Command, Frames, ParseError, Video, WaitFor, parse};
 pub use video::AUDIO;
+pub use vitals::{RecentFrames, Spread, frames_spanning, recent_frames};
 
 /// Frames in a row with no pipeline waiting before a screenshot is taken.
 const SETTLED_FRAMES: u32 = 3;
@@ -46,6 +47,11 @@ pub enum CaptureTarget {
     PrimaryWindow,
     Image(Handle<Image>),
 }
+
+/// Images other than the frame that `screenshot NAME IMAGE` captures, by
+/// name. The UI catalogue names its virtual screen `screen`.
+#[derive(Resource, Clone, Debug, Default)]
+pub struct Captures(pub BTreeMap<String, Handle<Image>>);
 
 /// Facts other plugins publish for `dump` (render adapter, mode, …), and
 /// whether a dump is due (`DumpDue`, mirrored): facts that change every
@@ -153,9 +159,14 @@ pub struct UiRequests(pub Vec<Vec<String>>);
 #[derive(Resource, Default, Debug)]
 pub struct VfxRequests(pub Vec<Vec<String>>);
 
-/// `arena` orders for the combat arena to give, oldest first.
+/// Lines for the console's table of commands to run (`Command::Line`),
+/// oldest first.
 #[derive(Resource, Default, Debug)]
-pub struct ArenaRequests(pub Vec<Vec<String>>);
+pub struct LineRequests(pub Vec<String>);
+
+/// Pending toggles or explicit states from `net_graph` console commands.
+#[derive(Resource, Default)]
+pub struct NetGraphRequests(pub Vec<Option<bool>>);
 
 /// How long `wait <state>` and `module` wait.
 const STATE_LIMIT: Duration = Duration::from_secs(120);
@@ -168,8 +179,14 @@ struct Pipelines {
     total: Arc<AtomicUsize>,
 }
 
+/// Commands given while the run goes on, which join the end of its script
+/// (the catalogue's bridge, `console LINE`).
+#[derive(Resource, Default, Debug)]
+pub struct Appended(pub Vec<Command>);
+
 pub struct ConsolePlugin {
     pub commands: Vec<Command>,
+    pub exit_when_done: bool,
 }
 
 impl Plugin for ConsolePlugin {
@@ -177,6 +194,7 @@ impl Plugin for ConsolePlugin {
         let pipelines = Pipelines::default();
         app.insert_resource(Queue {
             pending: self.commands.iter().cloned().collect(),
+            exit_when_done: self.exit_when_done,
             active: None,
             frame: 0,
             started: Instant::now(),
@@ -185,8 +203,14 @@ impl Plugin for ConsolePlugin {
         })
         .insert_resource(pipelines.clone())
         .init_resource::<DumpFacts>()
+        .init_resource::<Captures>()
+        .init_resource::<Appended>()
         .init_resource::<CameraRequest>()
-        .init_resource::<AnimationTime>()
+        .insert_resource(AnimationTime(
+            std::env::var("KJK_ANIM_HOLD")
+                .ok()
+                .and_then(|value| value.trim().parse::<f32>().ok()),
+        ))
         .init_resource::<HeldTick>()
         .init_resource::<WorldTick>()
         .init_resource::<FrameMinimized>()
@@ -196,7 +220,8 @@ impl Plugin for ConsolePlugin {
         .init_resource::<ModuleRequest>()
         .init_resource::<UiRequests>()
         .init_resource::<VfxRequests>()
-        .init_resource::<ArenaRequests>()
+        .init_resource::<LineRequests>()
+        .init_resource::<NetGraphRequests>()
         .init_resource::<DumpDue>()
         .init_resource::<Hold>()
         .init_resource::<vitals::FrameTimes>()
@@ -266,6 +291,7 @@ fn count_pipelines(cache: Res<PipelineCache>, pipelines: Res<Pipelines>) {
 #[derive(Resource)]
 struct Queue {
     pending: VecDeque<Command>,
+    exit_when_done: bool,
     active: Option<Active>,
     frame: u64,
     started: Instant,
@@ -347,6 +373,27 @@ impl Recording {
     }
 }
 
+/// Saves a screenshot to `path` as `save_to_disk` does, and also an image
+/// in plain 8-bit RGBA, which Bevy cannot save. The UI catalogue's virtual
+/// screen is such an image, and its bytes are the colours as shown.
+fn save_unorm_too(path: PathBuf) -> impl FnMut(On<ScreenshotCaptured>) {
+    let mut save = save_to_disk(path.clone());
+    move |captured: On<ScreenshotCaptured>| {
+        let image = &captured.image;
+        if image.texture_descriptor.format != TextureFormat::Rgba8Unorm {
+            return save(captured);
+        }
+        let size = image.size();
+        let pixels = image.data.clone().unwrap_or_else(Vec::new);
+        let written = ::image::RgbaImage::from_raw(size.x, size.y, pixels)
+            .ok_or("the image's bytes are not its size".to_string())
+            .and_then(|picture| picture.save(&path).map_err(|error| error.to_string()));
+        if let Err(why) = written {
+            error!(target: "console", "{}: {why}", path.display());
+        }
+    }
+}
+
 /// The screenshot of `target`'s next frame.
 fn screenshot(target: &CaptureTarget) -> Screenshot {
     match target {
@@ -362,13 +409,13 @@ fn dump_due(queue: Res<Queue>, mut due: ResMut<DumpDue>, mut facts: ResMut<DumpF
     facts.1 = due.0;
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn run_queue(
     mut queue: ResMut<Queue>,
     mut commands: Commands,
     mut exit: MessageWriter<AppExit>,
     folder: Res<RunFolder>,
-    target: Option<Res<CaptureTarget>>,
+    (target, captures): (Option<Res<CaptureTarget>>, Res<Captures>),
     mut facts: ResMut<DumpFacts>,
     mut camera: ResMut<CameraRequest>,
     (mut animation, mut held, world_tick): (
@@ -377,16 +424,18 @@ fn run_queue(
         Res<WorldTick>,
     ),
     (pipelines, states): (Res<Pipelines>, Res<States>),
-    (mut module, mut screens, mut visuals, mut arena): (
+    (mut module, mut screens, mut visuals, mut lines, mut net_graph): (
         ResMut<ModuleRequest>,
         ResMut<UiRequests>,
         ResMut<VfxRequests>,
-        ResMut<ArenaRequests>,
+        ResMut<LineRequests>,
+        ResMut<NetGraphRequests>,
     ),
-    (clock, marks): (Res<GameClock>, Res<AudioMarks>),
+    (clock, marks, mut appended): (Res<GameClock>, Res<AudioMarks>, ResMut<Appended>),
     entities: Query<Entity>,
     (mut images, mut minimized): (ResMut<Assets<Image>>, ResMut<FrameMinimized>),
 ) {
+    queue.pending.extend(appended.0.drain(..));
     queue.frame += 1;
     let frame = queue.frame;
     let waiting = pipelines.waiting.load(Ordering::Acquire);
@@ -405,6 +454,10 @@ fn run_queue(
 
     if queue.active.is_none() {
         let Some(command) = queue.pending.pop_front() else {
+            if queue.exit_when_done {
+                info!(target: "console", "headless script finished; exiting");
+                exit.write(AppExit::Success);
+            }
             return;
         };
         info!(target: "console", "start: {command}");
@@ -420,6 +473,15 @@ fn run_queue(
         match &command {
             Command::Screenshot(_) | Command::Film(..) if target.is_none() => {
                 fail(&mut exit, &command, "nothing renders in this run");
+                return;
+            }
+            Command::ScreenshotOf(_, of) if !captures.0.contains_key(of) => {
+                let named: Vec<&str> = captures.0.keys().map(String::as_str).collect();
+                let why = match named[..] {
+                    [] => format!("this run has no image {of}, and no other image to capture"),
+                    _ => format!("this run has no image {of}; it has {}", named.join(", ")),
+                };
+                fail(&mut exit, &command, &why);
                 return;
             }
             Command::Dump(name) => {
@@ -445,7 +507,8 @@ fn run_queue(
             Command::Camera(pose) => camera.0 = Some(*pose),
             Command::Ui(words) => screens.0.push(words.clone()),
             Command::Vfx(words) => visuals.0.push(words.clone()),
-            Command::Arena(words) => arena.0.push(words.clone()),
+            Command::Line(line) => lines.0.push(line.clone()),
+            Command::NetGraph(state) => net_graph.0.push(*state),
             Command::Clip => match clock.0 {
                 Some(now) => queue.clip = Some((now, Vec::new())),
                 None => {
@@ -505,6 +568,7 @@ fn run_queue(
             }
             Command::Wait(_)
             | Command::Screenshot(_)
+            | Command::ScreenshotOf(..)
             | Command::Film(..)
             | Command::Until(_)
             | Command::ClipAt(_) => {}
@@ -520,7 +584,7 @@ fn run_queue(
     let finished = match &active.command {
         Command::Wait(WaitFor::Time(duration)) => active.since.elapsed() >= *duration,
         Command::Wait(WaitFor::Frames(frames)) => frame - active.since_frame >= u64::from(*frames),
-        Command::Screenshot(name) => match &active.captured {
+        Command::Screenshot(name) | Command::ScreenshotOf(name, _) => match &active.captured {
             None => {
                 if settled >= SETTLED_FRAMES {
                     if failed > 0 {
@@ -529,8 +593,17 @@ fn run_queue(
                     let path = folder.0.join(format!("{name}.png"));
                     let done = Arc::new(AtomicBool::new(false));
                     let flag = done.clone();
-                    let mut save = save_to_disk(path.clone());
-                    let target = target.as_deref().expect("checked at start");
+                    let mut save = save_unorm_too(path.clone());
+                    let named = match &active.command {
+                        Command::ScreenshotOf(_, of) => {
+                            Some(CaptureTarget::Image(captures.0[of].clone()))
+                        }
+                        _ => None,
+                    };
+                    let target = named
+                        .as_ref()
+                        .or(target.as_deref())
+                        .expect("checked at start");
                     commands.spawn(screenshot(target)).observe(
                         move |captured: On<ScreenshotCaptured>| {
                             save(captured);
@@ -576,7 +649,8 @@ fn run_queue(
         | Command::Clip
         | Command::Ui(_)
         | Command::Vfx(_)
-        | Command::Arena(_)
+        | Command::Line(_)
+        | Command::NetGraph(_)
         | Command::Size(..) => true,
         Command::ClipAt(ms) => match (clipping, clock.0) {
             (Some(start), Some(now)) => now >= start + ms,

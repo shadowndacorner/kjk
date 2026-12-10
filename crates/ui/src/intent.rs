@@ -58,6 +58,13 @@ pub enum SessionIntent {
     /// keys and panel in a partly lit KOTOR hall), played alone; the main
     /// menu options' Debug button.
     Sandbox,
+    /// A new game in `module`, played alone with the quick character,
+    /// arriving at `arrival` (its entry without): the console's `warp` at
+    /// the main menu.
+    Warp {
+        module: String,
+        arrival: Option<String>,
+    },
     /// Back to the main menu.
     ToMenu,
 }
@@ -186,7 +193,7 @@ pub enum GameAction {
 /// the game (`sim::combat::bar::Content`). An item kind and a feat attack
 /// line are named by their place in the game's own lists of them
 /// (`Shelf::ALL`, `FeatLine::ALL`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BarContent {
     /// A Force power, by its `spells.2da` row.
     Power(u16),
@@ -194,6 +201,8 @@ pub enum BarContent {
     Mine,
     Feat(u8),
     Stealth,
+    /// A device the party carries, by the `spells.2da` row it casts.
+    Device(u16),
 }
 
 /// One change to an action bar (`sim::action::BarEdit`).
@@ -222,7 +231,7 @@ pub enum Fitting {
 /// The workbench a script opened (`sim::action::Workbench`): its item
 /// creation table, the lab station's or not, and the party member whose
 /// skills it uses.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BenchDesc {
     pub list: String,
     pub lab: bool,
@@ -309,6 +318,11 @@ pub enum LobbyIntent {
     SaberRules(String),
     /// The host chooses the collision, by its settings value.
     Collision(String),
+    /// The host turns "Show chosen replies" on or off.
+    ShowReplies(bool),
+    /// The host sets who may use console commands that change the game,
+    /// by its settings value (`screens::options::CHEAT_RULES`).
+    Cheats(String),
     /// The host goes back to the list of saves.
     ChangeSave,
     /// The host opens Steam's invite dialog.
@@ -336,6 +350,9 @@ pub enum Intent {
     Swap(&'static str),
     /// Close every screen.
     CloseAll,
+    /// What the player chose in this visit to the menus, kept until the
+    /// last screen closes (`screen::Visit`).
+    Remember(crate::screen::Remembered),
     Session(SessionIntent),
     /// Something a player did in the co-op lobby (`screens::lobby`).
     Lobby(LobbyIntent),
@@ -345,6 +362,10 @@ pub enum Intent {
     Game(GameAction),
     /// A setting changed: its key and value.
     Setting(String, String),
+    /// The player's answer to "Keep these settings?" after a graphics
+    /// change slowed the game down (`screens::keep_settings::KeepSettings`):
+    /// true keeps the change, false puts the settings back.
+    KeepGraphics(bool),
     /// Show the party's nth member on the in-game pages (`ViewModel::party`).
     View(usize),
     /// A conversation's answer: the nth reply offered (from 0), or none to
@@ -352,6 +373,14 @@ pub enum Intent {
     Answer(Option<u8>),
     /// Leave the conversation (R6: its Leave row).
     Leave,
+    /// The Debug Mode character page's row `row` (from 0) stepped down
+    /// (`back`) or up.
+    DebugStep {
+        row: u8,
+        back: bool,
+    },
+    /// The Debug Mode character page's Restore button.
+    DebugRestore,
     /// Save the game as `name`, over the save `slot` (its id) or as a new
     /// one.
     Save {
@@ -363,6 +392,8 @@ pub enum Intent {
     /// The party fallen (I30 P13): the host loads its latest save, for
     /// every seat.
     ReloadLatest,
+    /// The catalogue's list picked a story: its screen module and its name.
+    OpenStory(String, String),
     /// Leave the program.
     Quit,
 }

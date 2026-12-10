@@ -10,6 +10,10 @@ use crate::combat::Sheet;
 use crate::combat::sheet::Delivery;
 use crate::wire::{DecodeError, Reader, Writer};
 
+/// The scripts' `NPC_AISTYLE_MELEE_ATTACK`: a creature set to it attacks
+/// with its weapon and uses no talent (`k_ai_master`).
+pub const NPC_AISTYLE_MELEE_ATTACK: i32 = 2;
+
 /// The most followers beside the leader.
 pub const FOLLOWERS: usize = rules::progression::party::FOLLOWERS;
 
@@ -322,11 +326,15 @@ impl Party {
     /// screen (`self.selection`), else the one a player opened in play,
     /// which `refusal` keeps from changing the party (none: it may); what
     /// each companion wears on its body among `items`, held by its creature
-    /// (in the party) or the one the table kept it from.
+    /// (in the party) or the one the table kept it from. Each companion's
+    /// alignment is its creature's as `good_evil` reads it now, else the
+    /// one the table kept, as KOTOR 2's screen shows the companion's own
+    /// value and not its template's.
     pub fn roster(
         &self,
         refusal: Option<crate::notice::Refusal>,
         items: &crate::inventory::Items,
+        good_evil: &dyn Fn(u32) -> Option<u8>,
     ) -> crate::notice::Roster {
         use crate::notice::Roster;
         let in_play = Selection::in_play();
@@ -349,6 +357,10 @@ impl Party {
                     .find(|(_, item)| item.slot == Some(crate::inventory::slots::BODY))
                     .map(|(_, item)| item.template.clone());
                 roster.worn.insert(*npc, armour);
+                let kept = slot.kept.map(|kept| kept.sheet.good_evil);
+                if let Some(alignment) = good_evil(creature).or(kept) {
+                    roster.good_evil.insert(*npc, alignment);
+                }
             }
         }
         roster
@@ -446,6 +458,8 @@ impl Party {
                     kept.sheet.encode(out);
                     kept.sheet.picks.encode(out);
                     kept.sheet.bar.encode(out);
+                    out.u8(kept.sheet.weapon_master_level);
+                    out.u8(kept.sheet.mastery);
                     out.u32(kept.hp as u32);
                     out.u32(kept.fp as u32);
                     out.u8(u8::from(kept.worn.is_some()));
@@ -517,10 +531,20 @@ impl Party {
                                 input,
                                 items,
                                 input.since(crate::since::save::FIX_FORCE_CYCLE),
+                                input.since(crate::since::save::AI_CHOICES),
+                                input.since(
+                                    crate::since::save::DISCORD_COMBAT_FORCE_RULES_2026_12_05,
+                                ),
                             )?;
                         }
                         if input.since(crate::since::save::FEAT_ACTION_BAR) {
                             sheet.bar = crate::combat::bar::Bar::decode(input)?;
+                        }
+                        if input.since(crate::since::save::FEAT_MISSING_FEATS) {
+                            sheet.weapon_master_level = input.u8()?;
+                        }
+                        if input.since(crate::since::save::DISCORD_COMBAT_FORCE_RULES_2026_12_05) {
+                            sheet.mastery = input.u8()?;
                         }
                         sheet
                     },

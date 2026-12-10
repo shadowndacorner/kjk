@@ -143,12 +143,13 @@ impl Install {
     /// whether Steam found it or a variable named a folder inside one.
     ///
     /// TSL asks Steam for the subscribed items (`GetSubscribedItems`, at
-    /// most 30) and loads each installed one in that order
-    /// (`LoadSteamMods`). Steam keeps that list in
-    /// `userdata/<account>/ugc/<app id>_subscriptions.vdf`, numbered from
-    /// 0 (the newest subscription first); kjk takes it in that numbering,
-    /// leaving out items disabled locally. Without the list, the
-    /// installed items are taken in id order.
+    /// most 30) and loads each installed one in that order so the last
+    /// item wins (`LoadSteamMods`, `GetOverridePath`). Steam keeps that
+    /// list in `userdata/<account>/ugc/<app id>_subscriptions.vdf`,
+    /// numbered from 0 (newest subscription first); kjk reverses that into
+    /// chronological order (oldest first, newest last, matching
+    /// `GetSubscribedItems`), leaving out items disabled locally. Without
+    /// the list, the installed items are taken in id order.
     fn workshop_installed(&self) -> WorkshopItems {
         let Some(library) = self.steam_library() else {
             return WorkshopItems::default();
@@ -361,9 +362,17 @@ impl Install {
             _ => self
                 .root
                 .parent()
-                .filter(|common| common.file_name().is_some_and(|name| name == "common"))
+                .filter(|common| {
+                    common
+                        .file_name()
+                        .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("common"))
+                })
                 .and_then(Path::parent)
-                .filter(|apps| apps.file_name().is_some_and(|name| name == "steamapps"))
+                .filter(|apps| {
+                    apps.file_name().is_some_and(|name| {
+                        name.to_string_lossy().eq_ignore_ascii_case("steamapps")
+                    })
+                })
                 .and_then(Path::parent)
                 .map(Path::to_path_buf),
         }
@@ -415,7 +424,8 @@ impl Install {
     }
 }
 
-/// The subscribed items of `app` in Steam's numbering, without the ones
+/// The subscribed items of `app` in chronological order (oldest first,
+/// newest last, so the newest subscription wins), without the ones
 /// disabled locally, and the list they were read from: the account's that
 /// `appworkshop_<app>.acf` says subscribed them, else the newest list.
 /// Steam keeps the lists in its own folder (`userdata/`): the library
@@ -426,14 +436,23 @@ fn subscriptions(library: &Path, app: u32) -> Option<(PathBuf, Vec<u64>)> {
     let subscriber = std::fs::read_to_string(acf).ok().and_then(|text| {
         let tree = keyvalues(&text);
         let workshop = get(&tree, "appworkshop")?.block()?;
-        let (_, item) = get(workshop, "workshopitemdetails")?.block()?.first()?;
-        Some(get(item.block()?, "subscribedby")?.text()?.to_string())
+        get(workshop, "workshopitemdetails")?
+            .block()?
+            .iter()
+            .find_map(|(_, item)| {
+                let id = get(item.block()?, "subscribedby")?.text()?;
+                (!id.is_empty() && id != "0").then(|| id.to_string())
+            })
     });
-    let roots = if library.join("userdata").is_dir() {
-        vec![library.to_path_buf()]
-    } else {
-        steam_roots()
-    };
+    let mut roots = Vec::new();
+    if library.join("userdata").is_dir() {
+        roots.push(library.to_path_buf());
+    }
+    for root in steam_roots() {
+        if !roots.iter().any(|known| same_dir(known, &root)) {
+            roots.push(root);
+        }
+    }
     let mut lists: Vec<(PathBuf, String)> = roots
         .iter()
         .flat_map(|root| {
@@ -456,18 +475,31 @@ fn subscriptions(library: &Path, app: u32) -> Option<(PathBuf, Vec<u64>)> {
     });
     let (list, _) = lists.pop()?;
     let tree = keyvalues(&std::fs::read_to_string(&list).ok()?);
-    let mut numbered: Vec<(u64, u64)> = get(&tree, "subscribedfiles")?
+    let mut entries: Vec<(Option<u64>, u64, u64)> = get(&tree, "subscribedfiles")?
         .block()?
         .iter()
         .filter_map(|(number, entry)| {
             let entry = entry.block()?;
             let field = |name: &str| get(entry, name).and_then(Value::text);
             let id = field("publishedfileid")?.parse().ok()?;
-            (field("disabled_locally") != Some("1")).then_some((number.parse().ok()?, id))
+            let time = field("time_subscribed").and_then(|s| s.parse().ok());
+            (field("disabled_locally") != Some("1")).then_some((time, number.parse().ok()?, id))
         })
         .collect();
-    numbered.sort();
-    Some((list, numbered.into_iter().map(|(_, id)| id).collect()))
+    // `<app>_subscriptions.vdf` is numbered newest-first (`"0"` newest),
+    // while `GetSubscribedItems` returns oldest-first (newest last, highest
+    // priority in `GetOverridePath`). Sort oldest-first using
+    // `time_subscribed` when every entry carries it, else reverse the VDF
+    // numbering.
+    let all_have_time = entries.iter().all(|(time, _, _)| time.is_some());
+    entries.sort_by(|(t_a, n_a, _), (t_b, n_b, _)| {
+        if all_have_time {
+            t_a.cmp(t_b).then_with(|| n_b.cmp(n_a))
+        } else {
+            n_b.cmp(n_a)
+        }
+    });
+    Some((list, entries.into_iter().map(|(_, _, id)| id).collect()))
 }
 
 /// A Valve KeyValues value: a quoted text, or a block of named values.
@@ -916,10 +948,61 @@ fn openjk_homes() -> Vec<PathBuf> {
         .collect()
 }
 
+/// Parse the Steam install path from `reg query HKCU\Software\Valve\Steam /v SteamPath` output.
+#[cfg(any(windows, feature = "probes"))]
+pub(crate) fn parse_reg_steam_path(output: &str) -> Option<PathBuf> {
+    for line in output.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed
+            .strip_prefix("SteamPath")
+            .or_else(|| trimmed.strip_prefix("steampath"))
+        else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let Some(after_type) = rest
+            .strip_prefix("REG_SZ")
+            .or_else(|| rest.strip_prefix("REG_EXPAND_SZ"))
+        else {
+            continue;
+        };
+        let value = after_type.trim();
+        if !value.is_empty() {
+            return Some(PathBuf::from(value));
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn windows_registry_steam_path() -> Option<PathBuf> {
+    use std::os::windows::process::CommandExt;
+    use std::sync::OnceLock;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    static CACHED: OnceLock<Option<PathBuf>> = OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            let output = std::process::Command::new("reg")
+                .args(["query", r"HKCU\Software\Valve\Steam", "/v", "SteamPath"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .ok()?;
+            if !output.status.success() {
+                return None;
+            }
+            parse_reg_steam_path(&String::from_utf8_lossy(&output.stdout))
+        })
+        .clone()
+}
+
 /// This OS's Steam folders that exist.
 fn steam_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if cfg!(windows) {
+        #[cfg(windows)]
+        if let Some(reg_path) = windows_registry_steam_path() {
+            roots.push(reg_path);
+        }
         roots.push(PathBuf::from(r"C:\Program Files (x86)\Steam"));
         roots.push(PathBuf::from(r"C:\Program Files\Steam"));
     } else if let Some(home) = std::env::home_dir() {
@@ -933,8 +1016,13 @@ fn steam_roots() -> Vec<PathBuf> {
             roots.push(home.join("snap/steam/common/.local/share/Steam"));
         }
     }
-    roots.retain(|root| root.is_dir());
-    roots
+    let mut unique: Vec<PathBuf> = Vec::new();
+    for root in roots {
+        if root.is_dir() && !unique.iter().any(|known| same_dir(known, &root)) {
+            unique.push(root);
+        }
+    }
+    unique
 }
 
 /// Steam roots for this OS, then every library listed in their

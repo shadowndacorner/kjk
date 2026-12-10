@@ -50,7 +50,25 @@ pub fn installed(
     hostile: &[String],
     allies: &[String],
 ) -> Result<SimWorld, String> {
-    let installer = installer(discovery, game)?;
+    installed_with_profile(discovery, game, module, arrive, hostile, allies, None)
+}
+
+/// Like [`installed`], using an optional scoped staging profile.
+pub fn installed_with_profile(
+    discovery: &Discovery,
+    game: &str,
+    module: &str,
+    arrive: Option<&str>,
+    hostile: &[String],
+    allies: &[String],
+    profile: Option<&kjk_game::profile::LoadedProfile>,
+) -> Result<SimWorld, String> {
+    let game_enum = Game::from_key(game)
+        .filter(|game| *game != Game::JediAcademy)
+        .ok_or("use k1 or tsl")?;
+    let (anims, _) = crate::stage::anims(discovery);
+    let installer =
+        Installer::open_with_profile(discovery, game_enum, Arc::new(anims), true, profile)?;
     let prepared = installer.prepare_one(module, arrive)?;
     let level = crate::stage::with_factions(&prepared.plan.level, hostile, allies);
     one_seat(level, arrive)
@@ -93,6 +111,8 @@ pub struct Run {
     /// The script runs the VM stopped at a routine's argument of the
     /// wrong type (`script::Report::aborted`).
     pub aborted: Vec<String>,
+    /// The scene's recording.
+    pub recording: sim::Recording,
 }
 
 impl Stage {
@@ -103,13 +123,25 @@ impl Stage {
         module: &str,
         hostile: &[String],
     ) -> Result<Stage, String> {
-        Ok(Stage::of(&mut installed(
+        Self::new_with_profile(discovery, game, module, hostile, None)
+    }
+
+    /// Like [`Stage::new`], using an optional scoped staging profile.
+    pub fn new_with_profile(
+        discovery: &Discovery,
+        game: &str,
+        module: &str,
+        hostile: &[String],
+        profile: Option<&kjk_game::profile::LoadedProfile>,
+    ) -> Result<Stage, String> {
+        Ok(Stage::of(&mut installed_with_profile(
             discovery,
             game,
             module,
             None,
             hostile,
             &[],
+            profile,
         )?))
     }
 
@@ -225,7 +257,7 @@ impl Stage {
             SimWorld::from_snapshot(start, self.level.clone()).expect("the scene starts");
         world.set_script_state(self.script.clone());
         let mut last = start.clone();
-        let mut recorder = Recorder::new(self.rate.hz(), last.clone(), self.level.id(), 100, world.stance_ids())
+        let mut recorder = Recorder::new(self.rate.hz(), last.clone(), &self.level, 100, world.stance_ids())
             .with_script(self.script.clone());
         let mut snapshots = Vec::new();
         while self.rate.time_ms(last.tick) < start.time_ms + ms {
@@ -255,6 +287,7 @@ impl Stage {
             snapshots,
             replayed,
             aborted,
+            recording,
         }
     }
 }

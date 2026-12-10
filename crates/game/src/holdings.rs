@@ -200,12 +200,23 @@ impl Holdings {
         }
     }
 
+    /// Whether character `id`'s weapons are carried out of a fight in the
+    /// hands it holds them in now (`Hands::carries`).
+    pub fn carries(&self, id: SimId) -> Option<bool> {
+        Some(self.held.get(&id)?.hands.carries)
+    }
+
     pub fn wielded(&self, id: SimId) -> Option<&Wielded> {
         Some(&self.held.get(&id)?.wielded)
     }
 
     pub fn wielded_mut(&mut self, id: SimId) -> Option<&mut Wielded> {
         Some(&mut self.held.get_mut(&id)?.wielded)
+    }
+
+    /// Every character's weapons as drawn.
+    pub fn all_wielded_mut(&mut self) -> impl Iterator<Item = &mut Wielded> {
+        self.held.values_mut().map(|holder| &mut holder.wielded)
     }
 }
 
@@ -239,10 +250,12 @@ impl Bench {
             root: self.world.spawn(Transform::IDENTITY).id(),
             name: format!("weapon {blade}"),
             blades: vec![blade],
+            follows: vec![0],
             ends: Vec::new(),
             gun: None,
             power: None,
             lay: [Transform::IDENTITY; 2],
+            stow: None,
         }
     }
 

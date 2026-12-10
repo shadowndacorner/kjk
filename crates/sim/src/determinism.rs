@@ -126,6 +126,7 @@ pub fn pilot(seed: u64, tick: u64, seats: u8) -> TickInput {
                 reply: 0,
                 aim: [0; 3],
                 holds: 0,
+                extra: 0,
             },
         );
     }
@@ -229,7 +230,7 @@ pub fn proving_ground() -> Level {
 
 /// The proving ground as a module named `name`: a second one to leave
 /// behind (`fixtures::kitchen_sink`).
-pub(crate) fn proving_ground_named(name: &str) -> Level {
+pub fn proving_ground_named(name: &str) -> Level {
     let (sin, cos) = collision::trig::sin_cos(TURN_DEGREES * (std::f32::consts::PI / 180.0));
     let frame = Frame { sin, cos };
     let mut builder = LevelBuilder::new();
@@ -282,6 +283,7 @@ pub(crate) fn proving_ground_named(name: &str) -> Level {
         kind,
         tag: tag.to_string(),
         cased_tag: String::new(),
+        placed_tag: String::new(),
         template: String::new(),
         position: at,
         yaw: TURN_DEGREES,
@@ -289,9 +291,11 @@ pub(crate) fn proving_ground_named(name: &str) -> Level {
         geometry: Vec::new(),
         use_points: Vec::new(),
         transitions: Vec::new(),
+        drawn: Default::default(),
         opens: Opens::Never,
         state: 0,
         ways: crate::module::Ways::One,
+        open_ms: 0,
         scripts: Vec::new(),
         conversation: String::new(),
         sheet: None,
@@ -316,6 +320,8 @@ pub(crate) fn proving_ground_named(name: &str) -> Level {
         map_note: None,
         trap: None,
         interruptable: true,
+        not_reorienting: false,
+        will_not_render: false,
         pitch_variation: 0.0,
         encounter: None,
         spared_locks: Vec::new(),
@@ -578,7 +584,7 @@ pub fn run(setup: &Setup, ticks: u64) -> Report {
     let mut recorder = Recorder::new(
         hz,
         a.last.clone(),
-        levels.arena.id(),
+        &levels.arena,
         RECORD_EVERY,
         a.world.stance_ids(),
     );
@@ -643,6 +649,8 @@ pub fn run(setup: &Setup, ticks: u64) -> Report {
                 snapshot: snapshot.clone(),
                 script: a.world.script_state().clone(),
                 stances: a.world.stance_ids(),
+                power_labels: a.world.power_labels(),
+                feat_labels: a.world.feat_labels(),
             }
             .encode();
         }

@@ -37,6 +37,13 @@ pub struct Level {
     /// The party table's companions' templates its scripts lack, by name
     /// (`with_companions`): not the module's, so not in its digest.
     pub(super) companions: Arc<BTreeMap<String, Arc<ObjectData>>>,
+    /// The mod styles of its scripts' library, each bound to the number of
+    /// its own stance set (`ModStyles::bind`). Empty without mod styles.
+    pub(super) styles: Arc<[crate::combat::saber::styles::Bound]>,
+    /// The mods of the profile the level was built with (`with_mods`). Not
+    /// in its digest: a recording or a save compares the profile's digest
+    /// on its own (`Recording::profile`).
+    pub(super) mods: Option<Arc<dyn crate::hooks::ModHooks>>,
     pub(super) digests: Arc<OnceLock<Digests>>,
 }
 
@@ -155,8 +162,38 @@ impl Level {
             minigame: None,
             arena: None,
             companions: Arc::default(),
+            styles: Arc::new([]),
+            mods: None,
             digests: Arc::new(OnceLock::new()),
         }
+    }
+
+    /// This level with the mods of the profile it was built with. Every
+    /// world built in it starts with the hooks `mods` makes.
+    pub fn with_mods(self, mods: Option<Arc<dyn crate::hooks::ModHooks>>) -> Level {
+        Level { mods, ..self }
+    }
+
+    /// The mods of the profile the level was built with (`with_mods`).
+    pub fn mods(&self) -> Option<&Arc<dyn crate::hooks::ModHooks>> {
+        self.mods.as_ref()
+    }
+
+    /// Whether this level and `other` were built with the same mods: both
+    /// with none, or both with the one loaded profile (the same
+    /// `with_mods` value, not only an equal digest).
+    pub fn same_mods(&self, other: &Level) -> bool {
+        match (&self.mods, &other.mods) {
+            (None, None) => true,
+            (Some(mine), Some(theirs)) => std::ptr::addr_eq(Arc::as_ptr(mine), Arc::as_ptr(theirs)),
+            _ => false,
+        }
+    }
+
+    /// The digest of the profile the level was built with, or `None` when
+    /// it was built without one.
+    pub fn profile_digest(&self) -> Option<[u8; 32]> {
+        self.mods.as_ref().map(|mods| mods.digest())
     }
 
     /// This level with `companions`, the party table's kept templates
@@ -204,13 +241,40 @@ impl Level {
     }
 
     /// This level with its module's compiled scripts (its own, or another
-    /// level's shared).
+    /// level's shared), and with the mod styles of the library
+    /// (`with_styles`).
     pub fn with_scripts(self, scripts: impl Into<Arc<crate::script::Library>>) -> Level {
+        let scripts: Arc<crate::script::Library> = scripts.into();
+        let level = self.with_styles(scripts.styles());
         Level {
-            scripts: Some(scripts.into()),
+            scripts: Some(scripts),
             digests: Arc::new(OnceLock::new()),
+            ..level
+        }
+    }
+
+    /// This level with the mod styles `styles`. Each style receives a
+    /// stance set of its own in the level's animation table, and the level
+    /// keeps the styles bound to those sets (`ModStyles::bind`, `styles`). A
+    /// level without stance sets binds no style. A level given the same
+    /// styles twice is the same as a level given them once. The level's digest covers
+    /// the styles only through its script library (`Library::with_styles`).
+    pub fn with_styles(self, styles: &crate::combat::saber::styles::ModStyles) -> Level {
+        let Some(sets) = self.anims.stances().filter(|_| !styles.is_empty()) else {
+            return self;
+        };
+        let (sets, bound) = styles.bind(sets);
+        let anims = (*self.anims).clone().with_stances(Arc::new(sets));
+        Level {
+            anims: Arc::new(anims),
+            styles: bound.into(),
             ..self
         }
+    }
+
+    /// The mod styles bound to their stance sets (`with_scripts`).
+    pub fn styles(&self) -> &[crate::combat::saber::styles::Bound] {
+        &self.styles
     }
 
     /// This level with `globals` declared in its module's catalogue
@@ -377,7 +441,10 @@ impl Level {
             ObjectKind::Placeable if remains::bag_row(template).is_some() => {
                 remains::bag_facts(self.module()?, template).map(Arc::new)
             }
-            ObjectKind::Placeable => self.scripts()?.placeable(template).cloned(),
+            ObjectKind::Placeable => (self.scripts()?.placeable(template).cloned()).or_else(|| {
+                let terminal = self.arena.as_ref()?.terminal.as_ref()?;
+                (terminal.facts.template == template).then(|| terminal.facts.clone())
+            }),
             ObjectKind::Waypoint => self.scripts()?.waypoint(template).cloned(),
             ObjectKind::Store => self.scripts()?.store(template).cloned(),
             ObjectKind::Trigger => crate::traps::laid_facts(self.module()?, template).map(Arc::new),
@@ -515,6 +582,20 @@ impl Level {
             })
     }
 
+    /// `spells.2da` `(row, lowercase label)` pairs held by this level's scripts.
+    pub fn power_labels(&self) -> Vec<(u16, String)> {
+        self.scripts
+            .as_ref()
+            .map_or_else(Vec::new, |lib| lib.power_labels().to_vec())
+    }
+
+    /// `feat.2da` `(row, lowercase label)` pairs held by this level's scripts.
+    pub fn feat_labels(&self) -> Vec<(u16, String)> {
+        self.scripts
+            .as_ref()
+            .map_or_else(Vec::new, |lib| lib.feat_labels().to_vec())
+    }
+
     /// The module this level is, as a snapshot names it.
     pub fn place(&self) -> Option<Place> {
         self.module.as_ref().map(|module| Place {
@@ -522,6 +603,7 @@ impl Level {
             module: module.name.clone(),
             digest: self.digest(),
             players: module.players,
+            cell: crate::snapshot::CellId(0),
         })
     }
 
@@ -547,6 +629,7 @@ impl Level {
                 (Kind::Object(_, index), Some(mut object)) => {
                     if object.state != collision::GONE {
                         object.state = 1;
+                        object.opening_ms = 0;
                     }
                     Some((index, object))
                 }
@@ -572,13 +655,13 @@ impl Level {
             };
             // A placeable's walkmesh stands in every look it takes (open,
             // on, an animloop): only one gone from play lets bodies by.
-            let placeable = self
-                .placed
-                .get(index as usize)
-                .is_some_and(|facts| facts.kind == ObjectKind::Placeable);
+            let placed = self.placed.get(index as usize);
+            let placeable = placed.is_some_and(|facts| facts.kind == ObjectKind::Placeable);
+            let blocking =
+                !placeable && object.blocking_opening(placed.map_or(0, |facts| facts.open_ms));
             states[slot] = match object.state {
                 collision::GONE => collision::GONE,
-                _ if placeable => 0,
+                _ if placeable || blocking => 0,
                 state => state,
             };
         }
@@ -650,12 +733,13 @@ impl Level {
     /// within a step (the ground trace move_body holds a body by), walkable
     /// as move_body takes it. A body in the air, or in a wall, is not.
     pub fn held_up(&self, at: math::Vec3) -> bool {
+        self.held_up_with_rules(at, &rules::DEFAULTS)
+    }
+
+    /// [`Self::held_up`] reading a live [`rules::RuleBook`].
+    pub fn held_up_with_rules(&self, at: math::Vec3, book: &rules::RuleBook) -> bool {
         let at = scale(at, UNIT);
-        let from = [
-            at[0],
-            at[1],
-            at[2] + rules::walking::walker::FLOOR_GIVE * UNIT,
-        ];
+        let from = [at[0], at[1], at[2] + book.walking.walker.floor_give * UNIT];
         let below = [at[0], at[1], at[2] - crate::motion::STEP_HEIGHT * UNIT];
         self.with(None, |world| {
             let floor = world.trace(from, below, &standing_box(), Contents::PLAYER_SOLID);
@@ -667,7 +751,7 @@ impl Level {
 
     /// Whether a standing body put down at `at` (an origin over the
     /// navigation mesh's floor, units) fits (`fits`), its box also tried a
-    /// little higher (`rules::walking::walker::FLOOR_GIVE`), where the
+    /// little higher (`walking.walker.floor_give`), where the
     /// level's floor rises a few millimetres over the mesh's under a corner
     /// of the box. Beside Dantooine's Khoonda plaza, a floor 9 mm higher
     /// under one corner left no side of a citizen to go round by but the one
@@ -676,8 +760,64 @@ impl Level {
     /// enclave ramp left two walkers meeting there no side at all, where
     /// KOTOR's points on the walkmesh have one).
     pub fn fits_put_down(&self, at: math::Vec3) -> bool {
-        let give = rules::walking::walker::FLOOR_GIVE;
-        self.fits_lifted(at, &[0.0, give, crate::walk::floor_rise(self, at) + give])
+        self.fits_put_down_with_rules(at, &rules::DEFAULTS)
+    }
+
+    /// [`Self::fits_put_down`] reading a live [`rules::RuleBook`].
+    pub fn fits_put_down_with_rules(&self, at: math::Vec3, book: &rules::RuleBook) -> bool {
+        let give = book.walking.walker.floor_give;
+        self.fits_lifted(
+            at,
+            &[
+                0.0,
+                give,
+                crate::walk::floor_rise_with_rules(self, at, book) + give,
+            ],
+        )
+    }
+
+    /// Whether a placeable, as the level is built, leaves a standing body
+    /// put down at `at` (an origin, units) no room. The body's middle is
+    /// over the placeable's footprint, or its box starts inside the
+    /// placeable. The box is also tried a little higher
+    /// (`walking.walker.floor_give`), as `fits_put_down` tries it.
+    /// A door in the way does not count.
+    #[cfg_attr(not(feature = "probes"), allow(dead_code))]
+    pub fn in_placeable(&self, at: math::Vec3) -> bool {
+        self.in_placeable_with_rules(at, &rules::DEFAULTS)
+    }
+
+    /// [`Self::in_placeable`] reading a live [`rules::RuleBook`].
+    pub fn in_placeable_with_rules(&self, at: math::Vec3, book: &rules::RuleBook) -> bool {
+        let extents = standing_box();
+        let at = scale(at, UNIT);
+        let below = [
+            at[0],
+            at[1],
+            at[2] + (crate::motion::SOLE_Z - crate::motion::STEP_HEIGHT) * UNIT,
+        ];
+        let placeable = |entity: Option<u32>| {
+            entity.is_some_and(|index| {
+                self.placed()
+                    .get(index as usize)
+                    .is_some_and(|object| object.kind == ObjectKind::Placeable)
+            })
+        };
+        let give = book.walking.walker.floor_give;
+        self.with(None, |world| {
+            let under = world.trace(at, below, &Extents::POINT, Contents::NONWALK);
+            let inside = [0.0, give].iter().all(|lift| {
+                let up = [at[0], at[1], at[2] + lift * UNIT];
+                let met = world.sweep(
+                    up,
+                    up,
+                    &collision::Shape::Upright(extents),
+                    Contents::PLAYER_SOLID,
+                );
+                met.start_solid && placeable(met.entity)
+            });
+            (under.fraction < 1.0 && placeable(under.entity)) || inside
+        })
     }
 
     /// Whether a standing body fits at `at` (units) among the level's own

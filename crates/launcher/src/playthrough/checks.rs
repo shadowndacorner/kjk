@@ -64,6 +64,7 @@ pub fn probes() -> sim::probe::Checks {
             &here,
             &world,
             &mut Reach::default(),
+            Seat(0),
             &player,
             &me,
             (foe.id, foe.position),
@@ -167,10 +168,10 @@ pub(super) fn scenes() -> sim::probe::Checks {
             number: 0,
             value: String::new(),
         }];
-        scenes.note("m", &lines, sim::SimId(PLAYER), trigger_of, 100);
+        scenes.note("m", &lines, &[sim::SimId(PLAYER)], trigger_of, 100);
         lines.push(cued(entering));
-        scenes.note("m", &lines, sim::SimId(PLAYER), trigger_of, 200);
-        scenes.note(module_after, &lines, sim::SimId(PLAYER), trigger_of, 300);
+        scenes.note("m", &lines, &[sim::SimId(PLAYER)], trigger_of, 200);
+        scenes.note(module_after, &lines, &[sim::SimId(PLAYER)], trigger_of, 300);
         let first = scenes.take_before(5, since).map(|talk| talk.id);
         let again = scenes.take_before(5, since).map(|talk| talk.id);
         (first, again)
@@ -186,11 +187,12 @@ pub(super) fn scenes() -> sim::probe::Checks {
     // once; not by one begun before it.
     let talked = |since: u64| {
         let mut scenes = Scenes::default();
-        scenes.note("m", &[], sim::SimId(PLAYER), trigger_of, 100);
+        scenes.note("m", &[], &[sim::SimId(PLAYER)], trigger_of, 100);
         let talk = Talk {
             id: 11,
             owner: Some(41),
             ended_ms: u64::MAX,
+            said: false,
         };
         scenes.talked(41, &talk, 200);
         scenes.talked(41, &talk, 250);
@@ -362,24 +364,29 @@ pub(super) fn hidden_foes(base: &Snapshot) -> sim::probe::Checks {
 
 /// A chase 23 m from its foe that gains no ground for 30 s is lost
 /// (`gaining`); not one that came 1 m nearer meanwhile, nor one whose foe
-/// is at hand (a long duel), nor one that turned to another foe.
+/// is seen and at hand (a long duel), nor one that turned to another foe;
+/// an unseen foe within melee reach behind a wall or door still gains no
+/// ground and is lost.
 pub(super) fn gains() -> sim::probe::Checks {
     let (foe, other) = (sim::SimId(1), sim::SimId(2));
-    let after = |d: f32, then: (sim::SimId, f32)| {
-        let (gain, _) = gaining(None, (foe, d), 0);
-        gaining(gain, then, 30_000).1
+    let after = |d: f32, then: (sim::SimId, f32), seen: bool| {
+        let (gain, _) = gaining(None, (foe, d), melee_m().1, seen, 0);
+        gaining(gain, then, melee_m().1, seen, 30_000).1
     };
     let cases = [
-        after(23.0, (foe, 23.0)),
-        after(23.0, (foe, 22.0)),
-        after(0.5, (foe, 0.5)),
-        after(23.0, (other, 23.0)),
+        after(23.0, (foe, 23.0), true),
+        after(23.0, (foe, 22.0), true),
+        after(0.5, (foe, 0.5), true),
+        after(23.0, (other, 23.0), true),
+        after(2.0, (foe, 2.0), false),
     ];
     vec![(
         "chase_lost_gaining_no_ground",
         sim::probe::check(
-            cases == [true, false, false, false],
-            format!("no ground gained, 1 m gained, at hand, another foe: {cases:?}"),
+            cases == [true, false, false, false, true],
+            format!(
+                "no ground gained, 1 m gained, at hand, another foe, unseen within reach: {cases:?}"
+            ),
         ),
     )]
 }
@@ -622,6 +629,7 @@ pub(super) fn hovering(world: &sim::SimWorld, base: &Snapshot) -> sim::probe::Ch
             &here,
             world,
             &mut Reach::default(),
+            Seat(0),
             &player,
             &me,
             (foe.id, foe.position),
@@ -775,7 +783,9 @@ pub(super) fn picks() -> sim::probe::Checks {
                 ..Chase::default()
             };
             let foes = if at_hand { with_hand.clone() } else { apart.clone() };
-            let picked = chase.pick([0.0; 3], foes, |(id, _)| Some(*id) != unfit).map(|(id, _)| id);
+            let picked = chase
+                .pick([0.0; 3], melee_m().1, foes, |(id, _)| Some(*id) != unfit)
+                .map(|(id, _)| id);
             let detail = format!("fought {fought:?}, left out {unfit:?}: picked {picked:?}");
             (name, if picked == Some(expected) { Ok(detail) } else { Err(detail) })
         })
@@ -786,17 +796,27 @@ pub(super) fn picks() -> sim::probe::Checks {
 /// the party in combat. A beast 15 m from the player may be taken. The foe
 /// 100 m off may be taken, as a player goes to help a companion. A beast 50 m
 /// off that keeps no one in combat may not be taken, though it stands nearer
-/// than the foe that stretched the fight's reach.
+/// than the foe that stretched the fight's reach. A foe 15 m from where the
+/// fight began may be taken, though the chase has led the player 60 m from
+/// that place and 75 m from the foe (Dxun's camp, the Sith assassins the
+/// departure waits for).
 pub(super) fn fight_reach() -> sim::probe::Checks {
-    let (near, keeper, between) = (sim::SimId(1), sim::SimId(2), sim::SimId(3));
-    let foes = vec![(near, [15.0, 0.0, 0.0]), (between, [50.0, 0.0, 0.0]), (keeper, [100.0, 0.0, 0.0])];
-    let taken: Vec<sim::SimId> = fight_foes(foes, [0.0; 3], 20.0, &[keeper])
+    let (near, keeper, between, behind) = (sim::SimId(1), sim::SimId(2), sim::SimId(3), sim::SimId(4));
+    let foes = vec![
+        (near, [15.0, 0.0, 0.0]),
+        (between, [50.0, 0.0, 0.0]),
+        (keeper, [100.0, 0.0, 0.0]),
+        (behind, [-75.0, 0.0, 0.0]),
+    ];
+    let began = [-60.0, 0.0, 0.0];
+    let taken: Vec<sim::SimId> = fight_foes(foes, [[0.0; 3], began], 20.0, &[keeper])
         .into_iter()
         .map(|(id, _)| id)
         .collect();
     let detail = format!("taken {taken:?}");
-    let cases: [(&'static str, sim::SimId, bool); 3] = [
+    let cases: [(&'static str, sim::SimId, bool); 4] = [
         ("fight_takes_a_foe_within_its_radius", near, true),
+        ("fight_takes_a_foe_near_where_it_began", behind, true),
         ("fight_takes_a_far_foe_keeping_the_party_in_combat", keeper, true),
         ("fight_leaves_a_far_foe_keeping_no_one_in_combat", between, false),
     ];
@@ -1443,6 +1463,7 @@ pub fn quiet_probes() -> sim::probe::Checks {
                         dialog: String::new(),
                         asker: None,
                         cue: None,
+                        after_talk: None,
                     },
                     started_ms: None,
                 },
@@ -1480,6 +1501,7 @@ fn nearer_probes() -> sim::probe::Checks {
                 dialog: String::new(),
                 asker: None,
                 cue: None,
+                after_talk: None,
             },
             started_ms: None,
         };

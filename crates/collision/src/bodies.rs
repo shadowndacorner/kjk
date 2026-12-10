@@ -5,9 +5,10 @@
 //! first (the level's), a body the trace starts in marks it `start_solid`,
 //! and one it never leaves decides it. A body is an axis-aligned box,
 //! clipped by the brush clip every world shares (`docs/TRACE-SPEC.md`);
-//! a body moving round across (`Shape::Upright`) meets it round across as
-//! well (`brush::clip_round`), as KOTOR's creatures meet by their personal
-//! space.
+//! a body moving round across (`Shape::Upright`) meets a living actor's
+//! body (`Contents::BODY`) round across as well (`brush::clip_round`), as
+//! KOTOR's creatures meet by their personal space, and any other body as
+//! its box.
 //!
 //! The list is the caller's, rebuilt each step from the sim's actors in id
 //! order, so the result depends on nothing but the state.
@@ -54,22 +55,40 @@ impl<'a> Bodies<'a> {
         Bodies { skip, ..self }
     }
 
-    fn solid(&self, body: &Body, mask: Contents) -> bool {
-        body.contents.intersects(mask) && !self.skip.contains(&Some(body.entity))
+    /// `trace`, as a shot or a Force power's line is traced: one that starts
+    /// inside a body and leaves it meets that body where it starts, as JA's
+    /// missiles take the entity they start in as the one they hit
+    /// (`G_RunMissile`). A body met by its model's box (a wraid's, a
+    /// rancor's) is wider than the room it keeps round it, so one standing
+    /// close to it can have its eyes or its gun inside that box.
+    pub fn shot(&self, start: [f32; 3], end: [f32; 3], extents: &Extents, mask: Contents) -> Trace {
+        let met = self.trace(start, end, extents, mask);
+        if !met.start_solid || met.entity.is_some() {
+            return met;
+        }
+        let inside = self.trace(start, start, extents, mask);
+        if inside.entity.is_some() { inside } else { met }
+    }
+
+    fn solid(&self, body: &Body, mask: Contents, exclude: Contents) -> bool {
+        body.contents.intersects(mask)
+            && !body.contents.intersects(exclude)
+            && !self.skip.contains(&Some(body.entity))
     }
 }
 
 impl Bodies<'_> {
     /// The bodies `extents` meets swept from `start` to `end`, after the
     /// world's `trace`: as a box, a box square to the axes; `round`, an
-    /// upright cylinder as wide as the box across, met by one.
+    /// upright cylinder as wide as the box across, which meets a living
+    /// actor's body as another such cylinder and any other body as its box.
     fn bodies_after(
         &self,
         mut trace: Trace,
         start: [f32; 3],
         end: [f32; 3],
         extents: &Extents,
-        mask: Contents,
+        (mask, exclude): (Contents, Contents),
         round: bool,
     ) -> Trace {
         if trace.all_solid {
@@ -84,11 +103,22 @@ impl Bodies<'_> {
         };
         let reach = (extents.mins, extents.maxs);
         let mut moved = false;
-        for body in self.bodies.iter().filter(|body| self.solid(body, mask)) {
+        for body in self
+            .bodies
+            .iter()
+            .filter(|body| self.solid(body, mask, exclude))
+        {
             if !crate::reaches(start, end, reach, &body.min, &body.max) {
                 continue;
             }
-            let clip = match round {
+            // Only a living actor is met round across. Any other body (the
+            // collision cells of a placeable a script made) is met as its
+            // box, as the level's brushes are. Met round, each cell was
+            // smaller than the box the mover's own overlap test uses, so a
+            // mover counted itself inside the placeable before it touched a
+            // cell and walked through it (the swoop bikes and speeders that
+            // Tatooine's dune sea scripts make).
+            let clip = match round && body.contents.intersects(Contents::BODY) {
                 true => brush::clip_round(
                     [
                         (body.min[0] + body.max[0]) * 0.5,
@@ -142,7 +172,21 @@ impl Bodies<'_> {
 impl CollisionWorld for Bodies<'_> {
     fn trace(&self, start: [f32; 3], end: [f32; 3], extents: &Extents, mask: Contents) -> Trace {
         let trace = self.world.trace(start, end, extents, mask);
-        self.bodies_after(trace, start, end, extents, mask, false)
+        self.bodies_after(trace, start, end, extents, (mask, Contents::NONE), false)
+    }
+
+    fn trace_excluding(
+        &self,
+        start: [f32; 3],
+        end: [f32; 3],
+        extents: &Extents,
+        mask: Contents,
+        exclude: Contents,
+    ) -> Trace {
+        let trace = self
+            .world
+            .trace_excluding(start, end, extents, mask, exclude);
+        self.bodies_after(trace, start, end, extents, (mask, exclude), false)
     }
 
     fn sweep(&self, start: [f32; 3], end: [f32; 3], shape: &Shape, mask: Contents) -> Trace {
@@ -150,7 +194,7 @@ impl CollisionWorld for Bodies<'_> {
             Shape::Box(extents) => self.trace(start, end, extents, mask),
             Shape::Upright(extents) => {
                 let trace = self.world.sweep(start, end, shape, mask);
-                self.bodies_after(trace, start, end, extents, mask, true)
+                self.bodies_after(trace, start, end, extents, (mask, Contents::NONE), true)
             }
             Shape::Capsule(capsule) => self.trace(start, end, &capsule.bounds(), mask),
         }
@@ -164,14 +208,21 @@ impl CollisionWorld for Bodies<'_> {
         };
         self.world.fits(at, shape, mask)
             && !self
-                .bodies_after(Trace::clear(at), at, at, extents, mask, round)
+                .bodies_after(
+                    Trace::clear(at),
+                    at,
+                    at,
+                    extents,
+                    (mask, Contents::NONE),
+                    round,
+                )
                 .all_solid
     }
 
     fn point_contents(&self, point: [f32; 3], mask: Contents) -> Contents {
         self.bodies
             .iter()
-            .filter(|body| self.solid(body, mask))
+            .filter(|body| self.solid(body, mask, Contents::NONE))
             .filter(|body| (0..3).all(|i| point[i] >= body.min[i] && point[i] <= body.max[i]))
             .fold(self.world.point_contents(point, mask), |all, body| {
                 all | body.contents
@@ -227,6 +278,18 @@ impl<'a> Masked<'a> {
 impl CollisionWorld for Masked<'_> {
     fn trace(&self, start: [f32; 3], end: [f32; 3], extents: &Extents, mask: Contents) -> Trace {
         self.world.trace(start, end, extents, self.mask(mask))
+    }
+
+    fn trace_excluding(
+        &self,
+        start: [f32; 3],
+        end: [f32; 3],
+        extents: &Extents,
+        mask: Contents,
+        exclude: Contents,
+    ) -> Trace {
+        self.world
+            .trace_excluding(start, end, extents, self.mask(mask), exclude)
     }
 
     fn sweep(&self, start: [f32; 3], end: [f32; 3], shape: &Shape, mask: Contents) -> Trace {

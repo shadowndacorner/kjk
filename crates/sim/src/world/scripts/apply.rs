@@ -1,5 +1,7 @@
 //! The scripts' changes put into the world.
 
+use std::sync::Arc;
+
 use super::*;
 
 /// Puts the scripts' changes into the world (jumps, facings, doors,
@@ -11,7 +13,11 @@ use super::*;
 pub(in crate::world) fn apply(
     mut commands: Commands,
     entities: Query<(Entity, &Id)>,
-    (level, rules): (Res<Static>, Res<crate::world::Rules>),
+    (level, rules, rulebook): (
+        Res<Static>,
+        Res<crate::world::Rules>,
+        Res<crate::world::RuleBookRes>,
+    ),
     clock: Res<Clock>,
     mut scripts: ResMut<Scripts>,
     (mut notices, (avatars, held), mut area, mut lost): (
@@ -26,9 +32,11 @@ pub(in crate::world) fn apply(
     mut players: Query<(&Id, &mut Player)>,
     mut objects: Query<(&Id, &mut Object)>,
     mut fighters: Query<(&Id, &mut Fighting)>,
-    (lives, mut placed): (
+    mut sheets: Query<(&Id, &mut PlayerSheet)>,
+    (lives, mut placed, mut shut): (
         Query<&crate::world::Lifetime>,
         Query<(&Id, &mut Placed), Without<Player>>,
+        ResMut<crate::world::shut_in::DoorShut>,
     ),
 ) {
     // The doors as they stand, for a jump's place.
@@ -112,10 +120,13 @@ pub(in crate::world) fn apply(
                 .find(|(of, _)| of.0 == id.0)
                 .and_then(|(_, object)| object.facts.as_ref())
                 .map_or(0.0, |facts| facts.personal_space);
-            (player.0.origin, crate::world::strikes::humanoid_space(own))
+            (
+                player.0.origin,
+                crate::world::strikes::humanoid_space_with_rules(own, &rulebook.0),
+            )
         })
         .collect();
-    for made in std::mem::take(&mut scripts.made) {
+    for mut made in std::mem::take(&mut scripts.made) {
         // One a script destroyed at once in the step that made it is never
         // put in (the entity would come after this step's changes, and the
         // destroy find nothing): TSL's Bao-Dur spawned twice as he joins
@@ -128,6 +139,22 @@ pub(in crate::world) fn apply(
             continue;
         }
         let kind = made.facts.kind;
+        // A script that makes a placeable or door and turns it in the same
+        // step (`AssignCommand(oCage, SetFacing(180.0))` in KOTOR 1's
+        // Leviathan `k_plev_escsetup`) turns it before it enters the world.
+        if kind != ObjectKind::Creature
+            && let Some(turned) = scripts
+                .changes
+                .iter()
+                .rev()
+                .find_map(|change| match change {
+                    Change::Face { who, yaw } if *who == made.id => Some(kind.yaw_facing(*yaw)),
+                    _ => None,
+                })
+        {
+            made.yaw = turned;
+            Arc::make_mut(&mut made.facts).yaw = turned;
+        }
         let index = area.instances.make(
             &level.0,
             crate::snapshot::Spawned {
@@ -160,6 +187,7 @@ pub(in crate::world) fn apply(
                     state: crate::snapshot::ObjectState {
                         state: made.facts.state,
                         trap,
+                        hidden: script::made_hidden(&made, &scripts.changes),
                         ..crate::snapshot::ObjectState::default()
                     },
                     facts: Some(made.facts),
@@ -179,7 +207,9 @@ pub(in crate::world) fn apply(
             .scripts()
             .filter(|_| made.kept.is_none() && !joining.contains(&made.id))
             .and_then(|library| library.experience().balance(made.facts.multiplier_set));
-        let sheet = balance.map_or(sheet, |set| set.scaled(sheet, scripts.state.pc_level()));
+        let mut sheet = balance.map_or(sheet, |set| {
+            set.scaled_with_rules(sheet, scripts.state.pc_level(), &rulebook.0)
+        });
         // Where the safe-location search stands it, as a jump's
         // (`install::jump_place`), clear of the living bodies and of those
         // made before it; none found, where it was put. An arena's foe
@@ -193,13 +223,15 @@ pub(in crate::world) fn apply(
             origin[2] += 0.125 - crate::motion::SOLE_Z;
             origin
         });
-        stood.push((origin, space));
         // A scaled creature stands whole, as TSL's executable leaves it.
         let whole = crate::combat::Fighter::of(&sheet);
         let mut fighter = match balance {
             Some(_) => whole,
-            None => whole.hurt_as(made.facts.hit_points),
+            None => whole.hurt_as(made.facts.hit_points, sheet.flags),
         };
+        if fighter.alive() {
+            stood.push((origin, space));
+        }
         let named = (made.facts.template.as_str(), made.facts.tag.as_str(), false);
         fighter.stance_set = crate::world::stances::made_with(rules.0, &level.0, named);
         if let Some(kept) = made.kept {
@@ -224,6 +256,12 @@ pub(in crate::world) fn apply(
                 _ => fighter.faction = script::faction_step(fighter.faction, change, made.id),
             }
         }
+        if fighter.mind.leader.is_some() && sheet.flags & crate::combat::sheet::flags::TSL != 0 {
+            sheet.mastery |= crate::combat::sheet::mastery::ELIGIBLE;
+        }
+        if let Some(career) = scripts.state.careers.get(&made.id.0) {
+            sheet.mastery = crate::combat::sheet::mastery::with_classes(sheet.mastery, career);
+        }
         // An animation a script played on it as it was made (TSL's medbay
         // body, made lying dead) is its from the start, as a trap's bits
         // are: the entity is put in after this step's changes.
@@ -247,6 +285,7 @@ pub(in crate::world) fn apply(
         })
         .or(made.kept.map(|kept| kept.look))
         .unwrap_or(fighter.look);
+        fighter.hidden = script::made_hidden(&made, &scripts.changes);
         commands.spawn((
             Id(crate::SimId(made.id.0)),
             Object {
@@ -256,7 +295,11 @@ pub(in crate::world) fn apply(
                 facts: Some(made.facts),
             },
             Placed(made.at),
-            Player(crate::motion::MotionState::standing(origin, made.yaw)),
+            Player(if fighter.alive() {
+                crate::motion::MotionState::standing(origin, made.yaw)
+            } else {
+                crate::motion::MotionState::dead(origin, made.yaw)
+            }),
             Fighting(fighter),
             PlayerSheet(sheet),
         ));
@@ -264,6 +307,16 @@ pub(in crate::world) fn apply(
     // The step's destroys, by id: the soonest each (the first of equals).
     let mut destroys: BTreeMap<u32, (Entity, u32, Option<Going>)> = BTreeMap::new();
     let changes = std::mem::take(&mut scripts.changes);
+    // The bodies a script destroyed at once this step: already gone for the
+    // scripts (`GetObjectByTag` finds them no more), so they hold no place a
+    // jump looks for.
+    let destroyed_now: Vec<u32> = changes
+        .iter()
+        .filter_map(|change| match change {
+            Change::Destroy { who, ms: 0, .. } => Some(who.0),
+            _ => None,
+        })
+        .collect();
     for change in changes {
         match change {
             Change::Sound {
@@ -299,7 +352,10 @@ pub(in crate::world) fn apply(
                 // free place of the rings about it within `install::JUMP` (the party
                 // jumped beside Kashyyyk's Star Map guardian would stand in
                 // its pedestal), clear of the other living bodies by the two
-                // bodies' personal spaces; no place, no jump.
+                // bodies' personal spaces; no place, no jump. A body a script
+                // destroyed at once this step holds no place: Sunry's trial
+                // takes the Republic prosecutor away as it jumps the Sith one
+                // onto the same mark (`k_pman_26a_aread`, issue 703).
                 let space = |id: u32| {
                     let own = objects
                         .iter()
@@ -314,18 +370,48 @@ pub(in crate::world) fn apply(
                         .any(|(of, fighting)| of.0 == id && fighting.0.alive())
                 };
                 let mine = space(who.0);
+                let stands =
+                    |id: SimId| id.0 != who.0 && alive(id) && !destroyed_now.contains(&id.0);
                 let taken: Vec<([f32; 3], f32)> = players
                     .iter()
-                    .filter(|(id, _)| id.0.0 != who.0 && alive(id.0))
+                    .filter(|(id, _)| stands(id.0))
                     .map(|(id, player)| (player.0.origin, mine + space(id.0.0)))
                     .collect();
+                let from = players
+                    .iter()
+                    .find(|(id, _)| id.0.0 == who.0)
+                    .map(|(_, player)| player.0.origin);
+                let object_states: std::collections::HashMap<u32, crate::snapshot::ObjectState> =
+                    objects
+                        .iter()
+                        .filter(|(id, _)| !destroyed_now.contains(&id.0.0))
+                        .map(|(_, object)| (object.index, object.state))
+                        .collect();
+                let state_of = |index: u32| {
+                    object_states
+                        .get(&index)
+                        .copied()
+                        .unwrap_or(crate::snapshot::ObjectState::GONE)
+                };
+                let reachable = |stand: [f32; 3]| {
+                    from.is_none_or(|origin| {
+                        crate::walk::leads_with_rules(
+                            &level.0,
+                            stand,
+                            origin,
+                            &state_of,
+                            &rulebook.0,
+                        )
+                    })
+                };
                 let free = level.0.with(states.as_deref(), |world| {
-                    crate::install::jump_place(
+                    crate::install::jump_place_reachable(
                         &level.0,
                         world,
                         to,
                         &taken,
                         (mine * collision::UNIT, crate::install::JUMP),
+                        &reachable,
                     )
                 });
                 #[cfg(feature = "probes")]
@@ -342,7 +428,7 @@ pub(in crate::world) fn apply(
                     free,
                     players
                         .iter()
-                        .filter(|(id, _)| id.0.0 != who.0 && alive(id.0))
+                        .filter(|(id, _)| stands(id.0))
                         .map(|(id, player)| (id.0.0, player.0.origin, mine + space(id.0.0))),
                 ));
                 if let Some(free) = free
@@ -353,6 +439,11 @@ pub(in crate::world) fn apply(
                     ps.origin = free;
                     ps.velocity = [0.0; 3];
                     ps.face(yaw);
+                    if let Some((_, mut fighting)) =
+                        fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                    {
+                        fighting.0.mind.yield_step = None;
+                    }
                 }
             }
             Change::Halt { who } => {
@@ -364,6 +455,14 @@ pub(in crate::world) fn apply(
             Change::Face { who, yaw } => {
                 if let Some((_, mut player)) = players.iter_mut().find(|(id, _)| id.0.0 == who.0) {
                     player.0.face(yaw);
+                } else if let Some((_, mut object)) =
+                    objects.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                {
+                    let bearing = object.kind.yaw_facing(yaw);
+                    area.instances.set_yaw(object.index, bearing);
+                    if let Some(facts) = &mut object.facts {
+                        Arc::make_mut(facts).yaw = bearing;
+                    }
                 }
             }
             Change::TakeView { who, angles, view } => {
@@ -378,16 +477,64 @@ pub(in crate::world) fn apply(
             } => {
                 if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
                     && !fighting.0.dead()
-                    && fighting
-                        .0
-                        .acting
-                        .is_none_or(|acting| acting.animation != animation)
                 {
-                    fighting.0.acting = Some(Acting {
-                        animation,
-                        since: clock.time_ms,
-                        ms,
-                    });
+                    let acting = &mut fighting.0.acting;
+                    match acting {
+                        // Going on with it; one asked to loop until stopped
+                        // now loops so.
+                        Some(going)
+                            if going.animation == animation && going.playing(clock.time_ms) =>
+                        {
+                            if ms == u32::MAX {
+                                going.ms = ms;
+                            }
+                        }
+                        _ => {
+                            *acting = Some(Acting {
+                                animation,
+                                since: clock.time_ms,
+                                ms,
+                            });
+                        }
+                    }
+                }
+            }
+            Change::Gesture { who, play, talk } => {
+                if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                    && !fighting.0.dead()
+                {
+                    fighting.0.gesture(play, talk, clock.time_ms);
+                }
+            }
+            Change::StopAnimating { who, animation } => {
+                if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                    && fighting.0.acting.is_some_and(|acting| {
+                        acting.animation == animation && acting.ms == u32::MAX
+                    })
+                {
+                    fighting.0.end_gesture(false);
+                }
+            }
+            Change::ResetDialogPose { who } => {
+                if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                    && !fighting.0.debilitated(clock.time_ms)
+                    && !(fighting.0.acting)
+                        .is_some_and(|acting| crate::combat::gesture::lying(acting.animation))
+                {
+                    fighting.0.acting = None;
+                    fighting.0.gesture = None;
+                }
+            }
+            // A creature keeps the flag on its fighter, a door or a
+            // placeable on its object state.
+            Change::Render { who, enabled } => {
+                if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                {
+                    fighting.0.hidden = !enabled;
+                } else if let Some((_, mut object)) =
+                    objects.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                {
+                    object.state.hidden = !enabled;
                 }
             }
             Change::Animate {
@@ -430,15 +577,15 @@ pub(in crate::world) fn apply(
                     if fighter.acting.is_some_and(|acting| acting.ms == u32::MAX) {
                         fighter.acting = None;
                     }
-                    // A new move after a walk given up walks anew (its
-                    // stalls too); one sent again while its walk goes on
-                    // keeps its stalls, so a walk re-sent each step (a
-                    // fight's chase) still stalls, steps aside and plans
-                    // round what holds it.
+                    // Only a distinct new move (`anew: true`) resets the
+                    // walker; forced-move retries (`anew: false`) preserve
+                    // bump/blocker/stage state so normal and forced moves
+                    // share the same escalation.
                     if let Some(walker) = fighter.mind.walker.as_mut() {
-                        match anew && walker.stuck() {
-                            true => walker.begin_anew(),
-                            false => walker.count_bumps_afresh(),
+                        if anew {
+                            walker.begin_anew();
+                        } else if walker.stage == 0 {
+                            walker.count_bumps_afresh();
                         }
                     }
                 }
@@ -447,9 +594,7 @@ pub(in crate::world) fn apply(
                 if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
                 {
                     let fighter = &mut fighting.0;
-                    // A body dying in place keeps its dying clip.
-                    let dying = |acting: Acting| acting.animation == crate::combat::death::DIE;
-                    if !fighter.acting.is_some_and(dying) {
+                    if !fighter.acting.is_some_and(Acting::outlives_a_clear) {
                         fighter.acting = None;
                     }
                     fighter.mind.last_seen = None;
@@ -470,41 +615,108 @@ pub(in crate::world) fn apply(
             // `ActionOpenDoor` (`k_drd_death`) and its `OnOpen` (`a_luxa`)
             // begins Slusk's scene.
             Change::Door { door, open, by } => {
-                let Some((_, mut object)) = objects.iter_mut().find(|(id, _)| id.0.0 == door.0)
-                else {
+                let target = objects
+                    .iter()
+                    .find(|(id, _)| id.0.0 == door.0)
+                    .map(|(_, object)| (object.index, object.state, object.facts.clone()));
+                let Some((index, state, facts)) = target else {
                     continue;
                 };
-                if (object.state.state != 0) == open {
+                if (state.state != 0) == open {
                     continue;
                 }
-                // A door closes on no one standing in its doorway: it would
-                // shut them in its panels (Manaan's Sith base, its wing door
-                // behind an apprentice). KOTOR's executable closes it at once
-                // (its close looks for no one in the way), so it closes once
-                // the doorway is clear: its own queue
-                // asks again (Citadel Station's Exchange door, shut and locked
-                // behind Slusk as he walks through it to his desk).
-                let index = object.index;
-                let standing_in = players.iter().any(|(id, player)| {
-                    let alive = fighters
-                        .iter()
-                        .find(|(of, _)| of.0 == id.0)
-                        .is_none_or(|(_, fighting)| fighting.0.alive());
-                    alive
-                        && crate::world::in_doorway(
-                            &level.0,
-                            index,
-                            player.0.origin,
-                            player.0.maxs_z,
-                        )
-                });
                 // Nor does one broken open (`world::objects`).
-                let broken =
-                    (object.facts.as_deref()).is_some_and(|facts| object.state.broken(facts));
-                if !open && broken {
+                if !open && facts.as_deref().is_some_and(|facts| state.broken(facts)) {
                     continue;
                 }
-                if !open && standing_in {
+                // A door closes on no one passing through its doorway: it
+                // would shut them in its panels (Manaan's Sith base, its wing
+                // door behind an apprentice). KOTOR's executable closes it at
+                // once (its close looks for no one in the way), so it closes
+                // once no one in the doorway is on the move: its own queue
+                // asks again (Citadel Station's Exchange door, shut and locked
+                // behind Slusk as he walks through it to his desk). Nor does it
+                // lock shut across the path of an active mover whose goal is
+                // still through it (Peragus's airlock door `TO102PER` during
+                // `k_102exit`). One standing still there with nothing left to
+                // do does not keep it open: the door closes, and the body is
+                // put beside it (`shut_in`), never left inside it. Grenn's
+                // officer stops a metre short of his mark outside the Exile's
+                // apartment in Residential 082 East, in the doorway, and the
+                // apartment's door (`a_grenn_intro`) must close and lock behind
+                // Grenn all the same.
+                let door_states: std::collections::BTreeMap<u32, crate::snapshot::ObjectState> =
+                    if !open {
+                        objects
+                            .iter()
+                            .map(|(_, object)| (object.index, object.state))
+                            .collect()
+                    } else {
+                        std::collections::BTreeMap::new()
+                    };
+                let passing = !open
+                    && players.iter().any(|(id, player)| {
+                        let fighter = fighters.iter().find(|(of, _)| of.0 == id.0);
+                        let alive = fighter.is_none_or(|(_, fighting)| fighting.0.alive());
+                        if !alive {
+                            return false;
+                        }
+                        let [x, y, _] = player.0.velocity;
+                        let busy = (scripts.state.actions.get(&id.0.0))
+                            .is_some_and(|queue| !queue.is_empty());
+                        let in_way = (x != 0.0 || y != 0.0 || busy)
+                            && crate::world::in_doorway(
+                                &level.0,
+                                index,
+                                player.0.origin,
+                                player.0.maxs_z,
+                            );
+                        if in_way {
+                            return true;
+                        }
+                        let not_stuck = fighter.is_none_or(|(_, fighting)| {
+                            fighting.0.mind.walker.is_none_or(|w| !w.stuck())
+                        });
+                        not_stuck
+                            && scripts.state.goals.get(&id.0.0).is_some_and(|goal| {
+                                let target = crate::walk::on_floor_walkmesh_with_rules(
+                                    &level.0,
+                                    goal.point,
+                                    &rulebook.0,
+                                );
+                                let open_state = |i: u32| {
+                                    door_states
+                                        .get(&i)
+                                        .copied()
+                                        .unwrap_or(crate::snapshot::ObjectState::GONE)
+                                };
+                                let shut_state = |i: u32| {
+                                    if i == index {
+                                        crate::snapshot::ObjectState {
+                                            state: 0,
+                                            lock: crate::snapshot::lock::LOCKED,
+                                            ..open_state(i)
+                                        }
+                                    } else {
+                                        open_state(i)
+                                    }
+                                };
+                                crate::walk::leads_walkmesh_with_rules(
+                                    &level.0,
+                                    player.0.origin,
+                                    target,
+                                    &open_state,
+                                    &rulebook.0,
+                                ) && !crate::walk::leads_walkmesh_with_rules(
+                                    &level.0,
+                                    player.0.origin,
+                                    target,
+                                    &shut_state,
+                                    &rulebook.0,
+                                )
+                            })
+                    });
+                if !open && passing {
                     let again = script::actions::Queued {
                         action: script::actions::Action::Door { door, open },
                         started_ms: None,
@@ -517,15 +729,29 @@ pub(in crate::world) fn apply(
                         .insert(0, again);
                     continue;
                 }
+                let Some((_, mut object)) = objects.iter_mut().find(|(id, _)| id.0.0 == door.0)
+                else {
+                    continue;
+                };
                 let from = players
                     .iter()
                     .find(|(id, _)| id.0.0 == by.0 && by != door)
                     .map(|(_, player)| scale(player.0.origin, collision::UNIT));
                 let facts = area.instances.get(object.index);
-                object.state.state = match facts {
+                let state = match facts {
                     Some(facts) if open => facts.opening(from),
                     _ => u8::from(open),
                 };
+                if open {
+                    let open_ms = facts.map_or(0, |facts| facts.open_ms);
+                    object.state.open_by_other(state, open_ms);
+                } else {
+                    object.state.state = state;
+                    object.state.opening_ms = 0;
+                }
+                if !open {
+                    shut.0 = true;
+                }
                 if open {
                     let opened = (door.0, script::last::OPENED);
                     scripts.state.last.insert(opened, by.0);
@@ -543,7 +769,12 @@ pub(in crate::world) fn apply(
                 let chart = level.0.module().and_then(|module| module.map);
                 let module = area.place.as_ref().map(|place| place.module.clone());
                 if let (Some(chart), Some(module)) = (chart, module) {
-                    crate::fog::reveal(&mut area.explored, &module, &chart, how);
+                    crate::fog::reveal(
+                        std::sync::Arc::make_mut(&mut area.explored),
+                        &module,
+                        &chart,
+                        how,
+                    );
                 }
             }
             Change::MapPin {
@@ -571,11 +802,24 @@ pub(in crate::world) fn apply(
                 {
                     join(&mut fighting.0, joins);
                 }
+                if let Some((_, mut ps)) = sheets.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                    && ps.0.flags & crate::combat::sheet::flags::TSL != 0
+                {
+                    if joins {
+                        ps.0.mastery |= crate::combat::sheet::mastery::ELIGIBLE;
+                    } else {
+                        ps.0.mastery &= !crate::combat::sheet::mastery::ELIGIBLE;
+                    }
+                }
             }
             Change::Faction { who, faction } => {
                 if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
                 {
                     fighting.0.faction = Some(faction);
+                } else if let Some((_, mut object)) =
+                    objects.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                {
+                    object.state.faction = Some(faction);
                 }
             }
             Change::Hand { who, ms } => {
@@ -588,7 +832,12 @@ pub(in crate::world) fn apply(
             Change::Pay { who, cost } => {
                 if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
                 {
-                    crate::combat::effects::charge(&mut fighting.0, cost, clock.time_ms);
+                    crate::combat::effects::charge_with_rules(
+                        &mut fighting.0,
+                        cost,
+                        clock.time_ms,
+                        &rulebook.0,
+                    );
                 }
             }
             Change::Stealth { who, on } => {
@@ -601,6 +850,9 @@ pub(in crate::world) fn apply(
             // (R1): a player's own its seat's companions no seat drives, a
             // party one every member and the seats' bodies (I30 P7).
             Change::Gather { around, who } => {
+                if scripts.state.party.solo {
+                    continue;
+                }
                 let member = |id: &Id, fighting: &Fighting| {
                     let mind = &fighting.0.mind;
                     fighting.0.alive()
@@ -633,6 +885,17 @@ pub(in crate::world) fn apply(
                     .map(|(id, _)| id.0)
                     .collect();
                 members.sort();
+                let door_states: std::collections::BTreeMap<u32, crate::snapshot::ObjectState> =
+                    objects
+                        .iter()
+                        .map(|(_, object)| (object.index, object.state))
+                        .collect();
+                let door_state = |index: u32| {
+                    door_states
+                        .get(&index)
+                        .copied()
+                        .unwrap_or(crate::snapshot::ObjectState::GONE)
+                };
                 let states = level.0.states(
                     objects
                         .iter()
@@ -641,9 +904,11 @@ pub(in crate::world) fn apply(
                 crate::world::coop_talk::gather(
                     &level.0,
                     states.as_deref(),
+                    &door_state,
                     SimId(around.0),
                     &members,
                     &mut players,
+                    &rulebook.0,
                 );
             }
             Change::HitPoints { who, hp } => {
@@ -658,12 +923,34 @@ pub(in crate::world) fn apply(
                     && fighting.0.alive()
                 {
                     let fighter = &mut fighting.0;
-                    let now =
-                        |sheet| crate::combat::effects::sheet_now(sheet, fighter, clock.time_ms);
+                    let book = &rulebook.0;
+                    let now = |sheet| {
+                        crate::combat::effects::sheet_now_with_rules(
+                            sheet,
+                            fighter,
+                            clock.time_ms,
+                            book,
+                        )
+                    };
                     let (before, after) = (now(before), now(after));
                     let gained = i32::from(after.force_points()) - i32::from(before.force_points());
                     fighter.hp = i32::from(after.max_hp) * script::HUNDREDTHS;
                     fighter.fp = (fighter.fp + gained * script::HUNDREDTHS).max(0);
+                }
+            }
+            Change::Whole { who, sheet } => {
+                if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                    && fighting.0.alive()
+                {
+                    let fighter = &mut fighting.0;
+                    let now = crate::combat::effects::sheet_now_with_rules(
+                        sheet,
+                        fighter,
+                        clock.time_ms,
+                        &rulebook.0,
+                    );
+                    fighter.hp = i32::from(now.max_hp) * script::HUNDREDTHS;
+                    fighter.fp = i32::from(now.pool()) * script::HUNDREDTHS;
                 }
             }
             Change::CancelCombat { who } => {
@@ -687,7 +974,9 @@ pub(in crate::world) fn apply(
                 if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
                 {
                     let fighter = &mut fighting.0;
-                    fighter.combat_until = fighter.combat_until.max(clock.time_ms + COMBAT_MS);
+                    fighter.combat_until = fighter
+                        .combat_until
+                        .max(clock.time_ms + rulebook.0.combat.timing.combat_ms);
                 }
             }
             // TSL's fake combat: taken only out of a real fight, held until
@@ -698,6 +987,9 @@ pub(in crate::world) fn apply(
                     let fighter = &mut fighting.0;
                     let real = fighter.combat_until > clock.time_ms;
                     if on && !real {
+                        if !matches!(fighter.sheath, Sheath::Lit | Sheath::Drawn) {
+                            fighter.sheath = Sheath::Fight;
+                        }
                         fighter.fake_until = crate::combat::fighter::HELD;
                     } else if !on && fighter.faking(clock.time_ms) {
                         fighter.fake_until = 0;
@@ -716,12 +1008,14 @@ pub(in crate::world) fn apply(
                     let fighter = &mut fighting.0;
                     let now = clock.time_ms;
                     if fighter.alive() && fighter.flourish_ready <= now {
-                        fighter.flourish_ready = now + FLOURISH_MS;
+                        fighter.flourish_ready = now + rulebook.0.world.timings.flourish_ms;
                         if !matches!(fighter.sheath, Sheath::Lit | Sheath::Drawn) {
                             fighter.sheath = Sheath::Fight;
                         }
                         if fighter.combat_until <= now {
-                            fighter.fake_until = fighter.fake_until.max(now + COMBAT_MS);
+                            fighter.fake_until = fighter
+                                .fake_until
+                                .max(now + rulebook.0.combat.timing.combat_ms);
                         }
                     }
                 }
@@ -778,6 +1072,13 @@ pub(in crate::world) fn apply(
                     fighter.weapon_wait_ms = fighter.weapon_wait_ms.max(0) + crate::combat::SWAP_MS;
                 }
             }
+            // The hold on a changed feat line was for the weapon put away.
+            Change::WeaponSetsSwitched { who } => {
+                if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                {
+                    fighting.0.mind.feat_at = 0;
+                }
+            }
             Change::Usable { who, sheet, used } => {
                 if let Some((entity, _)) = entities.iter().find(|(_, id)| id.0.0 == who.0) {
                     commands.entity(entity).insert(PlayerSheet(sheet));
@@ -806,6 +1107,22 @@ pub(in crate::world) fn apply(
                     fighting.0.covert.stealth = false;
                 }
             }
+        }
+    }
+    // A gesture played once ends when it has played out, and every gesture
+    // of a conversation ends with it: the body goes back to what the
+    // gesture went over (`combat::gesture`).
+    for (_, mut fighting) in &mut fighters {
+        let Some(gesture) = fighting.0.gesture else {
+            continue;
+        };
+        let over = !(scripts.state.talk.conversations.iter()).any(|c| c.id == gesture.talk);
+        let acting = fighting.0.acting;
+        if over
+            || !gesture.shows(acting)
+            || !acting.is_some_and(|acting| acting.playing(clock.time_ms))
+        {
+            fighting.0.end_gesture(over);
         }
     }
     // Out of the world after `ms`, drawn going; one going sooner already

@@ -1,8 +1,36 @@
-# The literal constants in crates/sim that are no rules: `file NAME  # why`.
-# A table's row, a bit flag, a format's version, a script constant's number,
+# The literal constants in crates/sim, crates/sim_core and crates/mod_abi that are no
+# rules: `file NAME  # why`. A table's row, a bit flag, a format's version, a script constant's number,
 # a buffer's size. The approved test `rulebook` fails on a literal constant
 # neither a rule's alias nor listed here, and on a line that names none:
 # a number the game plays by belongs in the book (data/rules/README.md).
+crates/mod_abi/src/lib.rs ABSORB  # a bit flag: Force Absorb runs on a character an enemy tactic hook sees
+crates/mod_abi/src/lib.rs COMP_WRITE_REMOVE  # wire opcode for removing a mod component row in kjk_on_damage output
+crates/mod_abi/src/lib.rs COMP_WRITE_SET  # wire opcode for setting a mod component row in kjk_on_damage output
+crates/mod_abi/src/lib.rs MAX_FIXED_COMPONENT_BYTES  # hard ABI limit on fixed-size mod component payload bytes
+crates/mod_abi/src/lib.rs MAX_VAR_COMPONENT_BYTES  # hard ABI limit on variable-size mod component payload bytes
+crates/mod_abi/src/lib.rs FLOORED  # a bit flag: a character an enemy tactic hook sees is knocked down
+crates/mod_abi/src/lib.rs LEAST_MOVE_PERMILLE  # a bound on what a mod hook may change
+crates/mod_abi/src/lib.rs MOST_AI_SEEN  # a buffer's size: the characters an enemy tactic hook sees
+crates/mod_abi/src/lib.rs MOST_AI_SPELLS  # a buffer's size: the effects an enemy tactic hook sees on one character
+crates/mod_abi/src/lib.rs MOST_BID_PERMILLE  # a bound on what a mod hook may change
+crates/mod_abi/src/lib.rs MOST_CAST_TARGETS  # a buffer's size: the targets a cast names to a mod hook
+crates/mod_abi/src/lib.rs MOST_EFFECT_CMDS  # a buffer's size: the commands a mod hook may give
+crates/mod_abi/src/lib.rs MOST_MOVE_PERMILLE  # a bound on what a mod hook may change
+crates/mod_abi/src/lib.rs MOST_SCALE_PERMILLE  # a bound on what a mod hook may change
+crates/mod_abi/src/lib.rs MOST_STAT_DELTA  # a bound on what a mod hook may change
+crates/mod_abi/src/lib.rs MOST_TACTIC_BIDS  # a buffer's size: the bids an enemy tactic hook may make
+crates/mod_abi/src/lib.rs PROTECT  # a bit flag: Force Armor runs on a character an enemy tactic hook sees
+crates/mod_abi/src/lib.rs RENEW_WITHIN_MS  # a bound on what a mod hook may change
+crates/mod_abi/src/lib.rs RESIST  # a bit flag: Energy Resistance runs on a character an enemy tactic hook sees
+crates/mod_abi/src/lib.rs SLOWED  # a bit flag: Slow runs on a character an enemy tactic hook sees
+crates/mod_abi/src/lib.rs SPEED  # a bit flag: Burst of Speed runs on a character an enemy tactic hook sees
+crates/mod_abi/src/lib.rs STUNNED  # a bit flag: a character an enemy tactic hook sees is stunned
+crates/mod_abi/src/lib.rs VALOR  # a bit flag: Valor runs on a character an enemy tactic hook sees
+crates/mod_abi/src/wasm.rs COMP_FLAG_REMOVE  # row header flag bit marking a mod component row for removal
+crates/mod_abi/src/wasm.rs INIT_NUMBERS_AT  # an offset in the WASM mod interface: where the first init number is
+crates/mod_abi/src/wasm.rs IO_BYTES  # a buffer's size: the bytes a WASM mod sets aside for one hook call
+crates/mod_abi/src/wasm.rs MOST_INIT_NUMBERS  # a buffer's size: the numbers a WASM mod gets when it loads
+crates/mod_abi/src/wasm.rs MOST_STATUS_ENTRIES  # a buffer's size: the status entries one call of a WASM mod's status hook covers
 crates/sim/src/action.rs ALL  # every interaction verb, a list
 crates/sim/src/action.rs ARENA  # a player action's wire tag
 crates/sim/src/action.rs ASSEMBLE  # a player action's wire tag
@@ -10,6 +38,7 @@ crates/sim/src/action.rs BREAK  # a player action's wire tag
 crates/sim/src/action.rs BREAKDOWN  # a player action's wire tag
 crates/sim/src/action.rs BUY  # a player action's wire tag
 crates/sim/src/action.rs CAST  # a player action's wire tag
+crates/sim/src/action.rs CHEAT  # a player action's wire tag
 crates/sim/src/action.rs CHOOSE_PARTY  # a player action's wire tag
 crates/sim/src/action.rs CLOSE  # a player action's wire tag
 crates/sim/src/action.rs CREATE  # a player action's wire tag
@@ -22,6 +51,7 @@ crates/sim/src/action.rs FORFEIT  # a player action's wire tag
 crates/sim/src/action.rs FORM  # a player action's wire tag
 crates/sim/src/action.rs GRENADE  # a player action's wire tag
 crates/sim/src/action.rs HOLSTER  # a player action's wire tag
+crates/sim/src/action.rs JOIN_TALKS  # a player action's wire tag
 crates/sim/src/action.rs LEAD  # a player action's wire tag
 crates/sim/src/action.rs LEAVE  # a player action's wire tag
 crates/sim/src/action.rs LEVEL_UP  # a player action's wire tag
@@ -39,6 +69,7 @@ crates/sim/src/action.rs RECOVER  # a player action's wire tag
 crates/sim/src/action.rs REQUEST  # a player action's wire tag
 crates/sim/src/action.rs RESUME  # a player action's wire tag
 crates/sim/src/action.rs REVIVE  # a player action's wire tag
+crates/sim/src/action.rs SCREEN  # a player action's wire tag
 crates/sim/src/action.rs SCREEN_CLOSED  # a player action's wire tag
 crates/sim/src/action.rs SCREEN_OPENED  # a player action's wire tag
 crates/sim/src/action.rs SELL  # a player action's wire tag
@@ -61,9 +92,11 @@ crates/sim/src/action.rs WATCH  # a player action's wire tag
 crates/sim/src/action.rs SUB_SCREEN  # a player action's wire tag
 crates/sim/src/combat/ai.rs TASKS  # the tasks' wire order
 crates/sim/src/combat/bar.rs ALL  # table width: the FeatLine enum's variants
+crates/sim/src/combat/bar.rs DEVICE  # a device slot's wire tag
 crates/sim/src/combat/bar.rs EMPTY  # an empty slot's wire tag
 crates/sim/src/combat/bar.rs FILLED  # the action bar's layout: the slots its own fill uses
 crates/sim/src/combat/bar.rs KEPT  # the action bar's layout: the slots the HUD always shows
+crates/sim/src/combat/bar.rs MINE  # format bit index: preserves Contents::others bit layout across older saves
 crates/sim/src/combat/bar.rs SHELVES  # table width: the Shelf enum's variants, in the wheel's order
 crates/sim/src/combat/bar.rs SLOTS  # the action bar's layout: its number of slots
 crates/sim/src/combat/damage.rs WHOLE_CADENCE_MS  # derived: the round over the pace
@@ -95,17 +128,25 @@ crates/sim/src/combat/effects.rs SLEEP  # TSL executable's state number
 crates/sim/src/combat/effects.rs STUNNED  # TSL executable's state number
 crates/sim/src/combat/effects.rs WHIRLWIND  # a hold's state number
 crates/sim/src/combat/fighter.rs ALL  # every Location, a list
+crates/sim/src/combat/fighter.rs COUNTS  # a snapshot field's width: the plain punches a punch chain's two bits count
 crates/sim/src/combat/fighter.rs EVENTS  # a snapshot ring's size
+crates/sim/src/combat/fighter.rs FINISHERS  # a table's size: the three finisher clips KOTOR 2 has for each unarmed style (`duel::fists::FINISHER_HIT_MS`)
+crates/sim/src/combat/fighter.rs STYLES  # a table's size: the three styles bare hands punch in (`Melee::fist_style`)
 crates/sim/src/combat/force.rs FEAR  # IMMUNITY_TYPE_* script constant
 crates/sim/src/combat/force.rs GESTURES  # enum order for the wire encoding
 crates/sim/src/combat/force.rs MIND_SPELLS  # IMMUNITY_TYPE_* script constant
 crates/sim/src/combat/force.rs PARALYSIS  # IMMUNITY_TYPE_* script constant
 crates/sim/src/combat/force.rs POISON  # IMMUNITY_TYPE_* script constant
+crates/sim/src/combat/force.rs STREAMS  # storage size of a fighter's slice streams (snapshot layout)
 crates/sim/src/combat/force.rs POWERS  # enum order for the wire encoding
 crates/sim/src/combat/force.rs PULL  # Command::force's id for JA's pull, beyond spells.2da's rows
 crates/sim/src/combat/force.rs SLEEP  # IMMUNITY_TYPE_* script constant
 crates/sim/src/combat/force.rs STUN  # IMMUNITY_TYPE_* script constant
 crates/sim/src/combat/force.rs TRAP  # IMMUNITY_TYPE_* script constant
+crates/sim/src/combat/gesture.rs LYING  # ANIMATION_LOOPING_* script constants: the loops a body lies in
+crates/sim/src/combat/gesture.rs LYING_ROWS  # animations.2da rows of the loops a body lies in
+crates/sim/src/combat/gesture.rs SITTING  # ANIMATION_LOOPING_* script constants: the loops a body sits in
+crates/sim/src/combat/gesture.rs SITTING_ROWS  # animations.2da rows of the loops a body sits in
 crates/sim/src/combat/forms.rs AFFINITY  # spells.2da row (a Form)
 crates/sim/src/combat/forms.rs ATARU  # spells.2da row (a Form)
 crates/sim/src/combat/forms.rs FOCUS  # spells.2da row (a Form)
@@ -162,7 +203,6 @@ crates/sim/src/combat/items.rs COLD  # a damageflags bit
 crates/sim/src/combat/items.rs ELECTRICAL  # a damageflags bit
 crates/sim/src/combat/items.rs FIRE  # a damageflags bit
 crates/sim/src/combat/items.rs INJECT  # a script constant's number (ANIMATION_FIREFORGET_INJECT)
-crates/sim/src/combat/items.rs KINDS  # a snapshot array's size
 crates/sim/src/combat/items.rs REDRAW_BIT  # a bit flag in the snapshot's readied-grenade byte
 crates/sim/src/combat/mind.rs AIM_STEP  # Command::aim's wire step
 crates/sim/src/combat/mind.rs SWINGS  # the movement keys that pick each swing (input axes)
@@ -198,6 +238,7 @@ crates/sim/src/combat/saber/look.rs ROLL  # an axis index
 crates/sim/src/combat/saber/look.rs YAW  # an axis index
 crates/sim/src/combat/saber/duel/aim.rs PART_MS  # the length of a part of the camera turn, which is one step at the sim's rate (rate::TICK_HZ)
 crates/sim/src/combat/saber/duel/exchange.rs NO_ODDS  # the blank a side whose swing no rule weighs carries, not a chance the game plays by
+crates/sim/src/combat/saber/duel/exchange.rs PLAIN_BLOCK_COST  # a unit: the factor of 1000 thousandths that leaves a block's cost as it is
 crates/sim/src/combat/saber/duel/shots.rs EDGE_SLACK  # the rounding a bolt exactly on an arc's edge may fall short by, not a rule the game plays by
 crates/sim/src/combat/saber/mod.rs ALL  # a table of the blocked states (an enum's values, wire order)
 crates/sim/src/combat/saber/mod.rs REFLEX  # a save's index
@@ -206,10 +247,10 @@ crates/sim/src/combat/saber/moves.rs BROKEN_PARRY_AT  # the quadrants of the bro
 crates/sim/src/combat/saber/moves.rs GUARDS  # the five guard quadrants, in move order (the table's enumeration)
 crates/sim/src/combat/saber/moves.rs RING  # the seven ring quadrants (an enum's values)
 crates/sim/src/combat/saber/moves.rs SWINGS  # the seven swings' quadrants, in move order (the table's enumeration)
-crates/sim/src/combat/saber/power.rs WIN_GATES  # a table: which window gates each super-break win, by lock block (the windows are rules)
 crates/sim/src/combat/saber/sweep.rs CONTACTS  # a buffer size: the bodies a swing keeps count of, in the snapshot
 crates/sim/src/combat/saber/throw.rs FLIGHTS  # a table of the flights (an enum's values, wire order)
 crates/sim/src/combat/sheet.rs ALL  # every Ability, a list
+crates/sim/src/combat/sheet.rs ASSASSIN_PROTOCOLS  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs ASSURED_HIT  # a bit flag
 crates/sim/src/combat/sheet.rs AWARENESS  # skills.2da row
 crates/sim/src/combat/sheet.rs BLUDGEONING  # a damageflags bit; iprp_damagetype.2da row
@@ -219,20 +260,32 @@ crates/sim/src/combat/sheet.rs COMPUTER_USE  # skills.2da row
 crates/sim/src/combat/sheet.rs CONDITIONING  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs CRITICAL_STRIKE  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs DAMAGE_TYPES  # iprp_damagetype.2da's row count
+crates/sim/src/combat/sheet.rs DEFLECT  # feat.2da row (KOTOR 2 Deflect)
 crates/sim/src/combat/sheet.rs DEMOLITIONS  # skills.2da row
 crates/sim/src/combat/sheet.rs DOUBLE  # a bit flag
 crates/sim/src/combat/sheet.rs DROID  # a sheet flag bit; racialtypes.2da row
+crates/sim/src/combat/sheet.rs DROID_INTERFACE  # feat.2da row
+crates/sim/src/combat/sheet.rs ELIGIBLE  # a sheet mastery bit
+crates/sim/src/combat/sheet.rs GUARDIAN  # a sheet mastery bit
+crates/sim/src/combat/sheet.rs CONSULAR  # a sheet mastery bit
+crates/sim/src/combat/sheet.rs SENTINEL  # a sheet mastery bit
+crates/sim/src/combat/sheet.rs WARRIOR_PRESTIGE  # a sheet mastery bit
+crates/sim/src/combat/sheet.rs MYSTIC_PRESTIGE  # a sheet mastery bit
+crates/sim/src/combat/sheet.rs SHADOW_PRESTIGE  # a sheet mastery bit
+crates/sim/src/combat/sheet.rs DROID_TRICK  # feat.2da row
 crates/sim/src/combat/sheet.rs DUAL_STRIKE  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
 crates/sim/src/combat/sheet.rs DUELING  # feat.2da row(s)
+crates/sim/src/combat/sheet.rs ECHANI_STRIKE  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs ELECTRICAL  # a damageflags bit; iprp_damagetype.2da row
 crates/sim/src/combat/sheet.rs ENERGY  # a damageflags bit; iprp_damagetype.2da row
 crates/sim/src/combat/sheet.rs EVASION  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
 crates/sim/src/combat/sheet.rs EXTRAS  # a weapon's slots (a snapshot array's size)
-crates/sim/src/combat/sheet.rs FINESSE_LIGHTSABERS  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
+crates/sim/src/combat/sheet.rs FINESSE_LIGHTSABERS  # feat.2da row(s): KOTOR 2's
 crates/sim/src/combat/sheet.rs FINESSE_MELEE_WEAPONS  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
 crates/sim/src/combat/sheet.rs FIRE  # a damageflags bit; iprp_damagetype.2da row
 crates/sim/src/combat/sheet.rs FLURRY  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs FLURRY_RANKS  # feat.2da row(s)
+crates/sim/src/combat/sheet.rs FORCE_CAMOUFLAGE  # feat.2da row: KOTOR 1's
 crates/sim/src/combat/sheet.rs FORCE_FOCUS  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs FORCE_IMMUNITY_FEAR  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs FORCE_IMMUNITY_PARALYSIS  # feat.2da row(s)
@@ -244,8 +297,13 @@ crates/sim/src/combat/sheet.rs FRIENDLY_2  # repute.2da row
 crates/sim/src/combat/sheet.rs HOSTILE_1  # repute.2da row
 crates/sim/src/combat/sheet.rs HOSTILE_2  # repute.2da row
 crates/sim/src/combat/sheet.rs HUMAN  # racialtypes.2da row
+crates/sim/src/combat/sheet.rs IGNORE_PAIN  # feat.2da rows (KOTOR 2 Ignore Pain)
 crates/sim/src/combat/sheet.rs IMMORTAL  # a bit flag
+crates/sim/src/combat/sheet.rs IMPLANT_SWITCHING  # feat.2da row
 crates/sim/src/combat/sheet.rs IMPROVED_TOUGHNESS  # feat.2da row(s)
+crates/sim/src/combat/sheet.rs INCREASE_COMBAT_DAMAGE  # feat.2da rows (KOTOR 2 Increase Combat Damage)
+crates/sim/src/combat/sheet.rs INCREASE_MELEE_DAMAGE  # feat.2da rows (KOTOR 2 Increase Melee Damage)
+crates/sim/src/combat/sheet.rs INNER_STRENGTH  # feat.2da rows (KOTOR 2 Inner Strength)
 crates/sim/src/combat/sheet.rs INSANE  # repute.2da row
 crates/sim/src/combat/sheet.rs ION  # a damageflags bit; iprp_damagetype.2da row
 crates/sim/src/combat/sheet.rs JEDI_DEFENSE  # feat.2da row(s)
@@ -259,6 +317,7 @@ crates/sim/src/combat/sheet.rs OLD_FEAT_WORDS  # the size of the feat set in old
 crates/sim/src/combat/sheet.rs OLD_POWER_WORDS  # the size of the power set in older snapshot formats
 crates/sim/src/combat/sheet.rs ONE_HANDED  # a bit flag
 crates/sim/src/combat/sheet.rs ON_HITS  # a weapon's slots (a snapshot array's size)
+crates/sim/src/combat/sheet.rs PERSONAL_CLOAKING_SHIELD  # feat.2da row: KOTOR 2's
 crates/sim/src/combat/sheet.rs PERSUADE  # skills.2da row
 crates/sim/src/combat/sheet.rs PIERCING  # a damageflags bit; iprp_damagetype.2da row
 crates/sim/src/combat/sheet.rs PLAYER  # repute.2da row
@@ -278,7 +337,9 @@ crates/sim/src/combat/sheet.rs RAPID_SHOT  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs REGENERATE_FORCE_POINTS  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
 crates/sim/src/combat/sheet.rs REGENERATE_VITALITY_POINTS  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
 crates/sim/src/combat/sheet.rs REPAIR  # skills.2da row
+crates/sim/src/combat/sheet.rs REPULSOR_STRIKE  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs ROWS  # a row set's size
+crates/sim/src/combat/sheet.rs SCRAMBLE_DROID  # feat.2da row
 crates/sim/src/combat/sheet.rs SECURITY  # skills.2da row
 crates/sim/src/combat/sheet.rs SHIELD_BREAKER  # feat.2da row
 crates/sim/src/combat/sheet.rs SLASHING  # a damageflags bit; iprp_damagetype.2da row
@@ -290,6 +351,7 @@ crates/sim/src/combat/sheet.rs STEALTH  # skills.2da row
 crates/sim/src/combat/sheet.rs STEALTH_RUN  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
 crates/sim/src/combat/sheet.rs STEALTH_UNIT  # a bit flag
 crates/sim/src/combat/sheet.rs SUPERIOR_TWO_WEAPON  # feat.2da row(s): KOTOR 2's
+crates/sim/src/combat/sheet.rs SUPERIOR_WEAPON_FOCUS_LIGHTSABER  # feat.2da rows (KOTOR 2 Superior Weapon Focus Lightsaber)
 crates/sim/src/combat/sheet.rs TARGETING  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
 crates/sim/src/combat/sheet.rs TOUGHNESS  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs TREAT_INJURY  # skills.2da row
@@ -308,6 +370,7 @@ crates/sim/src/combat/sheet.rs WEAPON_SPEC_BLASTER_RIFLE  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs WEAPON_SPEC_HEAVY_WEAPONS  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs WEAPON_SPEC_LIGHTSABER  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs WEAPON_SPEC_MELEE  # feat.2da row(s)
+crates/sim/src/combat/sheet.rs WOOKIEE_RAGE  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs WOOKIEE_TOUGHNESS  # feat.2da row(s)
 crates/sim/src/combat/specials.rs FEAT_LINES  # table of feat.2da rows by line
 crates/sim/src/combat/specials.rs LINES  # table width: the blaster feat lines
@@ -335,8 +398,10 @@ crates/sim/src/input.rs FORCE_DRAIN  # bit flag: a command button
 crates/sim/src/input.rs FORCE_GRIP  # bit flag: a command button
 crates/sim/src/input.rs FORCE_LIGHTNING  # bit flag: a command button
 crates/sim/src/input.rs FORCE_POWER  # bit flag: a command button
+crates/sim/src/input.rs GRAB  # bit flag: a held command button
 crates/sim/src/input.rs GRENADE  # bit flag: a command button
 crates/sim/src/input.rs KICK  # bit flag: a held command button
+crates/sim/src/input.rs LAUNCHER  # bit flag: a held command button
 crates/sim/src/input.rs LAY_MINE  # bit flag: a command button
 crates/sim/src/input.rs MEDPAC  # bit flag: a command button
 crates/sim/src/input.rs SABER_STYLE  # bit flag: a command button
@@ -349,6 +414,7 @@ crates/sim/src/input.rs USE_HELD  # bit flag: a command button
 crates/sim/src/input.rs WALKING  # bit flag: a command button
 crates/sim/src/install.rs APART  # arrival placement: the spacing of players' candidate spots
 crates/sim/src/install.rs ARRIVAL_SEARCH_M  # arrival placement: the walkmesh search's depth
+crates/sim/src/install.rs COMPONENT_DIGESTS_SINCE  # format version threshold: install version that added component digests
 crates/sim/src/install.rs FLOOR_BELOW  # arrival placement: the floor search's depth
 crates/sim/src/install.rs JUMP_FLOOR_STEPS  # jump placement: the floor search's depth
 crates/sim/src/install.rs JUMP_LINE_DROP_M  # jump placement: the walk back's tolerance
@@ -359,6 +425,7 @@ crates/sim/src/install.rs RINGS  # arrival placement: candidate rings
 crates/sim/src/install.rs RING_STEP  # arrival placement: candidate rings' spacing
 crates/sim/src/install.rs VERSION  # format version
 crates/sim/src/install.rs WALKER_HALF_WIDTH_M  # jump placement: the tested column (KOTOR's walker is a point)
+crates/sim/src/install.rs WIDE_TOP_BUMP_M  # jump placement: how far a drawn floor's top may stray from its plane under a body's edge
 crates/sim/src/instance.rs KEPT_TABLES  # a buffer's size: the instance tables a thread keeps
 crates/sim/src/inventory.rs BELT  # an equipment slot number
 crates/sim/src/inventory.rs BODY  # an equipment slot number
@@ -396,7 +463,10 @@ crates/sim/src/inventory/workshop.rs TREAT_INJURY  # skills.2da row
 crates/sim/src/inventory/workshop.rs UNMADE  # chemicalcreate.2da's group
 crates/sim/src/levels.rs BASE_FORMS  # spells.2da rows: TSL's executable's table of Forms by base class
 crates/sim/src/levels.rs CLASS_SKILL_FEATS  # feat.2da rows: TSL's executable's table of Class Skill feats by skill
+crates/sim/src/levels.rs JEDI_WEAPON_MASTER  # classes.2da row (KOTOR 2 Jedi Weapon Master)
+crates/sim/src/levels.rs PRESTIGE  # classes.2da rows: TSL's prestige classes
 crates/sim/src/levels.rs PRESTIGE_POWERS  # classes.2da and spells.2da rows: TSL's executable's table of prestige grants
+crates/sim/src/levels.rs SECOND_CLASSES  # classes.2da rows: the second classes the games' scripts add
 crates/sim/src/levels.rs SKILLS  # skills.2da's row count
 crates/sim/src/minigame/course.rs ANIMS_KEPT  # a buffer's size: the animations a thing keeps playing
 crates/sim/src/minigame/course.rs FACTS_KEPT  # a buffer's size: the hits kept for the hooks
@@ -445,6 +515,7 @@ crates/sim/src/motion/slide.rs TRACE_LIMIT  # the slide's bookkeeping: traces on
 crates/sim/src/moves.rs BUTTONS  # the moves script's button names table
 crates/sim/src/notice.rs CREDITS  # a screen notice's wire tag
 crates/sim/src/notice.rs DATAPAD  # a screen notice's wire tag
+crates/sim/src/notice.rs DEBUG_TERMINAL  # a screen notice's wire tag
 crates/sim/src/notice.rs DEATH  # a screen notice's wire tag
 crates/sim/src/notice.rs END  # a screen notice's wire tag
 crates/sim/src/notice.rs GALAXY_MAP  # a screen notice's wire tag
@@ -470,14 +541,17 @@ crates/sim/src/remote.rs KIT_BOLT  # an index into a droid's cooldowns
 crates/sim/src/remote.rs KIT_DART  # an index into a droid's cooldowns
 crates/sim/src/remote.rs KIT_SONIC  # an index into a droid's cooldowns
 crates/sim/src/replay.rs VERSION  # format version
-crates/sim/src/rng.rs GOLDEN_64  # the generator's constant (SplitMix64)
-crates/sim/src/rng.rs MULTIPLIER  # the generator's constant (PCG)
+crates/sim/src/hooks.rs MOD_MODIFIES  # a list: the kinds of lasting effect a mod hook may put on
+crates/sim/src/hooks.rs MOST_TEMPORARY_POINTS  # a bound on what a mod hook may change
+crates/sim_core/src/rng.rs GOLDEN_64  # the generator's constant (SplitMix64)
+crates/sim_core/src/rng.rs MULTIPLIER  # the generator's constant (PCG)
 crates/sim/src/save.rs PACK_BEFORE_RECORDED  # a format version
 crates/sim/src/save.rs VERSION  # format version
 crates/sim/src/scaling.rs COUNTS  # a probe's cases
 crates/sim/src/script/actions.rs ACTIONS_PER_STEP  # engine guard: a queue's actions a step
 crates/sim/src/script/dialogue.rs COUNT  # wire: the answer byte's count bits
 crates/sim/src/script/dialogue.rs LEAVE  # wire: the answer byte's code
+crates/sim/src/script/dialogue.rs PLACED_CAMERA  # file format: the DLG's CameraAngle for a placed camera
 crates/sim/src/script/dialogue.rs PLACES  # wire: the answer byte's reply places
 crates/sim/src/script/dialogue.rs REPLY_ANGLE  # bit flag: a reply's place among the angles
 crates/sim/src/script/dialogue.rs SKIP  # wire: the answer byte's code
@@ -485,6 +559,13 @@ crates/sim/src/script/dialogue.rs WAIT_ANIMATION  # bit flag: the DLG's WaitFlag
 crates/sim/src/script/dialogue.rs WAIT_ANIMS  # bit flag: the DLG's WaitFlags
 crates/sim/src/script/dialogue.rs WAIT_FADE  # bit flag: WaitFlags
 crates/sim/src/script/dialogue.rs WAIT_VOICE  # bit flag: the DLG's WaitFlags
+crates/sim/src/script/dialogue/fixes.rs ENTRY_FAILURE  # an entry's index in dan14_cutscene.dlg
+crates/sim/src/script/dialogue/fixes.rs ENTRY_RAHASIA  # an entry's index in dan14_cutscene.dlg
+crates/sim/src/script/dialogue/fixes.rs ENTRY_STRREFS  # talk-table strrefs that identify dan14_cutscene.dlg's entries
+crates/sim/src/script/dialogue/fixes.rs ENTRY_SUCCESS  # an entry's index in dan14_cutscene.dlg
+crates/sim/src/script/dialogue/fixes.rs PERSUADE_STRREF  # talk-table strref that identifies dan14_cutscene.dlg's persuade reply
+crates/sim/src/script/dialogue/fixes.rs REPLY_PERSUADE  # a reply's index in dan14_cutscene.dlg
+crates/sim/src/script/dialogue/fixes.rs REPLY_SILENT  # a reply's index in dan14_cutscene.dlg
 crates/sim/src/script/effects.rs ALL  # enum order for the wire encoding
 crates/sim/src/script/effects.rs GUARD  # animation code space offset, an id
 crates/sim/src/script/effects.rs HURT  # animation code space offset, an id
@@ -500,6 +581,7 @@ crates/sim/src/script/engine.rs ATTACK_POWER  # a `last` kind id
 crates/sim/src/script/engine.rs ATTACK_RESULT  # a `last` kind id
 crates/sim/src/script/engine.rs BLOCKING_CREATURE  # a `last` kind id
 crates/sim/src/script/engine.rs BLOCKING_DOOR  # a `last` kind id
+crates/sim/src/script/engine.rs CLICKED  # a `last` kind id
 crates/sim/src/script/engine.rs CLOSED  # a `last` kind id
 crates/sim/src/script/engine.rs COMBAT_FEAT  # a `last` kind id
 crates/sim/src/script/engine.rs DAMAGE  # a `last` kind id
@@ -509,6 +591,8 @@ crates/sim/src/script/engine.rs DISARMED  # a `last` kind id
 crates/sim/src/script/engine.rs DISTURBED  # a `last` kind id
 crates/sim/src/script/engine.rs DISTURB_ITEM  # a `last` kind id
 crates/sim/src/script/engine.rs EFFECTS  # iterator kind id
+crates/sim/src/script/engine.rs ENTERED  # a `last` kind id
+crates/sim/src/script/engine.rs EXITED  # a `last` kind id
 crates/sim/src/script/engine.rs FACTION  # iterator kind id
 crates/sim/src/script/engine.rs FEAT_TALENTS  # a talent value's encoding
 crates/sim/src/script/engine.rs FORCE_POWER  # a `last` kind id
@@ -526,7 +610,7 @@ crates/sim/src/script/engine.rs NEUTRAL  # script constant: ALIGNMENT_*
 crates/sim/src/script/engine.rs NPC_PLAYER  # script constant: NPC_PLAYER
 crates/sim/src/script/engine.rs OPENED  # a `last` kind id
 crates/sim/src/script/engine.rs PATTERN  # a `last` kind id
-crates/sim/src/script/engine.rs PCS  # iterator kind id
+crates/sim/src/script/engine.rs MAIN_CHARACTERS  # iterator kind id
 crates/sim/src/script/engine.rs PERCEIVED  # a `last` kind id
 crates/sim/src/script/engine.rs PERCEPTION  # a `last` kind id
 crates/sim/src/script/engine.rs PERSISTENT  # iterator kind id
@@ -534,6 +618,7 @@ crates/sim/src/script/engine.rs POWER_LANDED  # a `last` kind id
 crates/sim/src/script/engine.rs PUPPETS_FACTION  # script constant: STANDARD_FACTION_PARTYPUPPET
 crates/sim/src/script/engine.rs REGARDS  # script constants: REPUTATION_TYPE_* names
 crates/sim/src/script/engine.rs SAVES  # script constants: SAVING_THROW_* names
+crates/sim/src/script/engine.rs SCENE_ROUND  # a `last` kind id
 crates/sim/src/script/engine.rs SHAPE  # iterator kind id
 crates/sim/src/script/engine.rs SPEAKER  # a `last` kind id
 crates/sim/src/script/engine.rs SPELL  # a `last` kind id
@@ -569,6 +654,8 @@ crates/sim/src/script/mod.rs SEEN  # perception kind id
 crates/sim/src/script/mod.rs TRACE_LINES  # report buffer size
 crates/sim/src/script/mod.rs TRACE_TAIL  # report buffer size
 crates/sim/src/script/mod.rs VANISHED  # perception kind id
+crates/sim/src/script/xp.rs OWN_NPC_XP_BASE  # an experience holder id
+crates/sim/src/script/xp.rs SWITCHED_OUT  # an experience holder id
 crates/sim/src/script/party.rs ACCEPTED  # the party selection screen's exit script var, accepted
 crates/sim/src/script/party.rs ARMOR  # a FORFEIT_* script constant's bit
 crates/sim/src/script/party.rs BASES  # the names of the modules that are the party's bases, a list
@@ -635,15 +722,16 @@ crates/sim/src/spawner.rs LEAST_STEP_M  # a guard on a body of no width
 crates/sim/src/spawner.rs TOP_UP_DRAWS  # a guard on a list the games never have
 crates/sim/src/stealth.rs FORCE_CAMOUFLAGE  # spells.2da row (TSL's FORCE_POWER_FORCE_CAMOUFLAGE)
 crates/sim/src/stealth.rs KEY  # skills.2da keyability, where no library says
+crates/sim/src/stealth.rs DROID_CAN_USE  # skills.2da droidcanuse, where no library says
 crates/sim/src/stealth.rs NEEDS_RANKS  # skills.2da untrained, where no library says
 crates/sim/src/target.rs EXIT_STEP_M  # how finely a walk's look ahead is sampled: a trigger may be thin
 crates/sim/src/traps.rs DISARM  # KOTOR's animation id
 crates/sim/src/traps.rs RECOVER  # KOTOR's animation id
 crates/sim/src/traps.rs SET  # KOTOR's animation id
+crates/sim/src/timing.rs WARM_UP_SECONDS  # a measure: the sim time a step-time run steps untimed before its timed steps
 crates/sim/src/visuals/mod.rs SEEN_MS  # transport: how long a fleeting visual waits for every view
 crates/sim/src/walk.rs CONTACT  # derived: two bodies' widths
 crates/sim/src/module.rs NOMOVE  # creaturespeed.2da row: NOMOVE
-crates/sim/src/walk.rs PASS  # derived: a body's width and the passing room
 crates/sim/src/world.rs ARENA  # the placeholder world's wanderers (no module), a test bed
 crates/sim/src/world.rs BODY  # a bit flag on entity numbers
 crates/sim/src/world.rs LIFE_MS  # the placeholder world's wanderers (no module), a test bed
@@ -652,6 +740,7 @@ crates/sim/src/world.rs PREDICT_NEAR  # prediction's culling distance, no rule o
 crates/sim/src/world.rs SPAWN_EVERY_MS  # the placeholder world's wanderers (no module), a test bed
 crates/sim/src/world.rs WALKED  # a measure: how far a step must carry a body to count as walked
 crates/sim/src/world.rs WANDER_SPEED  # the placeholder world's wanderers (no module), a test bed
+crates/sim/src/world/cheats.rs ALL  # every cheat rule, a list
 crates/sim/src/world/coop_items.rs COMPANIONS  # a probe's fixture
 crates/sim/src/world/coop_items.rs COST  # a probe's fixture
 crates/sim/src/world/coop_items.rs DROPPED  # a probe's fixture
@@ -734,6 +823,7 @@ crates/sim/src/script/engine.rs METAMAGIC  # a `last` kind id
 crates/sim/src/script/state.rs FOLLOW  # save tag
 crates/sim/src/script/state.rs PICK_UP  # save tag
 crates/sim/src/script/state.rs PUT_DOWN  # save tag
+crates/sim/src/script/state.rs SOUND  # save tag
 crates/sim/src/script/minigame.rs ANSWERED  # the minigames' routines' names, a list
 crates/sim/src/script/rare.rs NO_METAMAGIC  # the executables' metamagic byte before a cast
 crates/sim/src/script/rare.rs TABLE_SLOTS  # the party table's size
@@ -747,6 +837,7 @@ crates/sim/src/action.rs BAR  # a player action's wire tag
 crates/sim/src/action.rs FEAT  # a player action's wire tag
 crates/sim/src/world/stances.rs NOBODY  # a name the stance table reads: no template, no tag, not a seat's
 crates/sim/src/world/stances.rs SEAT  # a name the stance table reads: a seat's own character
+crates/sim/src/world/stages.rs ALL  # the stages in tick order
 crates/sim/src/notice.rs ALL  # the party screen refusals in their wire order
 crates/sim/src/notice.rs ROSTER_CANCEL  # a party screen flags byte bit
 crates/sim/src/notice.rs ROSTER_OPEN  # a party screen flags byte bit
@@ -755,11 +846,14 @@ crates/sim/src/script/party.rs CANCELLED  # the party selection screen's exit sc
 crates/sim/src/snapshot.rs APART  # a talk-table strref (the map page's refusal)
 crates/sim/src/snapshot.rs BARRED  # a talk-table strref (the map page's refusal)
 crates/sim/src/snapshot.rs FOES  # a talk-table strref (the map page's refusal)
+crates/sim/src/snapshot.rs FULL_BLACK  # float clamp threshold for fully opaque fade alpha
 crates/sim/src/combat/saber/duel.rs FLAGS  # a format's size: the flags a duel's encoding packs
 crates/sim/src/combat/saber/duel.rs TIMES  # a format's size: the times a duel's encoding holds
 crates/sim/src/combat/saber/duel.rs OLD_BITS  # a format's layout: where each kept duel flag stood before the one bar
 crates/sim/src/combat/saber/duel.rs OLD_DECAY_AFTER  # a format's layout: which time the one bar dropped, and where it stood
+crates/sim/src/combat/saber/duel.rs OLD_FORCE_AFTER  # a format's layout: where the retired Force refill timers stood before Force regeneration left the duel bar
 crates/sim/src/world/minds.rs MEDITATE_SALT  # a dice salt (a hash constant), no number the game plays by
+crates/sim/src/world/minds.rs CHOICE_SALT  # a dice salt (a hash constant), no number the game plays by
 crates/sim/src/world/sabers/duel.rs ASIDE  # a table of moves (game facts: the knockaways)
 crates/sim/src/world/sabers/duel.rs BOUNCES  # a table of moves (game facts: an attack's bounces)
 crates/sim/src/world/sabers/duel.rs STAGGERS  # a table of moves (game facts: the heavy staggers)
@@ -786,4 +880,24 @@ crates/sim/src/world/minds/perch.rs CLEARANCE  # where a creature lets go of jum
 crates/sim/src/world/minds/perch.rs FORCE_RUN  # how much farther back a Force jump takes off, a tolerance of the jump's arc
 crates/sim/src/world/minds/perch.rs RUNNING  # the share of run speed that counts as a run-up, a tolerance of the jump's arc
 crates/sim/src/world/minds/perch.rs RUN_UP  # how far a creature backs off for a run, a tolerance of the jump's arc
+crates/sim/src/combat/spells.rs ROWS_BY_KIND  # the rulebook's spells.2da rows of each kind, a list of rules
+crates/sim/src/combat/choose.rs CAT_AREA  # spells.2da category area-of-effect bit for classifying mod powers
+crates/sim/src/combat/choose.rs CAT_DAMAGE  # spells.2da category damage bit for classifying mod powers
+crates/sim/src/combat/choose.rs CAT_DEBUFF  # spells.2da category debuff bit for classifying mod powers
+crates/sim/src/combat/choose.rs CAT_DISABLE  # spells.2da category disable bit for classifying mod powers
+crates/sim/src/combat/choose.rs CAT_HEAL  # spells.2da category heal bit for classifying mod powers
+crates/sim/src/combat/choose.rs ROWS_BY_REASON  # the rulebook's spells.2da rows of each buff reason, a list of rules
+crates/sim/src/combat/choose.rs MELEE_ORDER  # the melee feat lines in the order of preference, no number
+crates/sim/src/combat/choose.rs GUN_ORDER  # the gun feat lines in the order of preference, no number
+crates/sim/src/combat/choose.rs GUN_FALLBACK  # the gun feat lines in the order a gunner falls back on them, no number
 crates/sim/src/combat/spells.rs RAISES_THE_FALLEN  # Revitalize's spells.2da rows, a list of table rows
+crates/sim/src/action.rs PLAY  # a player action's wire tag
+crates/sim/src/action.rs DIALOG_PICK  # a player action's wire tag
+crates/sim/src/script/party.rs NPC_AISTYLE_MELEE_ATTACK  # the scripts' own constant for an AI style, no number the game plays by
+crates/sim/src/combat/picks.rs SINGLE_BLADE_BIT  # a bit flag in Picks::player for a single blade's style, no number the game plays by
+crates/mod_abi/src/lib.rs MAX_MOD_ACTION_PAYLOAD  # mod action wire payload cap (bytes), an ABI limit, not a game rule
+crates/mod_abi/src/lib.rs MOD_INPUT_BIT_OFFSET  # first bit of Command::extra reserved for mods, an ABI layout constant
+crates/mod_abi/src/lib.rs MOST_MOD_HELD_INPUTS  # capacity of Command::extra bits 16..64 for mod held inputs, an ABI limit
+crates/mod_abi/src/wasm.rs ABI_VERSION  # mod ABI version checked against kjk_abi_version, a format version
+crates/sim/src/action.rs MOD_ACTION  # a player action's wire tag
+crates/sim/src/replay.rs CONVERTING_OLDEST  # oldest replay format version the converting replay reader decodes, a format version

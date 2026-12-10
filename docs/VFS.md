@@ -49,6 +49,29 @@ override files that are (`resolver::read_from_override`). On the
 unmodded installs this order picks the same file as the order kjk used
 before for every name in every module (checked 2026-11-05).
 
+## A texture held as both a TPC and a TGA
+
+A texture can be held as a TPC in one place and as a TGA in another. Both
+games' executables choose between them in the same way, and
+`Resolver::find_any` follows them. First, the copy of each type is found
+as a lookup of that type alone finds it. Then the type whose copy comes
+from the better kind of source is loaded. The kinds are, best first, a
+folder (`override/`, its subfolders and every Workshop item's
+`override/`), a RIM, an ERF (`patch.erf`, a texture pack, lips and a
+module's `.mod`) and a BIF. When both copies come from sources of one
+kind, the TPC is loaded.
+
+So a TGA in `override/` replaces a texture pack's TPC, as players expect.
+A TPC and a TGA of one name both in `override/` load the TPC, and its
+pixels are drawn whatever the TGA holds. A TGA in a Workshop item's
+`override/` loses to a TPC in the game's own `override/`, because both are
+folders. A TGA in a module's `.mod` or in `patch.erf` loses to the texture
+pack's TPC, because all three are ERFs. The TXI is looked up on its own, by
+name, as any other resource (`fmt_odyssey::texture::texture_txi`). On the
+unmodded installs, and on TSL with TSLRCM from the Workshop, this rule picks
+the same copy as kjk's earlier rule for every texture of every module
+(checked 2026-11-24).
+
 ## kjk's layers over the game's
 
 Three layers of kjk's own sit over every source above. Each is made from
@@ -100,13 +123,14 @@ is a folder `steamapps/workshop/content/208580/<id>/` laid out like the
 game's data folder (TSLRCM is item 485537937). `DirIndex::of_install`
 indexes the installed ones in their load order, lowest first:
 
-- **The order** is Steam's subscribed-items list, which the game asks
-  for (`GetSubscribedItems`, at most 30). Steam keeps it in
-  `userdata/<account>/ugc/208580_subscriptions.vdf`, numbered from 0, the
-  newest subscription first; kjk takes it in that numbering, leaving out
-  items disabled locally and items not installed. Which order Steam hands
-  the game is not in its documentation; the list's numbering is the
-  assumption. Without a list, the items are taken in id order.
+- **The order** is Steam's subscribed-items list (`GetSubscribedItems`, at
+  most 30), loaded oldest first so the newest subscription is last and
+  wins (`LoadSteamMods`, `GetOverridePath`). Steam keeps it in
+  `userdata/<account>/ugc/208580_subscriptions.vdf`, numbered from 0 with
+  the newest subscription first; kjk sorts oldest first (`time_subscribed`
+  ascending, else reversed numbering), leaving out items disabled
+  locally and items not installed. Without a list, the items are taken
+  in id order.
 - **`override/`**: every item's beats the game's, the last item's winning.
   Only its top level is read (only the folder named `OVERRIDE:` reads
   subfolders).

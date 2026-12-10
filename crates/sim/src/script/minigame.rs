@@ -127,6 +127,7 @@ pub(super) fn call(
     }
     let mut raised = Vec::new();
     let dexterity = dexterity_modifier(engine);
+    let lateral_per_dex = engine.book.minigames.swoop.lateral_per_dex;
     let mut value = Value::Int(0);
     {
         let (course, rules) = write(engine, run)?;
@@ -164,7 +165,7 @@ pub(super) fn call(
             // modifier, three tenths a point; K1's keeps it as given.
             "SetLateralAccelerationPerSecond" if rules.tsl => {
                 let given = float(args, 0);
-                course.lateral_accel = given + dexterity as f32 * given * LATERAL_PER_DEX;
+                course.lateral_accel = given + dexterity as f32 * given * lateral_per_dex;
             }
             "SetLateralAccelerationPerSecond" => course.lateral_accel = float(args, 0),
             "SetJumpSpeed" => course.jump = float(args, 0),
@@ -232,6 +233,7 @@ pub(super) fn call(
             "SetSphereRadius" => {
                 if let Some(mover) = thing(0).and_then(|n| course.movers.get_mut(n)) {
                     mover.radius = float(args, 1);
+                    mover.reach = 0.0;
                 }
             }
             "SetNumLoops" => {
@@ -263,14 +265,10 @@ pub(super) fn call(
     Some(value)
 }
 
-/// How much of a TSL `SWMG_SetLateralAccelerationPerSecond` each point of
-/// the player's Dexterity modifier adds (its executable's constant).
-const LATERAL_PER_DEX: f32 = rules::minigames::swoop::LATERAL_PER_DEX;
-
-/// The player's Dexterity modifier, as `SWMG_SetLateralAccelerationPerSecond`
-/// reads it: the first PC's.
+/// The main character's Dexterity modifier, as
+/// `SWMG_SetLateralAccelerationPerSecond` reads it.
 fn dexterity_modifier(engine: &Engine) -> i32 {
-    let first = engine.view.first_pc(&engine.state.party);
+    let first = engine.view.first_main_character(&engine.state.party);
     engine
         .view
         .thing(first)

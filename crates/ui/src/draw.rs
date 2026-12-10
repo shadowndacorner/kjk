@@ -43,7 +43,7 @@ pub struct Quad {
 }
 
 /// A pixel's luminance (Rec. 601), which a grey quad (`Quad::grey`) shows
-/// in place of its colour. The game's shader (`ui.wgsl`) uses the same
+/// in place of its colour. The game's shader (`ui.wesl`) uses the same
 /// weights.
 pub const LUMINANCE: [f32; 3] = [0.299, 0.587, 0.114];
 
@@ -89,6 +89,13 @@ pub struct DrawList {
     /// size (`fit`): a frame already of the window's shape, sized to its
     /// height (the conversation's, a bark's).
     pub fill: bool,
+    /// Drawn against the window's left edge rather than centred across it
+    /// (a layout file's `dock = "left"`, `layout_files::Dock`).
+    pub left: bool,
+    /// Centred on this share of the window's width and of its height
+    /// rather than on its middle. A popup over a docked screen is centred
+    /// so on that screen's glass.
+    pub centre: Option<[f32; 2]>,
     pub quads: Vec<Quad>,
     /// The textures whose quads reach the window's sides past the layout's
     /// (`ControlState::wide`): their height the layout's, their width the
@@ -97,6 +104,86 @@ pub struct DrawList {
     /// The 3D views whose image keeps a size other than their quad's
     /// (`ControlState::scene_size`), and that size in layout pixels.
     pub sized: Vec<(TextureId, [f32; 2])>,
+    /// Each control painted, in paint order: what a control tree of the
+    /// screen is made from (`kjk gui screen`).
+    pub marks: Vec<Mark>,
+    /// The menu drawn inside a datapad's screen, when the layout has a
+    /// datapad (`components::datapad`).
+    pub glass: Option<Glass>,
+}
+
+/// The menu inside a datapad's screen, which powers on and off like an old
+/// tube as the datapad moves (`crate::motion`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Glass {
+    /// The menu's quads in the layer, from the first to the one past the
+    /// last. They are the quads drawn between the screen's glass and its
+    /// front.
+    pub quads: (usize, usize),
+    /// The screen's left, top, width and height in layout pixels.
+    pub rect: [f32; 4],
+    /// The radius of the screen's rounded corners, in layout pixels.
+    pub radius: f32,
+    /// The colour of the menu's words, which the tube's dot and line glow
+    /// in.
+    pub glow: [f32; 3],
+}
+
+/// A control as the painter drew it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mark {
+    pub tag: String,
+    pub id: i32,
+    pub kind: fmt_odyssey::gui::Kind,
+    /// The kjk component it is drawn as (`crate::components`), by name.
+    pub component: Option<String>,
+    /// Left, top, width, height in layout pixels.
+    pub rect: [f32; 4],
+    pub focused: bool,
+    pub disabled: bool,
+    /// The talk-table entry its words come from, when they come from one.
+    pub strref: Option<u32>,
+    /// Its words, one entry for each block set: a list has one for each
+    /// row's.
+    pub words: Vec<Words>,
+}
+
+impl Mark {
+    /// The mark of a drawing of kjk's own that no layout holds, such as the
+    /// reticle: `tag`, the id -1, `kind` and the rect about `quads`. None
+    /// when nothing was drawn.
+    pub fn drawn(tag: &str, kind: fmt_odyssey::gui::Kind, quads: &[Quad]) -> Option<Mark> {
+        let [left, top, right, bottom] = (quads.iter()).map(|quad| quad.rect).fold(
+            [f32::MAX, f32::MAX, f32::MIN, f32::MIN],
+            |[left, top, right, bottom], [x, y, w, h]| {
+                [left.min(x), top.min(y), right.max(x + w), bottom.max(y + h)]
+            },
+        );
+        (!quads.is_empty()).then(|| Mark {
+            tag: tag.to_string(),
+            id: -1,
+            kind,
+            component: None,
+            rect: [left, top, right - left, bottom - top],
+            focused: false,
+            disabled: false,
+            strref: None,
+            words: Vec::new(),
+        })
+    }
+}
+
+/// Words as the painter set them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Words {
+    pub bytes: Vec<u8>,
+    /// The font's name, and the font at the size drawn.
+    pub font_name: String,
+    pub font: Arc<Font>,
+    pub texture: TextureId,
+    /// The box the words were set in, in layout pixels.
+    pub rect: [f32; 4],
+    pub color: [f32; 4],
 }
 
 impl DrawList {
@@ -105,7 +192,7 @@ impl DrawList {
         if self.fill {
             fill(window, self.size)
         } else {
-            fit(window, self.size)
+            fit_placed(window, self.size, self.left, self.centre)
         }
     }
 }
@@ -431,6 +518,62 @@ pub fn fit(window: (f32, f32), size: (f32, f32)) -> (f32, [f32; 2]) {
         scale,
         [centred(window.0, size.0), centred(window.1, size.1)],
     )
+}
+
+/// Where a layout of `size` sits in a window: as `fit` places it, but
+/// against the window's left edge when `left` is set.
+pub fn fit_at(window: (f32, f32), size: (f32, f32), left: bool) -> (f32, [f32; 2]) {
+    fit_placed(window, size, left, None)
+}
+
+/// As `fit_at`, and centred on the shares `centre` of the window's width
+/// and height when they are given, at the same scale.
+pub fn fit_placed(
+    window: (f32, f32),
+    size: (f32, f32),
+    left: bool,
+    centre: Option<[f32; 2]>,
+) -> (f32, [f32; 2]) {
+    let (scale, [x, y]) = fit(window, size);
+    match (left, centre) {
+        (true, _) => (scale, [0.0, y]),
+        (false, Some([across, down])) => (
+            scale,
+            [
+                across * window.0 - size.0 * scale / 2.0,
+                down * window.1 - size.1 * scale / 2.0,
+            ],
+        ),
+        (false, None) => (scale, [x, y]),
+    }
+}
+
+/// The quads that cover `rect` with its corners rounded to `radius`, in
+/// `color`. The corners are cut in strips `step` high, which is a pixel of
+/// the window. A rect with no area, or not a number, has none.
+pub fn rounded(rect: [f32; 4], radius: f32, step: f32, color: [f32; 4]) -> Vec<Quad> {
+    let [left, top, width, height] = rect;
+    if !(width > 0.0 && height > 0.0) {
+        return Vec::new();
+    }
+    let radius = radius.clamp(0.0, width.min(height) / 2.0);
+    let step = step.max(0.01);
+    let mut quads = vec![Quad::solid(
+        [left, top + radius, width, height - 2.0 * radius],
+        color,
+    )];
+    let mut down = 0.0;
+    while down < radius {
+        let tall = step.min(radius - down);
+        let rise = radius - (down + tall / 2.0);
+        let inset = radius - (radius * radius - rise * rise).max(0.0).sqrt();
+        let across = [left + inset, width - 2.0 * inset];
+        for y in [top + down, top + height - down - tall] {
+            quads.push(Quad::solid([across[0], y, across[1], tall], color));
+        }
+        down += tall;
+    }
+    quads
 }
 
 /// Where a layout of `size` sits in a window stretched to fill it:

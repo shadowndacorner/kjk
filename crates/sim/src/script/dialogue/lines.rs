@@ -3,6 +3,16 @@
 
 use super::*;
 
+/// Whether entry link `link` of `dlg` leads to a reply that is always
+/// offered and has words. The link has no condition, so `Step::holds`
+/// always takes it, and the reply's text is more than developer notes
+/// (`says_nothing`).
+fn always_worded(library: &crate::script::Library, dlg: &Dlg, link: &Link) -> bool {
+    link.active.script.is_empty()
+        && link.active2.script.is_empty()
+        && (dlg.replies.get(link.index as usize)).is_some_and(|reply| !says_nothing(library, reply))
+}
+
 impl Step<'_> {
     /// The replies an entry offers now, in order.
     pub(super) fn offer(
@@ -61,7 +71,7 @@ impl Step<'_> {
             return Some(owner);
         }
         let origin = home.position;
-        let reach = rules::dialogue::speakers::REACH_M;
+        let reach = self.book.dialogue.speakers.reach_m;
         let mut bar = reach * reach;
         let mut found = None;
         for tagged in crate::script::tagged(self.view, self.out, tag) {
@@ -122,12 +132,28 @@ impl Step<'_> {
         let voice = library.entry_voice(dlg, node, variant);
         let voiced = alien || !node.sound.is_empty() || !node.vo.is_empty();
         // A line that begins its camera model's clip films it from now; one
-        // carrying it on, from where the clip began (`camera_cue`).
+        // carrying it on, from where the clip began (`camera_cue`). A line
+        // that begins the clip the camera is still playing carries it on
+        // too: the camera model goes on with the clip it plays, so lines
+        // that each start the same clip make one flight (TSLRCM's
+        // `enc_ruin`, whose Kreia lines each start `cut001w`).
         let cue = crate::script::camera_cue(node.camera_animation);
         let clip_from = {
-            let from = self.state.talk.conversations[at].clip_from_ms;
+            let c = &self.state.talk.conversations[at];
+            let from = c.clip_from_ms;
+            let playing = from != 0
+                && dlg
+                    .entries
+                    .get(c.entry as usize)
+                    .and_then(|shown| {
+                        let (name, _) = crate::script::camera_cue(shown.camera_animation)?;
+                        let ms = library.camera_clip(&dlg.camera_model, shown.camera_animation)?;
+                        (now < from + u64::from(ms)).then_some(name)
+                    })
+                    .is_some_and(|name| cue.as_ref().is_some_and(|(cued, _)| *cued == name));
             match cue {
                 Some((_, true)) if from != 0 => from,
+                Some(_) if playing => from,
                 Some(_) => now,
                 None => from,
             }
@@ -141,6 +167,15 @@ impl Step<'_> {
             .flatten()
             .map(|ms| (clip_from + u64::from(ms)).saturating_sub(now));
         let gestures = self.gestures(dlg, node, (owner, player));
+        // The looping gestures of the entry shown before end, unless this
+        // one plays them again (`held_gestures`).
+        let before = self.held_gestures(at, (owner, player));
+        // Its first line, in a conversation a player started by using its
+        // owner (`Conversation::asker`), not one a script started.
+        let clicked = {
+            let c = &self.state.talk.conversations[at];
+            c.before_first_entry() && c.asker != ObjectId::INVALID
+        };
         // One waiting on its gestures lasts the longest of their clips,
         // played once (none where the model has no length for its clip
         // [verify]); stunt clips are not measured.
@@ -152,12 +187,35 @@ impl Step<'_> {
                 gestures.iter().filter_map(played).max()
             })
             .flatten();
-        let timed = line_ms(
-            library,
-            node,
-            (voice.as_ref().map(|(_, ms)| *ms), voiced),
-            (dlg.animated_cut, clip.is_some()),
-        );
+        // A line on a computer screen (`ConversationType` 1) can show its
+        // replies at once. That happens when the line has no delay, no
+        // voice, no wait flag and no placed camera, and when at least one of
+        // its worded replies has no condition. Such a reply is always
+        // offered, so the line stays on screen until the player picks.
+        // Without this, an unvoiced prompt with a long text waits out its
+        // whole reading time with no replies shown (the bounty boards and
+        // the Yavin shuttle in Echoes of the Republic). A line whose worded
+        // replies all have conditions keeps its reading time. Those
+        // conditions run only after the line has played, and they may leave
+        // just a silent reply, which is taken at once. A line with only a
+        // silent reply, such as "[Searching...]", keeps its reading time too.
+        let at_once = is_computer(dlg)
+            && node.delay.is_none()
+            && !voiced
+            && node.wait_flags == 0
+            && node.camera_angle != PLACED_CAMERA
+            && (node.links.iter()).any(|link| always_worded(library, dlg, link));
+        let timed = if at_once {
+            self.book.dialogue.lines.least_line_ms
+        } else {
+            line_ms_with_rules(
+                library,
+                node,
+                (voice.as_ref().map(|(_, ms)| *ms), voiced),
+                (dlg.animated_cut, clip.is_some()),
+                self.book,
+            )
+        };
         let length = timed
             .max(clip.unwrap_or(0))
             .max(gestured.map_or(0, u64::from));
@@ -188,14 +246,53 @@ impl Step<'_> {
         });
         self.progress(node);
         self.node_fade(&node.fade);
+        // A player who starts a conversation by clicking a body stands it
+        // up from a loop it sits or meditates in (a seated companion on the
+        // Ebon Hawk), unless its first line lists it with a gesture. A scene
+        // that a script starts leaves its bodies in the loops its scripts
+        // played, such as Atton at the helm and the crew at their posts.
+        if clicked
+            && !dlg.animated_cut
+            && !dlg.staged()
+            && !gestures.iter().any(|&(who, _)| who == owner)
+        {
+            self.out
+                .changes
+                .push(crate::script::Change::ResetDialogPose { who: owner });
+        }
+        // A lying or sitting gesture lasts through the lines that leave its
+        // body out (`combat::gesture::posture`). The party knocked out on
+        // Telos (`261exit`) and the player shocked in Visquis's ambush on
+        // Nar Shaddaa (`visquis`) stay down while others speak.
+        for (who, animation) in before {
+            if !crate::combat::gesture::posture(animation) && !gestures.contains(&(who, animation))
+            {
+                self.out
+                    .changes
+                    .push(crate::script::Change::StopAnimating { who, animation });
+            }
+        }
+        // A looping gesture loops for as long as its entry is shown, a
+        // paused conversation's wait included, and goes on unbroken into
+        // the next entry that plays it too. Brotherhood of Shadow's last
+        // scene on the Orion lays the player and Daemon Drexl down with
+        // `ANIMATION_LOOPING_DEAD` on every entry, and its scripts pause the
+        // conversation between the lines. Any other gesture plays for the
+        // line's length. When a gesture ends, its body plays what it went
+        // over again (`combat::gesture`).
         for (who, animation) in gestures {
-            self.out.changes.push(crate::script::Change::Animate {
+            let ms = match looping(animation) {
+                true => u32::MAX,
+                false => u32::try_from(length).unwrap_or(u32::MAX),
+            };
+            self.out.changes.push(crate::script::Change::Gesture {
                 who,
-                play: (animation, u32::try_from(length).unwrap_or(u32::MAX)),
+                play: (animation, ms),
+                talk: id,
             });
         }
         for call in [&node.script, &node.script2] {
-            self.call(call, id, owner, pc);
+            self.call_action(call, id, owner, pc);
         }
     }
 
@@ -268,6 +365,29 @@ impl Step<'_> {
             .collect()
     }
 
+    /// The looping gestures (`looping`) of the entry conversation `at`
+    /// shows, which hold until the next entry or the conversation's end:
+    /// none before its first entry is shown.
+    pub(super) fn held_gestures(
+        &self,
+        at: usize,
+        (owner, player): (ObjectId, ObjectId),
+    ) -> Vec<(ObjectId, u16)> {
+        let c = &self.state.talk.conversations[at];
+        if c.shown_ms == 0 {
+            return Vec::new();
+        }
+        let Some(dlg) = self.library.dialogue(&c.dialog) else {
+            return Vec::new();
+        };
+        let Some(node) = dlg.entries.get(c.entry as usize) else {
+            return Vec::new();
+        };
+        let mut held = self.gestures(dlg, node, (owner, player));
+        held.retain(|&(_, animation)| looping(animation));
+        held
+    }
+
     /// What the last node left of its fade goes as the next one plays, at
     /// once and whichever kind it is, as both executables' clients reset the
     /// dialog's fade between an entry and its replies: an empty reply's
@@ -315,17 +435,22 @@ impl Step<'_> {
                 entry,
             });
             self.out.statuses.push(crate::snapshot::StatusKind::Journal);
-            let xp = crate::script::xp::mentor(
+            let xp = crate::script::xp::mentor_with_rules(
                 self.view,
                 self.state,
                 self.library.quest_xp(&node.quest, entry),
+                self.book,
             );
             self.out.story_xp(self.state, xp);
             crate::script::xp::tell_pc_level(self.library, self.view, self.state);
         }
         if let Some(xp) = self.library.experience().plot(node.plot_index) {
-            let share =
-                crate::script::xp::mentor(self.view, self.state, (xp as f32 * node.plot_xp) as i32);
+            let share = crate::script::xp::mentor_with_rules(
+                self.view,
+                self.state,
+                (xp as f32 * node.plot_xp) as i32,
+                self.book,
+            );
             self.out.story_xp(self.state, share);
             crate::script::xp::tell_pc_level(self.library, self.view, self.state);
         }
@@ -389,7 +514,8 @@ impl Step<'_> {
 
     /// How `who`, a body, turns to `to` at a line's start (S2), if it
     /// turns: not on the lock-orientation list (`lock_turn`), nor kept from
-    /// turning (TSL's `SetOrientOnClick`, `State::unoriented`); with a head
+    /// turning (`SetOrientOnClick`, `State::orient_on_click`, or the creature
+    /// file's `NotReorienting` until a script turns it on); with a head
     /// arc (its template's `Body::head_arc_h`, a player's by its persona's
     /// appearance, `Library::head_arc`) its head may follow, only by
     /// θ − (arc + 1°) where the angle θ to `to` is past the arc, not at all
@@ -406,7 +532,13 @@ impl Step<'_> {
         if who == to
             || !body
             || c.lock_turn.contains(&who)
-            || self.state.unoriented.contains(&who.0)
+            || self.state.lock_turn.contains(&who.0)
+            || !self.state.turns_on_click(
+                who.0,
+                self.view
+                    .facts(who)
+                    .is_some_and(|facts| facts.not_reorienting),
+            )
         {
             return None;
         }
@@ -418,15 +550,24 @@ impl Step<'_> {
                 .map_or(0.0, |persona| self.library.head_arc(persona.appearance)),
         }
         .max(0.0);
-        let yaw = if arc == 0.0 || c.lock_head.contains(&who) {
-            aim
-        } else {
-            let off = (aim - from.yaw + 180.0).rem_euclid(360.0) - 180.0;
-            if off.abs() <= arc {
-                return None;
-            }
-            from.yaw + off - off.signum() * (arc + rules::dialogue::cameras::HEAD_MARGIN)
-        };
+        let yaw =
+            if arc == 0.0 || c.lock_head.contains(&who) || self.state.lock_head.contains(&who.0) {
+                aim
+            } else {
+                let off = (aim - from.yaw + 180.0).rem_euclid(360.0) - 180.0;
+                if off.abs() <= arc {
+                    return None;
+                }
+                from.yaw + off - off.signum() * (arc + self.book.dialogue.cameras.head_margin)
+            };
         Some(crate::script::Change::Face { who, yaw })
     }
+}
+
+/// Whether a gesture's animation loops: a looping `ANIMATION_…` constant (the
+/// low range), or an animation by row or cutscene clip that loops
+/// (`combat::idle::LOOPED_ROWS` and above).
+fn looping(animation: u16) -> bool {
+    use crate::combat::idle::{FIRE_AND_FORGET, LOOPED_ROWS};
+    !(FIRE_AND_FORGET..LOOPED_ROWS).contains(&animation)
 }

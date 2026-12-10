@@ -64,6 +64,8 @@
 //!                                    # `dump host` and `dump player`
 //!                 [--host-args 'ARGS']  # more for `kjk host`, e.g.
 //!                                    # '--follow end_trask --xp 6000'
+//!                 [--join-args 'ARGS']  # more for `kjk join`
+//!                 [--profile PATH]  # mod profile passed to both host, join, and replay
 //!                 [--film S]        # each side films S s from its shot on
 //!                 [--camera 'X Y Z YAW PITCH']  # both sides' camera, pinned
 //!                 [--host-saves DIR]  # the host's saves start as these
@@ -126,6 +128,10 @@ struct Options {
     cmds_join: Option<String>,
     /// Extra arguments for `kjk host`, as one string.
     host_args: Vec<String>,
+    /// Extra arguments for `kjk join`, as one string.
+    join_args: Vec<String>,
+    /// Mod profile TOML passed to host, join, and replay.
+    profile: Option<PathBuf>,
     /// Seconds each side films (`film`) after its screenshot.
     film: u64,
     /// Both sides' camera, pinned (`camera`), if given.
@@ -344,6 +350,10 @@ fn options(args: &[String]) -> Result<Options, String> {
         host_args: named.remove("host-args").map_or_else(Vec::new, |args| {
             args.split_whitespace().map(str::to_string).collect()
         }),
+        join_args: named.remove("join-args").map_or_else(Vec::new, |args| {
+            args.split_whitespace().map(str::to_string).collect()
+        }),
+        profile: named.remove("profile").map(PathBuf::from),
         film: named
             .remove("film")
             .map_or(Ok(0), |s| s.parse().map_err(|_| "--film: seconds"))?,
@@ -660,6 +670,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "--moves".to_string(),
         options.moves_host.clone(),
         "--headless".to_string(),
+        "--mute".to_string(),
         "--cmds".to_string(),
         options.cmds_host.clone().unwrap_or_else(|| {
             format!(
@@ -673,6 +684,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if options.sim_blades {
         host_args.push("--sim-blades".to_string());
     }
+    if let Some(profile) = &options.profile {
+        host_args.extend([
+            "--profile".to_string(),
+            profile.to_string_lossy().into_owned(),
+        ]);
+    }
     host_args.extend(options.host_args.iter().cloned());
     let mut host = spawn(
         &binary,
@@ -680,6 +697,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         &[
             ("KJK_NETEM", &format!("{},seed=1", options.netem)),
             ("KJK_SAVES", &host_saves_env),
+            ("KJK_NET_AUDIT", "1"),
         ],
         &repo_root(),
         &folder,
@@ -697,6 +715,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--moves".to_string(),
             options.moves_join.clone(),
             "--headless".to_string(),
+            "--mute".to_string(),
             "--cmds".to_string(),
             options.cmds_join.clone().unwrap_or_else(|| {
                 // It stays past the host's dump: a guest gone is a body
@@ -715,12 +734,20 @@ pub fn run(args: &[String]) -> Result<(), String> {
         if let Some(delay) = &options.plan_delay {
             join_args.extend(["--plan-delay".to_string(), delay.clone()]);
         }
+        if let Some(profile) = &options.profile {
+            join_args.extend([
+                "--profile".to_string(),
+                profile.to_string_lossy().into_owned(),
+            ]);
+        }
+        join_args.extend(options.join_args.iter().cloned());
         spawn(
             &binary,
             &join_args,
             &[
                 ("KJK_NETEM", &format!("{},seed=2", options.netem)),
                 ("KJK_SAVES", &player_saves_env),
+                ("KJK_NET_AUDIT", "1"),
             ],
             &repo_root(),
             &folder,
@@ -795,10 +822,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
 
     // The host's recording.
-    let replay = Command::new(&binary)
+    let mut replay_cmd = Command::new(&binary);
+    replay_cmd
         .current_dir(repo_root())
         .args(["sim", "replay"])
-        .arg(host_run.join("inputs.kjkr"))
+        .arg(host_run.join("inputs.kjkr"));
+    if let Some(profile) = &options.profile {
+        replay_cmd.arg("--profile").arg(profile);
+    }
+    let replay = replay_cmd
         .output()
         .map_err(|error| format!("kjk sim replay: {error}"))?;
     let replay_text = String::from_utf8_lossy(&replay.stdout).to_string()

@@ -5,9 +5,10 @@
 //! on Apple's GPUs the second pass reads one texel of each view's main
 //! texture, which makes it wait for the passes that draw into it.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 use bevy::render::render_resource::{
@@ -41,6 +42,8 @@ const FREE: u8 = 0;
 const RECORDED: u8 = 1;
 const READING: u8 = 2;
 
+const RECENT_CAP: usize = 2048;
+
 #[derive(Resource, Clone, Default)]
 pub(crate) struct GpuLoad(Arc<Mutex<Measured>>);
 
@@ -54,6 +57,10 @@ pub(crate) struct Measured {
     /// The second timestamp of the last reading kept. A frame's GPU time
     /// starts no earlier than this. It is kept across `take`.
     last_end: u64,
+    /// Unfiltered recent GPU readings `(recorded_at, gpu_ms)` kept for
+    /// `report_perf.rs` so slow spikes are visible over the 5-second window
+    /// without altering `LoadCheck`'s `too_long` filter.
+    recent: VecDeque<(Instant, f32)>,
 }
 
 /// The frames that gave no GPU reading, by reason.
@@ -100,12 +107,29 @@ impl GpuLoad {
         let Ok(mut measured) = self.0.lock() else {
             return Measured::default();
         };
+        let recent = std::mem::take(&mut measured.recent);
         let kept = Measured {
             timed: measured.timed,
             last_end: measured.last_end,
+            recent,
             ..Measured::default()
         };
         std::mem::replace(&mut *measured, kept)
+    }
+
+    /// Unfiltered GPU frame-time spread over the last `seconds`.
+    pub(crate) fn recent_spread(&self, seconds: f32) -> Option<console::Spread> {
+        let Ok(measured) = self.0.lock() else {
+            return None;
+        };
+        let cutoff = Instant::now().checked_sub(Duration::from_secs_f32(seconds))?;
+        let values: Vec<f32> = measured
+            .recent
+            .iter()
+            .filter(|(at, _)| *at >= cutoff)
+            .map(|(_, ms)| *ms)
+            .collect();
+        console::Spread::of(values)
     }
 
     fn with(&self, change: impl FnOnce(&mut Measured)) {
@@ -409,17 +433,17 @@ fn read_back(stamps: Res<FrameStamps>, load: Res<GpuLoad>, queue: Res<RenderQueu
         let load = load.clone();
         let began = slot.began;
         slot.read.slice(..).map_async(MapMode::Read, move |result| {
-            if result.is_err() {
-                load.with(|measured| measured.lost.stale += 1);
-            } else {
-                let [begin, end] = {
-                    let data = read.slice(..).get_mapped_range();
+            let stamps = result.is_ok().then(|| {
+                let stamps = read.slice(..).get_mapped_range().ok().map(|data| {
                     let at = |offset: usize| {
                         u64::from_le_bytes(data[offset..offset + 8].try_into().expect("8 bytes"))
                     };
                     [at(0), at(8)]
-                };
+                });
                 read.unmap();
+                stamps
+            });
+            if let Some(Some([begin, end])) = stamps {
                 let was = [
                     last[0].swap(begin, Ordering::Relaxed),
                     last[1].swap(end, Ordering::Relaxed),
@@ -434,11 +458,17 @@ fn read_back(stamps: Res<FrameStamps>, load: Res<GpuLoad>, queue: Res<RenderQueu
                         Reading::Kept(ms) => {
                             measured.last_end = end;
                             measured.gpu_ms.push(ms);
+                            if measured.recent.len() == RECENT_CAP {
+                                measured.recent.pop_front();
+                            }
+                            measured.recent.push_back((Instant::now(), ms as f32));
                         }
                         Reading::Stale => measured.lost.stale += 1,
                         Reading::Impossible => measured.lost.impossible += 1,
                     }
                 });
+            } else {
+                load.with(|measured| measured.lost.stale += 1);
             }
             state.store(FREE, Ordering::Release);
         });

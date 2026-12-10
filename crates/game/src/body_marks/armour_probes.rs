@@ -65,6 +65,8 @@ fn rest_meshes(models: &[Placed], meshes: &mut Assets<Mesh>) -> (Vec<Posed>, Vec
                     .iter()
                     .map(|&p| world.transform_point3(Vec3::from_array(p)))
                     .collect(),
+                source_bound: None,
+                follow_bones: false,
                 head_mesh: placed.attach.is_some(),
                 head_vertex: vec![false; part.positions.len()],
             });
@@ -139,7 +141,7 @@ fn trooper_chest_burn() -> Result<String, String> {
                 .collect::<Vec<_>>()
         })
         .collect();
-    let covered = cover(posed, &meshes, (at, way), axes, BOLT_DEPTH, true);
+    let covered = cover(&posed, &meshes, (at, way), axes, BOLT_DEPTH, true);
     let parents: Vec<&RestMesh> = covered
         .iter()
         .map(|(posed, _)| &facts[index(posed)])

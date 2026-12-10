@@ -43,7 +43,9 @@ use std::sync::Arc;
 
 use asset_odyssey::anim::AnimationIr;
 use bevy::camera::primitives::{Aabb, Frustum};
+use bevy::camera::visibility::{NoAutoAabb, NoFrustumCulling};
 use bevy::prelude::*;
+use bevy::render::camera::MipBias;
 use bevy::tasks::ComputeTaskPool;
 use console::{AnimationTime, DumpDue, DumpFacts};
 use sim::module::ObjectKind;
@@ -87,10 +89,17 @@ pub struct Drawn;
 #[derive(Resource, Default)]
 pub struct BodyClips(pub BTreeMap<usize, Vec<(Arc<AnimationIr>, f32)>>);
 
+/// Scene model indices posed by a staged cutscene's stunt clips this frame
+/// (`play_view::stage_stunts`), so `own_fx::pose` does not overwrite their
+/// nodes with their default placeable clips.
+#[derive(Resource, Default)]
+pub struct StagedModels(pub BTreeSet<usize>);
+
 impl Plugin for OwnFxPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Movers>()
             .init_resource::<BodyClips>()
+            .init_resource::<StagedModels>()
             .init_resource::<crate::scene::BodyLights>()
             .configure_sets(
                 PostUpdate,
@@ -117,10 +126,12 @@ struct Stepping<'a> {
     own: &'a crate::viewer::OwnFx,
     space: Mat4,
     facing: (Vec3, Vec3),
+    view: Option<model_fx::QuadView>,
     detonated: bool,
     placed_at: Option<bevy::math::Affine3A>,
     shown: bool,
     seen: bool,
+    bounds: Option<(Vec3, Vec3)>,
     laid: Option<model_fx::Laid>,
 }
 
@@ -132,7 +143,8 @@ impl Stepping<'_> {
         let (fx, space) = (&self.own.fx, self.space);
         self.spray
             .step(fx, (dt, self.detonated), (space, None), true);
-        self.seen = match (frustum, self.placed_at, self.spray.bounds(fx, space)) {
+        self.bounds = self.spray.bounds(fx, space);
+        self.seen = match (frustum, self.placed_at, self.bounds) {
             (Some(frustum), Some(placed_at), Some((low, high))) => frustum.intersects_obb(
                 &Aabb::from_min_max(low - CULL_MARGIN, high + CULL_MARGIN),
                 &placed_at,
@@ -142,7 +154,8 @@ impl Stepping<'_> {
             _ => true,
         };
         if self.shown && self.seen {
-            self.laid = (self.spray).build((fx, &self.own.chunks), space, self.facing, true);
+            self.laid =
+                (self.spray).build((fx, &self.own.chunks), space, self.facing, self.view, true);
         }
     }
 }
@@ -191,6 +204,7 @@ struct Mover {
     lit: Option<Vec<Lit>>,
     sprays: Vec<Spray>,
     look: Option<Look>,
+    last_pose_hash: Option<u64>,
 }
 
 /// What a placeable shows as the sim has it: whether a snapshot was seen
@@ -256,8 +270,9 @@ impl Look {
         (state, damage): (u8, u16),
         clips: &BTreeMap<String, Arc<AnimationIr>>,
         at: f64,
-    ) {
+    ) -> bool {
         let first = !std::mem::replace(&mut self.seen, true);
+        let mut changed = false;
         if first {
             self.state = state;
             self.held = clips
@@ -273,11 +288,14 @@ impl Look {
             self.since = Some(at);
             self.state = state;
             self.held = Some(held.clone());
+            changed = true;
         }
         if damage > self.damage && !first {
             self.hit = Some(at);
+            changed = true;
         }
         self.damage = damage;
+        changed
     }
 
     /// The clip it plays at `now` (sim ms; `seconds` the animations' clock)
@@ -306,6 +324,20 @@ impl Look {
                     seconds,
                 ))
             })
+    }
+
+    /// A blow's `damage` clip at its end, once the placeable has taken a
+    /// blow: what its emitters are keyed by before the clip it plays now. A
+    /// blow's `damage` turns a footlocker's sparks up and back down by its
+    /// end. A blow that breaks the footlocker open cuts the clip short, and
+    /// its sparks stayed at the rate they had then, falling for good.
+    fn after_damage(
+        &self,
+        clips: &BTreeMap<String, Arc<AnimationIr>>,
+    ) -> Option<(Arc<AnimationIr>, f32)> {
+        self.hit?;
+        let clip = clips.get("damage")?;
+        Some((clip.clone(), clip.length))
     }
 }
 
@@ -358,7 +390,7 @@ fn bind(
         let placed = &loaded.models[own.model];
         let sprays = model_fx::sprays(
             (&own.fx, &placed.ir, &own.chunks),
-            (&spawner.textures, &area),
+            (&spawner.textures, &loaded.textures, &area),
             &mut stores,
             &mut hazes,
             &mut commands,
@@ -391,6 +423,7 @@ fn bind(
             lit: None,
             sprays,
             look: matches!(own.plays, Plays::Look { .. }).then(Look::default),
+            last_pose_hash: None,
         });
     }
     movers.seed = seed;
@@ -402,6 +435,7 @@ fn look(
     scene: Res<SceneContent>,
     presented: Option<Res<PresentedSnapshot>>,
     mut movers: ResMut<Movers>,
+    mut pose_epoch: Option<ResMut<crate::shadows::PlaceablePoseEpoch>>,
 ) {
     let loaded = &scene.0;
     let Some(presented) = presented else {
@@ -417,9 +451,8 @@ fn look(
     };
     let current = presented.0.current();
     for mover in &mut movers.movers {
-        let (Some(look), Plays::Look { object, clips, .. }) =
-            (&mut mover.look, &loaded.own_fx[mover.fx].plays)
-        else {
+        let own = &loaded.own_fx[mover.fx];
+        let (Some(look), Plays::Look { object, clips, .. }) = (&mut mover.look, &own.plays) else {
             continue;
         };
         let Some(entity) = current
@@ -430,7 +463,11 @@ fn look(
             continue;
         };
         let state = entity.object.unwrap_or(sim::ObjectState::default());
-        look.see((state.state, state.damage), clips, current.time_ms as f64);
+        if look.see((state.state, state.damage), clips, current.time_ms as f64)
+            && let Some(epoch) = pose_epoch.as_deref_mut()
+        {
+            epoch.note_changed(own.model, false);
+        }
     }
 }
 
@@ -447,7 +484,11 @@ type PoseMaterials<'w> = (
 fn pose(
     (time, held): (Res<Time>, Res<AnimationTime>),
     scene: Res<SceneContent>,
-    (presented, bodies): (Option<Res<PresentedSnapshot>>, Res<BodyClips>),
+    (presented, bodies, staged): (
+        Option<Res<PresentedSnapshot>>,
+        Res<BodyClips>,
+        Res<StagedModels>,
+    ),
     mut movers: ResMut<Movers>,
     mut transforms: Query<&mut Transform>,
     (children, mut mesh_materials): (
@@ -455,6 +496,7 @@ fn pose(
         Query<&mut MeshMaterial3d<OdysseyMaterial>>,
     ),
     (mut materials, mut animated, mut moving): PoseMaterials,
+    mut pose_epoch: Option<ResMut<crate::shadows::PlaceablePoseEpoch>>,
 ) {
     let movers = &mut *movers;
     if movers.movers.is_empty() {
@@ -522,9 +564,38 @@ fn pose(
             name.push_str(&clip.name);
             name.make_ascii_lowercase();
         }
-        for ((_, at, _), name) in mover.moments.iter().zip(&mover.names) {
-            if let Some(animator) = mover.animators.get(name) {
-                animator.pose(*at, &mut transforms);
+        if !staged.0.contains(&own.model) {
+            let mut pose_hash = 0xcbf2_9ce4_8422_2325u64;
+            let mut posed_placeable = false;
+            for ((clip, at, _), name) in mover.moments.iter().zip(&mover.names) {
+                if let Some(animator) = mover.animators.get(name) {
+                    animator.pose(*at, &mut transforms);
+                    if matches!(own.plays, Plays::Look { .. }) {
+                        posed_placeable = true;
+                        for b in name.bytes() {
+                            pose_hash ^= u64::from(b);
+                            pose_hash = pose_hash.wrapping_mul(0x0100_0000_01b3);
+                        }
+                        if clip.length > 0.0 {
+                            pose_hash ^= u64::from(at.to_bits());
+                            pose_hash = pose_hash.wrapping_mul(0x0100_0000_01b3);
+                        }
+                    }
+                }
+            }
+            if matches!(own.plays, Plays::Look { .. })
+                && let Some(epoch) = pose_epoch.as_deref_mut()
+            {
+                if posed_placeable {
+                    let prev = mover.last_pose_hash.replace(pose_hash);
+                    if prev.is_some_and(|was| was != pose_hash) {
+                        epoch.note_changed(own.model, true);
+                    } else {
+                        epoch.note_idle(own.model);
+                    }
+                } else {
+                    epoch.note_idle(own.model);
+                }
             }
         }
         if mover.lit.is_none() && !matches!(own.plays, Plays::Body) {
@@ -537,24 +608,43 @@ fn pose(
         }
         for lit in mover.lit.iter_mut().flatten() {
             for ((_, at, _), name) in mover.moments.iter().zip(&mover.names) {
-                lit.key((&own.fx, ir), name, *at);
+                lit.key(&own.fx, name, *at);
             }
             lit.show(&mut materials, animated.as_deref_mut());
         }
     }
 }
 
+type DrawVisuals<'w> = (
+    Option<Res<'w, crate::rolloff::LightingMode>>,
+    Option<Res<'w, crate::visual_settings::VisualSettings>>,
+    ResMut<'w, DumpFacts>,
+    Res<'w, DumpDue>,
+);
+
 /// Keys each model's emitters by the clips it plays, steps their particles
 /// and draws a shown model's, facing the camera as placed.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn draw(
-    scene: Res<SceneContent>,
+    (scene, room_light): (Res<SceneContent>, crate::particle_light::ParticleLight),
     mut movers: ResMut<Movers>,
     (transforms, globals): (Query<&Transform>, Query<&GlobalTransform>),
-    cameras: Query<(Entity, &Projection), SceneCamera>,
-    mut visibility: Query<&mut Visibility>,
+    cameras: Query<(Entity, &Projection, Option<&Camera>, Option<&MipBias>), SceneCamera>,
+    mut visibility: Query<(
+        &mut Visibility,
+        Option<&mut crate::legacy_blend::DynamicLegacyBounds>,
+        Option<&mut Aabb>,
+        Has<NoFrustumCulling>,
+        Has<NoAutoAabb>,
+    )>,
+    mut commands: Commands,
     (mut stores, mut body_lights): (model_fx::SprayStores, ResMut<crate::scene::BodyLights>),
-    (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
+    (lighting, visual, mut facts, dump_due): DrawVisuals<'_>,
 ) {
+    let modern_water = visual
+        .as_deref()
+        .map_or_else(crate::material::modern_water_enabled, |v| v.modern_water);
+    let suppress_wave_sprites = lighting.is_some_and(|mode| mode.enhanced()) && modern_water;
     let movers = &mut *movers;
     if movers.movers.is_empty() {
         body_lights.set_if_neq(crate::scene::BodyLights(Vec::new()));
@@ -564,12 +654,25 @@ fn draw(
     let (loaded, dt) = (&scene.0, movers.dt);
     // The camera's right and up, in the game's space, turned into each
     // model's (a room is only moved; a placeable turned by its bearing).
-    let camera = (cameras.iter().next())
-        .and_then(|(camera, projection)| Some((transforms.get(camera).ok()?, projection)));
-    let turn = camera.map_or(Quat::IDENTITY, |(t, _)| t.rotation);
+    let camera = (cameras.iter().next()).and_then(|(camera, projection, cam_comp, mip_bias)| {
+        let t = transforms.get(camera).ok()?;
+        let vh = cam_comp
+            .and_then(|c| {
+                c.physical_viewport_size()
+                    .or_else(|| c.physical_target_size())
+            })
+            .map_or(720.0, |s| s.y as f32);
+        let bias = mip_bias.map_or(0.0, |b| b.0);
+        let cam_world = globals
+            .get(camera)
+            .ok()
+            .map_or(t.translation, GlobalTransform::translation);
+        Some((t, projection, cam_world, vh, bias))
+    });
+    let turn = camera.map_or(Quat::IDENTITY, |(t, ..)| t.rotation);
     // What the camera sees this frame (it is placed already).
     let frustum =
-        camera.map(|(t, projection)| projection.compute_frustum(&GlobalTransform::from(*t)));
+        camera.map(|(t, projection, ..)| projection.compute_frustum(&GlobalTransform::from(*t)));
     let local = |e: Entity| transforms.get(e).ok().map(|t| t.to_matrix());
     // Each emitter's step and mesh, made side by side once its clips have
     // keyed it (`Stepping`).
@@ -600,7 +703,7 @@ fn draw(
             });
         let shown = visibility
             .get(mover.root)
-            .is_ok_and(|v| *v != Visibility::Hidden);
+            .is_ok_and(|(v, ..)| *v != Visibility::Hidden);
         if body {
             mover.was.clear();
             (mover.was).extend(
@@ -610,9 +713,14 @@ fn draw(
                     .map(|(clip, at, _)| (clip.clone(), *at)),
             );
         }
-        if body && shown && !ir.lights.is_empty() {
-            // A hidden body (gone, stealthed) lights nothing; nor does a
-            // light its clips leave dark.
+        let room_fx = matches!(own.plays, Plays::Room { .. });
+        if (shown || room_fx) && !ir.lights.is_empty() && (body || !own.fx.lights.is_empty()) {
+            // A hidden body or placeable lights nothing; a culled room still
+            // emits its animated lights so they do not pop off when reaching
+            // into a neighbouring visible room (`pick_lights` culls by reach
+            // and room linkage). A creature's body carries all its lights; a
+            // room or placeable carries only lights whose colour, radius, or
+            // multiplier is animated away from rest.
             let root = transforms
                 .get(mover.root)
                 .map_or(Mat4::IDENTITY, |t| t.to_matrix());
@@ -621,11 +729,17 @@ fn draw(
                 .collect();
             let lit = ir.lights.iter().zip(&mover.light_nodes);
             carried.extend(
-                lit.map(|(light, node)| {
-                    let at = root * model_fx::node_matrix((ir, &mover.nodes), light.node, local);
-                    body_light((&own.fx, node), light, &playing, at)
-                })
-                .filter(|light| light.color_multiplier.truncate() != Vec3::ZERO),
+                lit.filter(|(light, node)| body || own.fx.animates_light(node, light))
+                    .map(|(light, node)| {
+                        let at =
+                            root * model_fx::node_matrix((ir, &mover.nodes), light.node, local);
+                        body_light((&own.fx, node), light, &playing, at, !body)
+                    })
+                    .filter(|light| {
+                        light.color_multiplier.truncate() != Vec3::ZERO
+                            && light.color_multiplier.w != 0.0
+                            && light.position_radius.w > 0.0
+                    }),
             );
         }
         mover.spaces.clear();
@@ -640,6 +754,7 @@ fn draw(
             (ir, &mover.nodes, Mat4::IDENTITY),
             local,
         );
+        room_light.light_sprays((&own.fx, &mut mover.sprays, &mover.spaces), &globals, dt);
         // Where the model is, for its particles' boxes: a room's or a
         // placeable's stays put; a body's moves before it is drawn, so its
         // particles are always drawn.
@@ -648,8 +763,37 @@ fn draw(
             .ok()
             .filter(|_| !body)
             .map(GlobalTransform::affine);
+        let after_damage = match (&own.plays, &mover.look) {
+            (Plays::Look { clips, .. }, Some(look)) => look.after_damage(clips),
+            _ => None,
+        }
+        .map(|(clip, end)| (clip.name.to_ascii_lowercase(), end));
+        let mover_view = camera.and_then(|(_, projection, cam_world, vh, bias)| {
+            model_fx::quad_view(
+                cam_world,
+                projection,
+                vh,
+                bias,
+                globals.get(mover.root).ok(),
+            )
+        });
         for (spray, &space) in mover.sprays.iter_mut().zip(&mover.spaces) {
+            if suppress_wave_sprites
+                && own.fx.emitters.get(spray.emitter).is_some_and(|emitter| {
+                    crate::material::is_legacy_wave_emitter(&emitter.texture)
+                })
+            {
+                if let Ok((mut vis, ..)) = visibility.get_mut(spray.entity)
+                    && *vis != Visibility::Hidden
+                {
+                    *vis = Visibility::Hidden;
+                }
+                continue;
+            }
             let mut detonated = body_detonated;
+            if let Some((name, end)) = &after_damage {
+                spray.key(&own.fx, name, *end);
+            }
             for ((clip, at, elapsed), name) in mover.moments.iter().zip(&mover.names) {
                 spray.key(&own.fx, name, *at);
                 detonated |= !body && model_fx::detonates_over(clip, (*at, *elapsed), dt);
@@ -659,10 +803,12 @@ fn draw(
                 own,
                 space,
                 facing,
+                view: mover_view,
                 detonated,
                 placed_at,
                 shown,
                 seen: true,
+                bounds: None,
                 laid: None,
             });
         }
@@ -685,15 +831,54 @@ fn draw(
         if let Some(laid) = one.laid {
             one.spray.put(laid, stores.assets());
         }
-        let drawn = if one.seen {
+        let drawn = if one.shown && one.seen && !one.spray.is_empty() {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         };
-        if let Ok(mut visibility) = visibility.get_mut(one.spray.entity)
-            && *visibility != drawn
+        let spray_aabb = one
+            .bounds
+            .map(|(low, high)| Aabb::from_min_max(low - CULL_MARGIN, high + CULL_MARGIN));
+        let next_bounds = if drawn == Visibility::Hidden {
+            crate::legacy_blend::DynamicLegacyBounds::Empty
+        } else if let Some(aabb) = spray_aabb {
+            crate::legacy_blend::DynamicLegacyBounds::Box(aabb)
+        } else {
+            crate::legacy_blend::DynamicLegacyBounds::Unbounded
+        };
+        if let Ok((mut vis, dyn_bounds, mut existing_aabb, has_no_cull, has_no_auto)) =
+            visibility.get_mut(one.spray.entity)
         {
-            *visibility = drawn;
+            if *vis != drawn {
+                *vis = drawn;
+            }
+            if let Some(mut dyn_bounds) = dyn_bounds
+                && *dyn_bounds != next_bounds
+            {
+                *dyn_bounds = next_bounds;
+            }
+            if let Some(aabb) = spray_aabb.filter(|_| one.placed_at.is_some()) {
+                match existing_aabb.as_deref_mut() {
+                    Some(cur) => {
+                        if *cur != aabb {
+                            *cur = aabb;
+                        }
+                    }
+                    None => {
+                        commands.entity(one.spray.entity).insert(aabb);
+                    }
+                }
+                if !has_no_auto {
+                    commands.entity(one.spray.entity).insert(NoAutoAabb);
+                }
+                if has_no_cull {
+                    commands
+                        .entity(one.spray.entity)
+                        .remove::<NoFrustumCulling>();
+                }
+            } else if !has_no_cull {
+                commands.entity(one.spray.entity).insert(NoFrustumCulling);
+            }
         }
     }
     body_lights.set_if_neq(crate::scene::BodyLights(carried));
@@ -717,7 +902,7 @@ fn draw(
                 .filter(|mover| kind(&loaded.own_fx[mover.fx].plays) == key)
                 .map(|mover| {
                     let own = &loaded.own_fx[mover.fx];
-                    serde_json::json!({
+                    let mut entry = serde_json::json!({
                         "model": loaded.models[own.model].ir.name,
                         "object": match &own.plays {
                             Plays::Look { object, .. } => Some(object),
@@ -730,8 +915,27 @@ fn draw(
                         "lit": mover.lit.as_ref().map_or(0, Vec::len),
                         "emitters": mover.sprays.len(),
                         "particles": mover.sprays.iter().map(Spray::particles).sum::<usize>(),
-                        "shown": visibility.get(mover.root).is_ok_and(|v| *v != Visibility::Hidden),
-                    })
+                        "shown": visibility.get(mover.root).is_ok_and(|(v, ..)| *v != Visibility::Hidden),
+                    });
+                    if std::env::var_os("KJK_EMITTER_AUDIT").is_some() {
+                        let details: Vec<serde_json::Value> = mover
+                            .sprays
+                            .iter()
+                            .filter_map(|spray| {
+                                let emitter = own.fx.emitters.get(spray.emitter)?;
+                                Some(serde_json::json!({
+                                    "texture": emitter.texture,
+                                    "blend": format!("{:?}", emitter.blend),
+                                    "facing": format!("{:?}", emitter.facing),
+                                    "grid": emitter.grid,
+                                    "particles": spray.particles(),
+                                    "shown": visibility.get(spray.entity).is_ok_and(|(v, ..)| *v != Visibility::Hidden),
+                                }))
+                            })
+                            .collect();
+                        entry["emitter_details"] = serde_json::json!(details);
+                    }
+                    entry
                 })
                 .collect();
             facts.0.insert(key.into(), serde_json::json!(dumped));
@@ -829,16 +1033,18 @@ fn script_room_clip_probe() -> Result<String, String> {
     )
 }
 
-/// Light `light` of a body (its node `node`, lowercase, in `fx`'s model)
-/// where `at` (game space, the node's transform) puts it, its colour,
-/// radius and multiplier as the last of the clips playing (`playing`, by
-/// lowercase name and moment) to key each leaves it, else at rest: the
-/// welding droid's `auroralight01` flickering under `weld`, dark at rest.
+/// Light `light` of a body, room, or placeable (its node `node`, lowercase,
+/// in `fx`'s model) where `at` (game space, the node's transform) puts it, its
+/// colour, radius and multiplier as the last of the clips playing (`playing`,
+/// by lowercase name and moment) to key each leaves it, else at rest: the
+/// welding droid's `auroralight01` flickering under `weld` or a room's
+/// flickering `animloop` lights.
 fn body_light(
     (fx, node): (&model_fx::ModelFx, &str),
     light: &asset_odyssey::model::LightIr,
     playing: &[(&str, f32)],
     at: Mat4,
+    lit_rooms: bool,
 ) -> crate::material::GpuLight {
     use fmt_odyssey::mdl::{
         CONTROLLER_LIGHT_COLOR, CONTROLLER_LIGHT_MULTIPLIER, CONTROLLER_LIGHT_RADIUS,
@@ -852,10 +1058,15 @@ fn body_light(
     };
     let first = |kind: u32, rest: f32| keyed(kind).and_then(|v| v.first().copied()).unwrap_or(rest);
     let position = game_to_bevy() * at.transform_point3(Vec3::ZERO);
+    let kind = if lit_rooms {
+        crate::material::animated_lamp_kind(light.ambient_only, light.dynamic_type)
+    } else {
+        crate::material::lamp_kind(light.ambient_only, light.dynamic_type)
+    };
     crate::material::GpuLight {
         position_radius: position.extend(first(CONTROLLER_LIGHT_RADIUS, light.radius)),
         color_multiplier: colour.extend(first(CONTROLLER_LIGHT_MULTIPLIER, light.multiplier)),
-        kind: UVec4::new(u32::from(light.ambient_only), light.dynamic_type, 0, 0),
+        kind,
         ..Default::default()
     }
 }
