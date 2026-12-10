@@ -305,7 +305,22 @@ impl Installer {
         anims: Arc<AnimTable>,
         imported: bool,
     ) -> Result<Self, String> {
-        let install = installs::open(discovery, game)?;
+        Self::open_with_profile(discovery, game, anims, imported, None)
+    }
+
+    /// Opens an installer for `game`, staging `profile` when provided and
+    /// matching `game`.
+    pub fn open_with_profile(
+        discovery: &Discovery,
+        game: Game,
+        anims: Arc<AnimTable>,
+        imported: bool,
+        profile: Option<&crate::profile::LoadedProfile>,
+    ) -> Result<Self, String> {
+        let install = match profile.filter(|loaded| loaded.profile.game == game) {
+            Some(loaded) => installs::open_with_profile(discovery, game, loaded, None)?,
+            None => installs::open(discovery, game)?,
+        };
         let areas = crate::import_verbs::area_cache(&install, imported);
         Ok(Installer {
             game,
@@ -392,7 +407,7 @@ impl Installer {
     #[cfg(feature = "probes")]
     pub fn plan_without_encounters(&self, request: &Request) -> Result<session::Plan, String> {
         let resolver = self.resolver(&request.module)?;
-        session::plan_with(
+        let mut plan = session::plan_with(
             &ResolverSource(&resolver),
             request,
             self.anims.clone(),
@@ -400,7 +415,9 @@ impl Installer {
             Some(&self.areas),
             &|_| {},
         )
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+        plan.level = plan.level.clone().with_mods(self.install.mods()?);
+        Ok(plan)
     }
 
     /// `module` planned for one seat arriving at `arrive` (the module's
@@ -442,7 +459,8 @@ impl Installer {
                 scene.map(|building| building.join().expect("the scene's thread does not panic"));
             ((plan, plan_ms), scene)
         });
-        let plan = plan.map_err(|error| error.to_string())?;
+        let mut plan = plan.map_err(|error| error.to_string())?;
+        plan.level = plan.level.clone().with_mods(self.install.mods()?);
         let (scene, scene_ms) = match scene {
             Some(built) => {
                 let (mut scene, ms) = built?;
@@ -468,7 +486,7 @@ impl Installer {
         resolver: &Resolver,
         level: &sim::Level,
     ) -> std::collections::BTreeMap<String, std::sync::Arc<asset_odyssey::model::ModelIr>> {
-        let names: std::collections::BTreeSet<String> = level
+        let names: Vec<String> = level
             .scripts()
             .into_iter()
             .flat_map(|library| library.dialogues())
@@ -478,14 +496,16 @@ impl Installer {
             })
             .map(|name| name.to_ascii_lowercase())
             .filter(|name| !name.is_empty())
-            .collect();
-        names
+            .collect::<std::collections::BTreeSet<String>>()
             .into_iter()
-            .filter_map(|name| {
-                let model = viewer::model(resolver, &name).ok()??;
-                Some((name, std::sync::Arc::new(model)))
-            })
-            .collect()
+            .collect();
+        viewer::par_map(&names, |name| {
+            let model = viewer::model_arc(resolver, name).ok()??;
+            Some((name.clone(), model))
+        })
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     /// `module`'s entry area as a scene, with its sound read, and how long

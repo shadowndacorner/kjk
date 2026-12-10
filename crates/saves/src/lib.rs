@@ -60,8 +60,11 @@ pub fn move_to_own_slot(root: &Path, id: &str, game: &str) -> Option<&'static st
     } else {
         TSL_AUTOS[AUTOS.iter().position(|slot| *slot == id)?]
     };
+    let _io = SAVE_IO
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (from, to) = (root.join(id), root.join(own));
-    (!to.exists() && std::fs::rename(from, to).is_ok()).then_some(own)
+    (!to.exists() && fs_retry(|| std::fs::rename(&from, &to)).is_ok()).then_some(own)
 }
 
 /// Where the saves are, as `var` (the environment) gives it: `KJK_SAVES`,
@@ -110,6 +113,11 @@ pub struct Meta {
     pub game: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub formats: Option<Formats>,
+    /// A console command changed the game before it was saved
+    /// (`sim::cheats::Cheats::used`): the save screens say "Cheats used".
+    /// False in a save from before the console.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cheats: bool,
 }
 
 /// `meta.json`: the meta, and where it came from if it is a copy
@@ -174,37 +182,81 @@ pub struct Listing {
     pub damaged: Vec<String>,
 }
 
+/// Process-local lock serializing save folder structural mutations (`restore`,
+/// `write_files`, `write_auto`, `delete`) against concurrent `list()` calls so
+/// a background refresh never races a live `.id.old` rename.
+pub(crate) static SAVE_IO: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Retries a filesystem operation briefly on transient sharing/access errors
+/// (e.g. Windows antivirus or indexers holding a file handle for a few ms).
+pub(crate) fn fs_retry<T>(mut op: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    let mut delay_ms = 5u64;
+    for attempt in 0..6 {
+        match op() {
+            Ok(val) => return Ok(val),
+            Err(err) => {
+                #[cfg(windows)]
+                let os_transient = matches!(err.raw_os_error(), Some(5 | 32 | 33));
+                #[cfg(not(windows))]
+                let os_transient = false;
+                let transient = err.kind() == std::io::ErrorKind::PermissionDenied || os_transient;
+                if !transient || attempt == 5 {
+                    return Err(err);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                delay_ms = (delay_ms * 2).min(80);
+            }
+        }
+    }
+    unreachable!()
+}
+
 /// What `root` holds (nothing, when it is not there yet), a save left
 /// aside put back first.
 pub fn list(root: &Path) -> Listing {
-    restore(root);
-    let mut listing = Listing::default();
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return listing;
-    };
-    for entry in entries.flatten() {
-        let Some(id) = entry.file_name().to_str().map(str::to_string) else {
-            continue;
+    // Hold `SAVE_IO` only for the brief `restore` + directory snapshot so
+    // slower metadata reads and world BLAKE3 hashing never block a main-thread
+    // quick save or autosave behind a background listing.
+    let candidates: Vec<(String, PathBuf)> = {
+        let _io = SAVE_IO
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        restore_unlocked(root);
+        let Ok(entries) = std::fs::read_dir(root) else {
+            return Listing::default();
         };
-        if !valid_id(&id) {
-            continue;
-        }
-        match read_meta_received(&entry.path()) {
+        entries
+            .flatten()
+            .filter_map(|entry| {
+                let id = entry.file_name().to_str().map(str::to_string)?;
+                valid_id(&id).then(|| (id, entry.path()))
+            })
+            .collect()
+    };
+    let mut listing = Listing::default();
+    for (id, path) in candidates {
+        match read_meta_received(&path) {
             Ok((meta, received)) => {
                 if let Some(received) = received {
                     listing.received.insert(id.clone(), received);
                 }
-                if damaged(&entry.path(), &meta) {
+                if damaged(&path, &meta) {
                     listing.damaged.push(id.clone());
                 }
                 listing.saves.push((id, meta));
             }
-            Err(why) => listing.unread.push(format!("save {id}: {why}")),
+            Err(why) => {
+                // Skip a save deleted or rotated away after our snapshot.
+                if path.exists() {
+                    listing.unread.push(format!("save {id}: {why}"));
+                }
+            }
         }
     }
     listing
         .saves
         .sort_by(|a, b| b.1.saved.cmp(&a.1.saved).then_with(|| b.0.cmp(&a.0)));
+    flush_verdicts();
     listing
 }
 
@@ -230,32 +282,141 @@ pub fn read(root: &Path, id: &str) -> Result<(sim::Save, Meta), String> {
 }
 
 /// What a listing found of a save's world, kept while its file and hash
-/// stay as they were: a listing hashes each world once, not on every
-/// screen that lists them.
-type Verdicts = BTreeMap<(PathBuf, u64, std::time::SystemTime, Option<String>), bool>;
-static VERDICTS: std::sync::Mutex<Verdicts> = std::sync::Mutex::new(BTreeMap::new());
+/// stay as they were and persisted in `store`: a listing hashes each world
+/// once across boots and screens.
+type VerdictKey = (String, u64, u128, Option<String>);
+
+struct VerdictsState {
+    loaded: bool,
+    dirty: bool,
+    entries: BTreeMap<VerdictKey, bool>,
+}
+
+static VERDICTS: std::sync::Mutex<VerdictsState> = std::sync::Mutex::new(VerdictsState {
+    loaded: false,
+    dirty: false,
+    entries: BTreeMap::new(),
+});
+
+const VERDICTS_CACHE_KIND: &str = "cache/saves-verdicts-v1";
+const VERDICTS_CACHE_FILE: &str = "verdicts.tsv";
+
+fn load_verdicts_into(state: &mut VerdictsState) {
+    if state.loaded {
+        return;
+    }
+    state.loaded = true;
+    let Some(store) = store::Store::open() else {
+        return;
+    };
+    let path = store.named(VERDICTS_CACHE_KIND, VERDICTS_CACHE_FILE);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    for line in text.lines() {
+        let mut parts = line.splitn(5, '\t');
+        let (Some(folder), Some(len), Some(mtime), Some(hash), Some(status)) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) else {
+            continue;
+        };
+        let (Ok(len), Ok(mtime)) = (len.parse::<u64>(), mtime.parse::<u128>()) else {
+            continue;
+        };
+        let verdict = match status {
+            "ok" => false,
+            "damaged" => true,
+            _ => continue,
+        };
+        let blake3 = (!hash.is_empty() && hash != "-").then(|| hash.to_string());
+        state
+            .entries
+            .insert((folder.to_string(), len, mtime, blake3), verdict);
+    }
+}
+
+static VERDICT_FLUSH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static VERDICT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn flush_verdicts() {
+    let _flush = VERDICT_FLUSH
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Ok(mut state) = VERDICTS.lock() else {
+        return;
+    };
+    if !state.dirty {
+        return;
+    }
+    let Some(store) = store::Store::open() else {
+        state.dirty = false;
+        return;
+    };
+    let mut text = String::new();
+    for ((folder, len, mtime, hash), &verdict) in &state.entries {
+        if folder.contains(['\t', '\n', '\r'])
+            || hash
+                .as_deref()
+                .is_some_and(|h| h.contains(['\t', '\n', '\r']))
+        {
+            continue;
+        }
+        let hash = hash.as_deref().unwrap_or("-");
+        let status = if verdict { "damaged" } else { "ok" };
+        let _ = std::fmt::Write::write_fmt(
+            &mut text,
+            format_args!("{folder}\t{len}\t{mtime}\t{hash}\t{status}\n"),
+        );
+    }
+    state.dirty = false;
+    drop(state);
+
+    let path = store.named(VERDICTS_CACHE_KIND, VERDICTS_CACHE_FILE);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let seq = VERDICT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let partial = path.with_file_name(format!("verdicts.{}.{}.partial", std::process::id(), seq));
+    if std::fs::write(&partial, text).is_ok()
+        && fs_retry(|| std::fs::rename(&partial, &path)).is_err()
+    {
+        let _ = std::fs::remove_file(&partial);
+    }
+}
 
 /// Whether the world in `folder` is not what `meta`'s hash says.
 fn damaged(folder: &Path, meta: &Meta) -> bool {
     let file = std::fs::metadata(folder.join(WORLD));
     let Some(key) = file.as_ref().ok().and_then(|file| {
+        let mtime = file
+            .modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_nanos();
         Some((
-            folder.to_path_buf(),
+            folder.to_string_lossy().into_owned(),
             file.len(),
-            file.modified().ok()?,
+            mtime,
             meta.blake3.clone(),
         ))
     }) else {
         return whole(folder, meta).is_err();
     };
-    let known = VERDICTS
-        .lock()
-        .ok()
-        .and_then(|verdicts| verdicts.get(&key).copied());
+    let known = VERDICTS.lock().ok().and_then(|mut state| {
+        load_verdicts_into(&mut state);
+        state.entries.get(&key).copied()
+    });
     known.unwrap_or_else(|| {
         let verdict = whole(folder, meta).is_err();
-        if let Ok(mut verdicts) = VERDICTS.lock() {
-            verdicts.insert(key, verdict);
+        if let Ok(mut state) = VERDICTS.lock() {
+            load_verdicts_into(&mut state);
+            state.entries.insert(key, verdict);
+            state.dirty = true;
         }
         verdict
     })
@@ -313,11 +474,14 @@ pub fn write_encoded(
     meta: &Meta,
     story: Option<&Story>,
 ) -> Result<String, String> {
+    let _io = SAVE_IO
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let id = match slot {
         Some(id) => id.to_string(),
-        None => next_id(root, "")?,
+        None => next_id_unlocked(root, "")?,
     };
-    write_files(root, &id, world, meta, story, None)?;
+    write_files_unlocked(root, &id, world, meta, story, None)?;
     Ok(id)
 }
 
@@ -347,6 +511,7 @@ pub fn write_checkpoint(
         area: title.to_string(),
         saved,
         seats: save.snapshot.seats(),
+        cheats: save.snapshot.cheats.used,
         ..Meta::default()
     };
     write(root, Some(id), &save, &meta).map(|_| ())
@@ -393,6 +558,16 @@ pub struct Played {
     /// This player's own character as the game was won; none while it
     /// goes on.
     pub won: Option<Winner>,
+    /// How many times KOTOR 2 has been completed on this machine
+    /// (`GameCompleted` in `swkotor2.ini`), seeded into a new KOTOR 2 game's
+    /// `GBL_GAME_COMPLETE` so its scripts unlock the multi-completion easter
+    /// eggs once `GBL_GAME_COMPLETE > 2`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tsl_completed: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// A player's character as its game was won.
@@ -472,11 +647,25 @@ fn write_files(
     story: Option<&Story>,
     received: Option<&copies::Received>,
 ) -> Result<(), String> {
+    let _io = SAVE_IO
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    write_files_unlocked(root, id, world, meta, story, received)
+}
+
+pub(crate) fn write_files_unlocked(
+    root: &Path,
+    id: &str,
+    world: &[u8],
+    meta: &Meta,
+    story: Option<&Story>,
+    received: Option<&copies::Received>,
+) -> Result<(), String> {
     let folder = checked(root, id)?;
-    restore(root);
+    restore_unlocked(root);
     let (fresh, aside) = (beside(root, id, FRESH), beside(root, id, ASIDE));
     // Left by a write that stopped (an aside, once its save is in place).
-    let remove = |path: &Path| std::fs::remove_dir_all(path).map_err(failed(path));
+    let remove = |path: &Path| fs_retry(|| std::fs::remove_dir_all(path)).map_err(failed(path));
     if fresh.exists() {
         remove(&fresh)?;
     }
@@ -491,11 +680,11 @@ fn write_files(
     }
     let replacing = folder.exists();
     if replacing {
-        std::fs::rename(&folder, &aside).map_err(failed(&folder))?;
+        fs_retry(|| std::fs::rename(&folder, &aside)).map_err(failed(&folder))?;
     }
-    if let Err(error) = std::fs::rename(&fresh, &folder) {
+    if let Err(error) = fs_retry(|| std::fs::rename(&fresh, &folder)) {
         if replacing {
-            let _ = std::fs::rename(&aside, &folder);
+            let _ = fs_retry(|| std::fs::rename(&aside, &folder));
         }
         return Err(failed(&folder)(error));
     }
@@ -554,7 +743,7 @@ fn fill(
 
 /// Each save set aside (`.0001.old`) whose id is free put back: the
 /// program stopped before the save replacing it was in place.
-fn restore(root: &Path) {
+fn restore_unlocked(root: &Path) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
@@ -568,22 +757,33 @@ fn restore(root: &Path) {
         };
         let place = root.join(id);
         if valid_id(id) && !place.exists() {
-            let _ = std::fs::rename(entry.path(), place);
+            let _ = fs_retry(|| std::fs::rename(entry.path(), &place));
         }
     }
 }
 
 /// The save `id` gone.
 pub fn delete(root: &Path, id: &str) -> Result<(), String> {
+    let _io = SAVE_IO
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let folder = checked(root, id)?;
-    std::fs::remove_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))
+    fs_retry(|| std::fs::remove_dir_all(&folder))
+        .map_err(|error| format!("{}: {error}", folder.display()))
 }
 
 /// `prefix` and the number after the highest of the saves named so
 /// (`""`: this machine's own, `RECEIVED`: the copies); refused when no
 /// number is left after it.
 fn next_id(root: &Path, prefix: &str) -> Result<String, String> {
-    restore(root);
+    let _io = SAVE_IO
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    next_id_unlocked(root, prefix)
+}
+
+fn next_id_unlocked(root: &Path, prefix: &str) -> Result<String, String> {
+    restore_unlocked(root);
     let highest = std::fs::read_dir(root)
         .into_iter()
         .flatten()

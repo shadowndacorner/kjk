@@ -23,7 +23,7 @@
 //!
 //! The game gives each mesh that has a line its light as a vertex colour,
 //! and the shader takes it in place of the probes' light, at the gain the
-//! lightmaps get (`odyssey.wgsl`'s `VERTEX_LIGHT`).
+//! lightmaps get (`odyssey.wesl`'s `VERTEX_LIGHT`).
 //!
 //! Each mesh of a placeable that has no skin and does not dangle takes the
 //! bake's light (`bends`). A mesh that a clip moves, such as the lid of a
@@ -114,6 +114,18 @@ pub fn clips(
     game: Game,
     ir: &ModelIr,
 ) -> BTreeMap<String, Arc<AnimationIr>> {
+    let mut lookup = crate::viewer::ModelCache::Owned(cache);
+    clips_in(&mut lookup, resolver, game, ir)
+}
+
+/// Same as [`clips`], borrowing a [`crate::viewer::ModelCache`] so multiple
+/// placeables can resolve supermodel clips in parallel against a shared cache.
+pub(crate) fn clips_in(
+    cache: &mut crate::viewer::ModelCache<'_, '_>,
+    resolver: &Resolver,
+    game: Game,
+    ir: &ModelIr,
+) -> BTreeMap<String, Arc<AnimationIr>> {
     let mut clips: BTreeMap<String, Arc<AnimationIr>> = (ir.animations.iter())
         .map(|clip| (clip.name.to_ascii_lowercase(), Arc::new(clip.clone())))
         .collect();
@@ -121,7 +133,7 @@ pub fn clips(
         if clips.contains_key(&name) {
             continue;
         }
-        match crate::viewer::clip(cache, resolver, game, ir, &name) {
+        match crate::viewer::clip_in(cache, resolver, game, ir, &name) {
             Ok(Some(found)) => {
                 clips.insert(name, found);
             }

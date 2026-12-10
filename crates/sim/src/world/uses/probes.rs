@@ -399,7 +399,9 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
         ),
         (
             "stale_verb",
-            check(said_ever("opened") == 2, format!("{notices:?}")),
+            // The gate's later reopening, after the player closed it, is
+            // quiet (`QUIRKS.md` Q-0330a).
+            check(said_ever("opened") == 1, format!("{notices:?}")),
         ),
         (
             "click_open_door",
@@ -544,6 +546,393 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
     checks.push(("use_reached_at_action_point", reach_to_action_point()));
     checks.push(("use_reached_at_drawn_shape", reach_to_drawn_shape()));
     checks.extend(crate::target::probes());
+    checks
+}
+
+/// Checks that a living speaking creature paralyzed (as Bastila and Carth
+/// on the Leviathan via `EffectCutSceneParalyze`) cannot be talked to by
+/// the player (`may_use` false, `Action::Use` and `buttons::USE` ignored,
+/// `Choice::Talk` omitted), while scripted `ActionStartConversation`
+/// still runs and lifting paralysis restores player talk.
+pub fn paralyzed_talker_probes() -> Vec<(&'static str, Result<String, String>)> {
+    use crate::input::{Command, buttons};
+    use crate::module::{ObjectData, Placement};
+    use crate::notice::Notice;
+    use crate::target::Choice;
+    use crate::{StepReason, TickInput, WorldConfig};
+    use fmt_odyssey::ncs::{Const, Op};
+    use script_ncs::probes::Asm;
+
+    let check = |ok: bool, what: String| if ok { Ok(what) } else { Err(what) };
+    let mut checks = Vec::new();
+
+    let catalog = r#"
+// 0
+void SendMessageToPC(object oPlayer, string szMessage);
+// 1
+object GetLastSpeaker();
+// 2
+effect EffectCutSceneParalyze();
+// 3
+void ApplyEffectToObject(int nDurationType, effect eEffect, object oTarget, float fDuration = 0.0f);
+// 4
+object GetFirstPC();
+// 5
+void ActionStartConversation(object oObjectToConverse, string sDialogResRef = "", int bPrivateConversation = FALSE, int nConversationType = 0, int bIgnoreStartRange = FALSE, string sNameObjectToIgnore1 = "", string sNameObjectToIgnore2 = "", string sNameObjectToIgnore3 = "", string sNameObjectToIgnore4 = "", string sNameObjectToIgnore5 = "", string sNameObjectToIgnore6 = "", int bUseLeader = FALSE, int nBarkX = -1, int nBarkY = -1, int bDontClearAllActions = 0);
+// 6
+object GetObjectByTag(string sTag, int nNth = 0);
+// 7
+event EventUserDefined(int nUserDefinedEventNumber);
+// 8
+void SignalEvent(object oObject, event evToRun);
+"#;
+    let mut talk = Asm::default();
+    talk.op(Op::Const(Const::String(b"talked".to_vec())))
+        .op(Op::Action {
+            routine: 4,
+            args: 0,
+        })
+        .op(Op::Action {
+            routine: 0,
+            args: 2,
+        })
+        .op(Op::Retn);
+
+    let mut stun = Asm::default();
+    stun.op(Op::Const(Const::Float(3.0)))
+        .op(Op::Const(Const::Object(0)))
+        .op(Op::Action {
+            routine: 2,
+            args: 0,
+        })
+        .op(Op::Const(Const::Int(1)))
+        .op(Op::Action {
+            routine: 3,
+            args: 4,
+        })
+        .op(Op::Retn);
+
+    let mut scripted = Asm::default();
+    scripted
+        .op(Op::Const(Const::Int(0)))
+        .op(Op::Const(Const::Int(-1)))
+        .op(Op::Const(Const::Int(-1)))
+        .op(Op::Const(Const::Int(0)))
+        .op(Op::Const(Const::String(Vec::new())))
+        .op(Op::Const(Const::String(Vec::new())))
+        .op(Op::Const(Const::String(Vec::new())))
+        .op(Op::Const(Const::String(Vec::new())))
+        .op(Op::Const(Const::String(Vec::new())))
+        .op(Op::Const(Const::String(Vec::new())))
+        .op(Op::Const(Const::Int(0)))
+        .op(Op::Const(Const::Int(0)))
+        .op(Op::Const(Const::Int(0)))
+        .op(Op::Const(Const::String(b"cutscene".to_vec())))
+        .op(Op::Action {
+            routine: 4,
+            args: 0,
+        })
+        .op(Op::Action {
+            routine: 5,
+            args: 15,
+        })
+        .op(Op::Retn);
+
+    let mut signal = Asm::default();
+    signal
+        .op(Op::Const(Const::Int(42)))
+        .op(Op::Action {
+            routine: 7,
+            args: 1,
+        })
+        .op(Op::Const(Const::Int(0)))
+        .op(Op::Const(Const::String(b"frozen".to_vec())))
+        .op(Op::Action {
+            routine: 6,
+            args: 2,
+        })
+        .op(Op::Action {
+            routine: 8,
+            args: 2,
+        })
+        .op(Op::Retn);
+
+    let root = fmt_odyssey::gff::GffStruct {
+        id: 0,
+        fields: vec![
+            fmt_odyssey::gff::GffField {
+                label: b"StartingList".to_vec(),
+                value: fmt_odyssey::gff::GffValue::List(vec![fmt_odyssey::gff::GffStruct {
+                    id: 0,
+                    fields: vec![fmt_odyssey::gff::GffField {
+                        label: b"Index".to_vec(),
+                        value: fmt_odyssey::gff::GffValue::Dword(0),
+                    }],
+                }]),
+            },
+            fmt_odyssey::gff::GffField {
+                label: b"EntryList".to_vec(),
+                value: fmt_odyssey::gff::GffValue::List(vec![fmt_odyssey::gff::GffStruct {
+                    id: 0,
+                    fields: vec![
+                        fmt_odyssey::gff::GffField {
+                            label: b"Text".to_vec(),
+                            value: fmt_odyssey::gff::GffValue::LocString(
+                                fmt_odyssey::gff::LocString {
+                                    strref: u32::MAX,
+                                    strings: vec![(0, b"Hello.".to_vec())],
+                                },
+                            ),
+                        },
+                        fmt_odyssey::gff::GffField {
+                            label: b"Script".to_vec(),
+                            value: fmt_odyssey::gff::GffValue::ResRef(b"probe_talk".to_vec()),
+                        },
+                        fmt_odyssey::gff::GffField {
+                            label: b"Delay".to_vec(),
+                            value: fmt_odyssey::gff::GffValue::Dword(0),
+                        },
+                    ],
+                }]),
+            },
+        ],
+    };
+    let dlg = fmt_odyssey::dlg::Dlg::read(&root);
+
+    let library = crate::probe::library(
+        catalog,
+        [
+            ("probe_talk", talk.build()),
+            ("probe_stun", stun.build()),
+            ("probe_scripted", scripted.build()),
+            ("probe_signal", signal.build()),
+        ],
+    )
+    .with_dialogues(
+        [("cutscene".into(), dlg)].into(),
+        std::collections::BTreeMap::new(),
+    );
+
+    let ground = crate::determinism::proving_ground();
+    let mut data = match ground.module() {
+        Some(m) => (**m).clone(),
+        None => return vec![("paralyzed_talker_setup", Err("no module".into()))],
+    };
+    let npc_index = data.placements.len() as u32;
+    let talker_facts = ObjectData {
+        kind: ObjectKind::Creature,
+        tag: "frozen".into(),
+        useable: true,
+        scripts: vec![
+            ("ScriptDialogue".into(), "probe_talk".into()),
+            ("ScriptSpawn".into(), "probe_stun".into()),
+            ("ScriptUserDefine".into(), "probe_scripted".into()),
+        ],
+        ..ObjectData::unknown("frozen", floor_at([-2.0, 0.0]), 0.0)
+    };
+    data.placements.push(Placement::Own(talker_facts.clone()));
+    let panel_index = data.placements.len() as u32;
+    data.placements.push(Placement::Own(ObjectData {
+        kind: ObjectKind::Placeable,
+        tag: "scripted_panel".into(),
+        useable: true,
+        scripts: vec![("OnUsed".into(), "probe_signal".into())],
+        ..ObjectData::unknown("scripted_panel", floor_at([-4.5, 0.0]), 0.0)
+    }));
+    let level = ground.with_module(data).with_scripts(library);
+
+    let mut world = match super::super::SimWorld::new(
+        WorldConfig {
+            seed: 1,
+            seats: 1,
+            wanderers: 0,
+            spawn: floor_at([-3.2, 0.0]),
+            yaw: crate::determinism::TURN_DEGREES,
+            sheet: crate::combat::Sheet::dev_soldier(),
+            guests: crate::Guests::Avatars,
+        },
+        level,
+    ) {
+        Ok(world) => world,
+        Err(error) => return vec![("paralyzed_talker_world", Err(error.to_string()))],
+    };
+
+    // Step 1-2: ScriptSpawn (`probe_stun`) applies EffectCutSceneParalyze.
+    let mut step_num = 1u64;
+    let empty = TickInput::default();
+    let snap1 = crate::step(&mut world, step_num, &empty, 8, StepReason::Authority);
+    let _ = world.take_notices();
+    step_num += 1;
+    let snap2 = crate::step(&mut world, step_num, &empty, 8, StepReason::Authority);
+    let _ = world.take_notices();
+
+    let npc_entity = snap2
+        .entities
+        .iter()
+        .find(|e| matches!(e.kind, crate::Kind::Object(ObjectKind::Creature, i) if i == npc_index));
+    let is_stunned = npc_entity
+        .and_then(|e| e.fighter)
+        .is_some_and(|f| f.force.stunned(snap2.time_ms));
+    let targetable = crate::target::candidates(world.level(), &snap2, None)
+        .iter()
+        .any(|c| c.index == npc_index);
+    checks.push((
+        "paralyzed_npc_still_targetable",
+        check(
+            is_stunned && targetable,
+            format!("stunned={is_stunned}, targetable={targetable}"),
+        ),
+    ));
+
+    let player_motion = snap1
+        .own(Seat(0))
+        .and_then(|e| e.player)
+        .unwrap_or(crate::motion::MotionState::standing([0.0; 3], 0.0));
+    let choices_while_paralyzed = crate::target::choices(
+        ObjectKind::Creature,
+        &talker_facts,
+        crate::snapshot::ObjectState::default(),
+        false,
+        true,
+        None,
+        None,
+    );
+    let may_use_while_paralyzed = world.may_use(&player_motion, npc_index, Verb::Talk);
+    checks.push((
+        "paralyzed_npc_may_use_refused",
+        check(
+            !may_use_while_paralyzed && choices_while_paralyzed.is_empty(),
+            format!("may_use={may_use_while_paralyzed}, choices={choices_while_paralyzed:?}"),
+        ),
+    ));
+
+    // Try Action::Use { Verb::Talk } while paralyzed.
+    step_num += 1;
+    let mut use_input = TickInput::default();
+    use_input.act(
+        Seat(0),
+        Action::Use {
+            object: npc_index,
+            verb: Verb::Talk,
+        },
+    );
+    crate::step(&mut world, step_num, &use_input, 8, StepReason::Authority);
+    let talk_on_action = world
+        .take_notices()
+        .iter()
+        .any(|(_, n)| *n == Notice::Said("talked".into()));
+
+    // Try pressing buttons::USE facing the paralyzed NPC.
+    step_num += 1;
+    let mut key_input = TickInput::default();
+    key_input.insert(
+        Seat(0),
+        Command {
+            angles: [
+                0,
+                crate::math::degrees_to_short(crate::determinism::TURN_DEGREES),
+                0,
+            ],
+            buttons: buttons::USE,
+            ..Command::default()
+        },
+    );
+    crate::step(&mut world, step_num, &key_input, 8, StepReason::Authority);
+    let talk_on_key = world
+        .take_notices()
+        .iter()
+        .any(|(_, n)| *n == Notice::Said("talked".into()));
+    checks.push((
+        "paralyzed_npc_player_talk_blocked",
+        check(
+            !talk_on_action && !talk_on_key,
+            format!("talk_on_action={talk_on_action}, talk_on_key={talk_on_key}"),
+        ),
+    ));
+
+    // Release buttons::USE before testing scripted start and recovery.
+    step_num += 1;
+    crate::step(&mut world, step_num, &empty, 8, StepReason::Authority);
+    let _ = world.take_notices();
+
+    // Scripted ActionStartConversation must still work while paralyzed.
+    step_num += 1;
+    let mut panel_input = TickInput::default();
+    panel_input.act(
+        Seat(0),
+        Action::Use {
+            object: panel_index,
+            verb: Verb::Use,
+        },
+    );
+    crate::step(&mut world, step_num, &panel_input, 8, StepReason::Authority);
+    let mut scripted_ok = world
+        .take_notices()
+        .iter()
+        .any(|(_, n)| *n == Notice::Said("talked".into()));
+    for _ in 0..4 {
+        step_num += 1;
+        crate::step(&mut world, step_num, &empty, 8, StepReason::Authority);
+        scripted_ok |= world
+            .take_notices()
+            .iter()
+            .any(|(_, n)| *n == Notice::Said("talked".into()));
+    }
+    checks.push((
+        "paralyzed_npc_scripted_talk_allowed",
+        check(scripted_ok, format!("scripted_ok={scripted_ok}")),
+    ));
+
+    // Advance past the one-node scripted conversation and the 3.0s temporary
+    // paralysis effect so the NPC recovers naturally.
+    let mut after_wait = None;
+    for _ in 0..50 {
+        step_num += 1;
+        after_wait = Some(crate::step(
+            &mut world,
+            step_num,
+            &empty,
+            100,
+            StepReason::Authority,
+        ));
+        let _ = world.take_notices();
+    }
+    let recovered_stun = after_wait
+        .as_ref()
+        .and_then(|snap| {
+            snap.entities
+                .iter()
+                .find(|e| matches!(e.kind, crate::Kind::Object(ObjectKind::Creature, i) if i == npc_index))
+                .and_then(|e| e.fighter)
+                .map(|f| f.force.stunned(snap.time_ms))
+        })
+        .unwrap_or(true);
+
+    step_num += 1;
+    crate::step(&mut world, step_num, &use_input, 8, StepReason::Authority);
+    let recovered_talk = world
+        .take_notices()
+        .iter()
+        .any(|(_, n)| *n == Notice::Said("talked".into()));
+    let choices_after_recovery = crate::target::choices(
+        ObjectKind::Creature,
+        &talker_facts,
+        crate::snapshot::ObjectState::default(),
+        false,
+        false,
+        None,
+        None,
+    );
+    checks.push((
+        "unparalyzed_npc_player_talk_restored",
+        check(
+            !recovered_stun && recovered_talk && choices_after_recovery == vec![Choice::Talk],
+            format!(
+                "stunned={recovered_stun}, recovered_talk={recovered_talk}, choices={choices_after_recovery:?}"
+            ),
+        ),
+    ));
+
     checks
 }
 
@@ -2080,9 +2469,19 @@ fn walk_world_over(
     sheet: crate::combat::Sheet,
     strips: &[[f32; 2]],
 ) -> Result<(super::super::Level, super::super::SimWorld), String> {
+    walk_world_over_with(data, sheet, strips, library())
+}
+
+/// `walk_world_over` with the scripts of `scripts`.
+fn walk_world_over_with(
+    data: crate::module::ModuleData,
+    sheet: crate::combat::Sheet,
+    strips: &[[f32; 2]],
+    scripts: crate::script::Library,
+) -> Result<(super::super::Level, super::super::SimWorld), String> {
     let level = crate::determinism::proving_ground()
         .with_module(data)
-        .with_scripts(library())
+        .with_scripts(scripts)
         .with_nav(floor_nav(strips));
     let kept = level.clone();
     let world = super::super::SimWorld::new(
@@ -2575,6 +2974,118 @@ fn door_scenario() -> Result<([f32; 2], bool, bool), String> {
     ))
 }
 
+/// What the gate's `OnOpen` told the player through the player's closes
+/// and opens (QUIRKS.md Q-0330a).
+struct Reopened {
+    /// The opener's tag each run of `OnOpen` told, in order.
+    told: Vec<String>,
+    /// How many runs had been told after the player's first open, after the
+    /// player's reopen, after the gate's heartbeat opened it, and after the
+    /// player's last reopen.
+    after: [usize; 4],
+    /// Whether the gate still remembered a player's close once its heartbeat
+    /// had opened it.
+    remembered: bool,
+}
+
+fn reopen_scenario() -> Result<Reopened, String> {
+    use crate::module::Placement;
+    use crate::notice::Notice;
+    use crate::target::Choice::{Close, Open};
+    use crate::{StepReason, TickInput};
+
+    const SETTLE_STEPS: usize = 100;
+    const HEARTBEAT_STEPS: usize = 2000;
+    let ground = crate::determinism::proving_ground();
+    let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
+    let Some(Placement::Own(gate)) = data.placements.first_mut() else {
+        return Err("the ground's first object is not its door".into());
+    };
+    gate.use_points = GATE_POINTS.to_vec();
+    gate.scripts = vec![
+        ("OnOpen".into(), "probe_opened_by".into()),
+        ("OnHeartbeat".into(), "probe_opens_itself".into()),
+    ];
+    let (kept, mut world) = walk_world_over_with(
+        data,
+        crate::combat::Sheet::dev_soldier(),
+        &[[-7.5, 7.5]],
+        npc_library(),
+    )?;
+    let gate_of = |snapshot: &crate::Snapshot| {
+        snapshot
+            .entities
+            .iter()
+            .find(|entity| matches!(entity.kind, crate::Kind::Object(_, GATE)))
+            .and_then(|entity| entity.object)
+            .unwrap_or_default()
+    };
+    let hear = |told: &mut Vec<String>, notices: &[(Seat, Notice)]| {
+        for (_, notice) in notices {
+            if let Notice::Said(tag) = notice {
+                told.push(tag.clone());
+            }
+        }
+    };
+    let mut told = Vec::new();
+    let by_player = |world: &mut super::super::SimWorld,
+                     told: &mut Vec<String>,
+                     choice,
+                     stand,
+                     until_open: bool|
+     -> Result<usize, String> {
+        let how = Choosing {
+            stand,
+            run_in: 0,
+            object: GATE,
+            kind: ObjectKind::Door,
+            choice,
+            cancel_at: None,
+        };
+        let mut settled = 0;
+        walk_and_choose(&kept, world, &how, |_, last, notices| {
+            hear(told, notices);
+            if (gate_of(last).state != 0) == until_open {
+                settled += 1;
+            }
+            settled >= SETTLE_STEPS
+        })?;
+        Ok(told.len())
+    };
+    let opened = by_player(&mut world, &mut told, Open, Some(ALONG_WALL), true)?;
+    by_player(&mut world, &mut told, Close, None, false)?;
+    let reopened = by_player(&mut world, &mut told, Open, None, true)?;
+    by_player(&mut world, &mut told, Close, None, false)?;
+    let mut tick = world.tick();
+    let mut idle = |world: &mut super::super::SimWorld, told: &mut Vec<String>| {
+        tick += 1;
+        let step = crate::step(world, tick, &TickInput::default(), 8, StepReason::Authority);
+        hear(told, &world.take_notices());
+        gate_of(&step)
+    };
+    let mut after_script = crate::ObjectState::default();
+    for _ in 0..HEARTBEAT_STEPS {
+        if after_script.state != 0 {
+            break;
+        }
+        after_script = idle(&mut world, &mut told);
+    }
+    if after_script.state == 0 {
+        return Err("the gate's heartbeat never opened it".into());
+    }
+    for _ in 0..SETTLE_STEPS {
+        idle(&mut world, &mut told);
+    }
+    let scripted = told.len();
+    by_player(&mut world, &mut told, Close, None, false)?;
+    let reopened_again = by_player(&mut world, &mut told, Open, None, true)?;
+    Ok(Reopened {
+        told,
+        after: [opened, reopened, scripted, reopened_again],
+        remembered: after_script.player_closed,
+    })
+}
+
 /// The walk's checks: from the entry the player walks to a panel out of
 /// reach, steered by `target::Walk` in place of its keys, and uses it on
 /// arriving (its `OnUsed` tells it); its own forward key on the way
@@ -2611,6 +3122,26 @@ pub fn walk_probes() -> Vec<(&'static str, Result<String, String>)> {
         }
         Err(why) => vec![("door_scenario", Err(why))],
     };
+    let door = door
+        .into_iter()
+        .chain([(
+            "door_reopened_quietly",
+            reopen_scenario().and_then(|ran| {
+                let by_gate = |at: usize| ran.told.get(at).is_some_and(|tag| tag == "gate");
+                check(
+                    ran.after == [1, 1, 2, 2]
+                        && ran.told.len() == 2
+                        && !by_gate(0)
+                        && by_gate(1)
+                        && !ran.remembered,
+                    format!(
+                        "OnOpen told {:?} in all. The runs told by each step were {:?}. The gate still remembered a player's close after its heartbeat opened it: {}.",
+                        ran.told, ran.after, ran.remembered
+                    ),
+                )
+            }),
+        )])
+        .collect::<Vec<_>>();
     let ((used, walked), (cancel_used, cancelled)) =
         match (walk_scenario(None), walk_scenario(Some(20))) {
             (Ok(walked), Ok(cancelled)) => (walked, cancelled),
@@ -2670,7 +3201,148 @@ pub fn walk_probes() -> Vec<(&'static str, Result<String, String>)> {
             )
         }),
     ));
+    checks.push((
+        "walk_to_placeable_action_point",
+        placeable_point_scenario().and_then(|(asked, used, off)| {
+            check(
+                asked.is_some() && used && off <= crate::containers::REACH,
+                format!("asked at step {asked:?}, used {used}, {off:.2} m off point"),
+            )
+        }),
+    ));
+    checks.push((
+        "walk_to_placeable_drawn_shape",
+        drawn_walk_scenario().and_then(|(shaped, bare)| {
+            check(
+                shaped && !bare,
+                format!("near with drawn shape {shaped}, without {bare}"),
+            )
+        }),
+    ));
     checks
+}
+
+/// A placeable standing behind the wall (`x = 3`) with an action point on
+/// the player's side (`x = -1`), reached and used on its action point
+/// rather than stalled at the center (`Spot::of`, `placeable_point`).
+fn placeable_point_scenario() -> Result<(Option<usize>, bool, f32), String> {
+    use crate::module::{ObjectData, Placement};
+    use crate::notice::Notice;
+
+    const PANEL_AT: u32 = 2;
+    let placed = floor_at([3.0, BEFORE_COUNTER[1]]);
+    let point = floor_at([-1.0, BEFORE_COUNTER[1]]);
+    let ground = crate::determinism::proving_ground();
+    let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
+    data.placements.push(Placement::Own(ObjectData {
+        kind: ObjectKind::Placeable,
+        tag: "panel".into(),
+        useable: true,
+        use_points: vec![crate::math::sub(point, placed)],
+        scripts: vec![("OnUsed".into(), "probe_used".into())],
+        ..ObjectData::unknown("panel", placed, 0.0)
+    }));
+    let (kept, mut world) =
+        walk_world_over(data, crate::combat::Sheet::dev_soldier(), &COUNTER_FLOORS)?;
+    let how = Choosing {
+        stand: Some([-5.0, BEFORE_COUNTER[1]]),
+        run_in: 0,
+        object: PANEL_AT,
+        kind: ObjectKind::Placeable,
+        choice: crate::target::Choice::Use,
+        cancel_at: None,
+    };
+    let (mut used, mut off) = (false, f32::MAX);
+    let walked = walk_and_choose(&kept, &mut world, &how, |asked, last, notices| {
+        if asked && off == f32::MAX {
+            off = last
+                .entities
+                .iter()
+                .find(|entity| entity.kind == crate::Kind::Avatar(Seat(0)))
+                .map_or(f32::MAX, |entity| {
+                    crate::math::flat_distance(entity.position, point)
+                });
+        }
+        used |= notices
+            .iter()
+            .any(|(_, notice)| *notice == Notice::Said("used".into()));
+        used
+    })?;
+    Ok((walked.asked, used, off))
+}
+
+/// A placeable at the origin without `use_points` whose drawn shape extends
+/// 3 m toward the player standing at 3.5 m: `Spot::in_snapshot` targets the
+/// shape's front face (`body_point`), making `Walk::near` true with the shape
+/// and false without it.
+fn drawn_walk_scenario() -> Result<(bool, bool), String> {
+    use crate::module::{ObjectData, Placement};
+    use collision::{Contents, LevelBuilder, Tag};
+    let near = |shaped: bool| -> Result<bool, String> {
+        let mut builder = LevelBuilder::new();
+        builder.aabb(
+            [-10.0, -10.0, -0.2],
+            [10.0, 10.0, 0.0],
+            Tag::level(Contents::SOLID, 1),
+        );
+        if shaped {
+            builder.aabb(
+                [-0.5, -1.0, 0.0],
+                [3.0, 1.0, 1.5],
+                Tag {
+                    entity: Some(0),
+                    states: 1,
+                    ..Tag::level(Contents::SHAPE | Contents::NONWALK, 0)
+                },
+            );
+        }
+        let ground = crate::determinism::proving_ground();
+        let mut module = (**ground.module().ok_or("the ground has no module")?).clone();
+        module.placements = vec![Placement::Own(ObjectData::bare(
+            ObjectKind::Placeable,
+            "hyperdrive",
+            [0.0; 3],
+        ))];
+        let level = super::super::Level::new(
+            "shaped",
+            std::sync::Arc::new(builder.build()),
+            std::sync::Arc::new(crate::motion::AnimTable::stand_in()),
+        )
+        .with_module(module);
+        let kept = level.clone();
+        let mut world = super::super::SimWorld::new(
+            crate::WorldConfig {
+                seed: 1,
+                seats: 1,
+                wanderers: 0,
+                spawn: [-5.0, 0.0, 0.0],
+                yaw: 0.0,
+                sheet: crate::combat::Sheet::dev_soldier(),
+                guests: crate::Guests::Avatars,
+            },
+            level,
+        )
+        .map_err(|error| error.to_string())?;
+        let snapshot = crate::step(
+            &mut world,
+            1,
+            &crate::TickInput::default(),
+            8,
+            crate::StepReason::Authority,
+        );
+        let me = [3.5, 0.0, 0.0];
+        let player = crate::motion::MotionState::standing(me.map(|v| v / collision::UNIT), 0.0);
+        let spot = crate::target::Spot::in_snapshot(
+            &kept,
+            &snapshot,
+            (0, ObjectKind::Placeable),
+            crate::target::Choice::Use,
+            [0.0; 3],
+            &player,
+        );
+        Ok(crate::target::Walk::near(&player, spot))
+    };
+    Ok((near(true)?, near(false)?))
 }
 
 /// How far off the door's face (metres) the player stands, at least,
@@ -2706,3 +3378,692 @@ pub fn security_walk_probes() -> Vec<(String, Result<String, String>)> {
         })
         .collect()
 }
+
+/// Checks placeable line of sight when `use_points` are present:
+/// 1. A placeable whose body is visible within reach succeeds even when its
+///    action point lies behind a solid wall (such as Dxun's `perim_sensor`).
+/// 2. A placeable whose body and action point are both behind a wall is still
+///    refused.
+pub fn action_point_sight_probes() -> Vec<(&'static str, Result<String, String>)> {
+    use crate::action::{Action, Verb};
+    use crate::combat::Sheet;
+    use crate::determinism::TURN_DEGREES;
+    use crate::module::{ObjectData, ObjectKind, Placement};
+    use crate::notice::Notice;
+    use crate::{Seat, StepReason, TickInput, WorldConfig};
+    use fmt_odyssey::ncs::{Const, Op};
+    use script_ncs::probes::Asm;
+
+    let check = |ok: bool, what: String| if ok { Ok(what) } else { Err(what) };
+    let floor_at = |[x, y]: [f32; 2]| crate::determinism::ground_point(x, y, 0.0);
+
+    let catalog = r#"
+// 0
+void SendMessageToPC(object oPlayer, string szMessage);
+// 1
+object GetFirstPC();
+"#;
+    let mut used = Asm::default();
+    used.op(Op::Const(Const::String(b"used".to_vec())))
+        .op(Op::Action {
+            routine: 1,
+            args: 0,
+        })
+        .op(Op::Action {
+            routine: 0,
+            args: 2,
+        })
+        .op(Op::Retn);
+    let library = crate::probe::library(catalog, [("probe_used", used.build())]);
+
+    let ground = crate::determinism::proving_ground();
+    let mut data = (**ground.module().unwrap()).clone();
+    data.entry.position = floor_at([-1.5, 3.0]);
+    data.entry.yaw = TURN_DEGREES;
+    let visible_index = data.placements.len() as u32;
+    data.placements.push(Placement::Own(ObjectData {
+        kind: ObjectKind::Placeable,
+        tag: "sensor_wall".into(),
+        useable: true,
+        yaw: TURN_DEGREES,
+        use_points: vec![[0.6, 0.0, 0.0]],
+        scripts: vec![("OnUsed".into(), "probe_used".into())],
+        ..ObjectData::unknown("sensor_wall", floor_at([-0.3, 3.0]), 0.0)
+    }));
+    let hidden_index = data.placements.len() as u32;
+    data.placements.push(Placement::Own(ObjectData {
+        kind: ObjectKind::Placeable,
+        tag: "behind_wall".into(),
+        useable: true,
+        yaw: TURN_DEGREES,
+        use_points: vec![[0.5, 0.0, 0.0]],
+        scripts: vec![("OnUsed".into(), "probe_used".into())],
+        ..ObjectData::unknown("behind_wall", floor_at([0.3, 3.0]), 0.0)
+    }));
+    let level = ground.with_module(data).with_scripts(library);
+
+    let mut world = match super::super::SimWorld::new(
+        WorldConfig {
+            seed: 1,
+            seats: 1,
+            wanderers: 0,
+            spawn: floor_at([-1.5, 3.0]),
+            yaw: TURN_DEGREES,
+            sheet: Sheet::dev_soldier(),
+            guests: crate::Guests::Avatars,
+        },
+        level,
+    ) {
+        Ok(world) => world,
+        Err(error) => return vec![("action_point_sight_world", Err(error.to_string()))],
+    };
+
+    let empty = TickInput::default();
+    let snap = crate::step(&mut world, 1, &empty, 8, StepReason::Authority);
+    let _ = world.take_notices();
+    let player_motion = snap
+        .own(Seat(0))
+        .and_then(|e| e.player)
+        .unwrap_or(crate::motion::MotionState::standing([0.0; 3], 0.0));
+
+    let visible_may = world.may_use(&player_motion, visible_index, Verb::Use);
+    let mut use_visible = TickInput::default();
+    use_visible.act(
+        Seat(0),
+        Action::Use {
+            object: visible_index,
+            verb: Verb::Use,
+        },
+    );
+    crate::step(&mut world, 2, &use_visible, 8, StepReason::Authority);
+    let visible_used = world
+        .take_notices()
+        .iter()
+        .any(|(_, n)| *n == Notice::Said("used".into()));
+
+    let hidden_may = world.may_use(&player_motion, hidden_index, Verb::Use);
+    let mut use_hidden = TickInput::default();
+    use_hidden.act(
+        Seat(0),
+        Action::Use {
+            object: hidden_index,
+            verb: Verb::Use,
+        },
+    );
+    crate::step(&mut world, 3, &use_hidden, 8, StepReason::Authority);
+    let hidden_used = world
+        .take_notices()
+        .iter()
+        .any(|(_, n)| *n == Notice::Said("used".into()));
+
+    vec![
+        (
+            "visible_body_with_occluded_action_point",
+            check(
+                visible_may && visible_used,
+                format!("may_use={visible_may}, used={visible_used}"),
+            ),
+        ),
+        (
+            "both_body_and_action_point_occluded_refused",
+            check(
+                !hidden_may && !hidden_used,
+                format!("may_use={hidden_may}, used={hidden_used}"),
+            ),
+        ),
+    ]
+}
+
+/// P1 probe: `ActionUnlockObject` fails when `KeyRequired` is set (keeping
+/// `001ebo` airlock doors locked across `a_open_door` / `a_lock_door`), while
+/// still unlocking a normal lock without `KeyRequired`.
+pub fn key_required_unlock_action_probes() -> Vec<(&'static str, Result<String, String>)> {
+    use crate::module::Placement;
+    use crate::{StepReason, TickInput, WorldConfig};
+    use fmt_odyssey::ncs::{Const, Op};
+    use script_ncs::probes::Asm;
+
+    let check = |ok: bool, what: String| if ok { Ok(what) } else { Err(what) };
+    let catalog = r#"
+// 0
+void ActionUnlockObject(object oTarget);
+"#;
+    let run = |key_required: bool| -> Result<bool, String> {
+        let mut unlock = Asm::default();
+        unlock
+            .op(Op::Const(Const::Object(0)))
+            .op(Op::Action {
+                routine: 0,
+                args: 1,
+            })
+            .op(Op::Retn);
+        let library = crate::probe::library(catalog, [("probe_unlock_itself", unlock.build())]);
+        let ground = crate::determinism::proving_ground();
+        let mut data = (**ground.module().ok_or("no ground module")?).clone();
+        let Some(Placement::Own(gate)) = data.placements.first_mut() else {
+            return Err("first object is not gate".into());
+        };
+        gate.opens = Opens::Locked;
+        gate.scripts = vec![("OnHeartbeat".into(), "probe_unlock_itself".into())];
+        gate.lock = Some(crate::module::Lock {
+            lockable: false,
+            key_required,
+            ..crate::module::Lock::default()
+        });
+        let level = ground.with_module(data).with_scripts(library);
+        let mut world = super::super::SimWorld::new(
+            WorldConfig {
+                wanderers: 0,
+                ..WorldConfig::one_seat()
+            },
+            level,
+        )
+        .map_err(|e| e.to_string())?;
+        let mut last = world.snapshot();
+        for tick in 1..=SELF_OPEN_STEPS {
+            last = crate::step(
+                &mut world,
+                tick as u64,
+                &TickInput::default(),
+                8,
+                StepReason::Authority,
+            );
+        }
+        let is_locked = last
+            .entities
+            .iter()
+            .find(|entity| matches!(entity.kind, crate::Kind::Object(_, GATE)))
+            .and_then(|entity| entity.object)
+            .is_some_and(|object| object.locked(Opens::Locked));
+        Ok(is_locked)
+    };
+
+    let result = (run(true), run(false));
+    vec![(
+        "key_required_refuses_action_unlock",
+        match result {
+            (Ok(locked_with_key), Ok(locked_without_key)) => check(
+                locked_with_key && !locked_without_key,
+                format!(
+                    "key_required=true locked={locked_with_key}, false locked={locked_without_key}"
+                ),
+            ),
+            (Err(e), _) | (_, Err(e)) => Err(e),
+        },
+    )]
+}
+
+/// G5 probe: an opening door keeps its closed collision and visibility
+/// checks while its opening animation plays, then clears once
+/// `DOOR_CLEAR_FRACTION` has elapsed.
+pub fn door_opening_blocks_probes() -> Vec<(&'static str, Result<String, String>)> {
+    use crate::action::{Action, Verb};
+    use crate::determinism::TURN_DEGREES;
+    use crate::input::{Command, Seat};
+    use crate::math::scale;
+    use crate::{StepReason, TickInput, WorldConfig};
+    use collision::{Contents, Extents};
+
+    let check = |ok: bool, what: String| if ok { Ok(what) } else { Err(what) };
+    let ground = crate::determinism::proving_ground();
+    let spawn = floor_at(NEAR);
+    let door = floor_at([0.0, 0.0]);
+    let mut data = (**ground.module().unwrap()).clone();
+    data.entry.position = spawn;
+    data.entry.yaw = TURN_DEGREES;
+    if let Some(crate::module::Placement::Own(door_obj)) = data.placements.get_mut(GATE as usize) {
+        door_obj.open_ms = 1000;
+    }
+    let level = ground.clone().with_module(data);
+    let mut world = match super::super::SimWorld::new(
+        WorldConfig {
+            wanderers: 0,
+            ..WorldConfig::one_seat()
+        },
+        level,
+    ) {
+        Ok(world) => world,
+        Err(error) => return vec![("door_opening_world", Err(error.to_string()))],
+    };
+
+    let mut open = TickInput::default();
+    open.act(
+        Seat(0),
+        Action::Use {
+            object: GATE,
+            verb: Verb::Open,
+        },
+    );
+    let opened = crate::step(&mut world, 1, &open, 8, StepReason::Authority);
+    let is_open = opened
+        .entities
+        .iter()
+        .find(|e| e.kind == crate::Kind::Object(ObjectKind::Door, GATE))
+        .and_then(|e| e.object)
+        .is_some_and(|o| o.state != 0);
+    let from = floor_at([-1.0, 0.0]);
+    let beyond = floor_at([1.0, 0.0]);
+    let ray_clear = |level: &crate::Level, snapshot: &crate::Snapshot| -> bool {
+        let states = level.states_in(snapshot);
+        level.with(states.as_deref(), |cw| {
+            let a = [from[0], from[1], from[2] + 1.0];
+            let b = [beyond[0], beyond[1], beyond[2] + 1.0];
+            cw.trace(a, b, &Extents::POINT, Contents::SOLID).fraction == 1.0
+        })
+    };
+    let blocked_ray = !ray_clear(world.level(), &opened);
+
+    let mut walk = TickInput::default();
+    walk.insert(
+        Seat(0),
+        Command {
+            forward: 127,
+            ..Command::default()
+        },
+    );
+    let (sin, cos) = TURN_DEGREES.to_radians().sin_cos();
+    let local_x = |pos: [f32; 3]| (pos[0] - door[0]) * cos + (pos[1] - door[1]) * sin;
+    // Walk for 320 ms (< 750 ms of 1000 ms default): door should still block passage.
+    let mut tick = 1u64;
+    let mut early = opened.clone();
+    for _ in 0..40 {
+        tick += 1;
+        early = crate::step(&mut world, tick, &walk, 8, StepReason::Authority);
+    }
+    let blocked_walk = early
+        .own(Seat(0))
+        .is_some_and(|e| local_x(e.position) < 0.0);
+
+    // Advance past 750 ms total so the opening clears and the player walks through.
+    let mut later = early;
+    for _ in 0..140 {
+        tick += 1;
+        later = crate::step(&mut world, tick, &walk, 8, StepReason::Authority);
+    }
+    let cleared_ray = ray_clear(world.level(), &later);
+    let walked_through = later.own(Seat(0)).is_some_and(|e| {
+        let _ = scale(e.position, 1.0);
+        local_x(e.position) > 0.2
+    });
+
+    vec![(
+        "door_opening_blocks_until_clear",
+        check(
+            is_open && blocked_ray && blocked_walk && cleared_ray && walked_through,
+            format!(
+                "is_open={is_open}, blocked_ray={blocked_ray}, blocked_walk={blocked_walk}, cleared_ray={cleared_ray}, walked_through={walked_through}"
+            ),
+        ),
+    )]
+}
+
+/// P4 & P5 probes: during a world-holding cutscene, a party companion with a
+/// scripted move goal (`101per` Kreia) opens and walks through an unlocked closed
+/// door, and a party companion with queued `Action::Door` (`106per` Atton) walks
+/// to a distant closed door rather than standing idle.
+///
+/// In P5 the door is locked (issue 1108). Without the door's key the
+/// companion's opening fails. The door stays shut, the action ends, and the
+/// door records the companion as its last opener for its `OnFailToOpen`.
+/// The door then opens itself, though it is locked, as Peragus's hangar door
+/// opens after T3-M4 unlocks it. With the door's key in the party's bag, the
+/// companion unlocks the door, opens it and uses the key up.
+pub fn companion_door_walk_during_held_probes() -> Vec<(&'static str, Result<String, String>)> {
+    use crate::combat::Sheet;
+    use crate::determinism::TURN_DEGREES;
+    use crate::input::{Command, Seat};
+    use crate::module::{ObjectData, Placement};
+    use crate::script::actions::{Action as ScriptAction, Goal, Queued};
+    use crate::script::dialogue::Conversation;
+    use crate::script::party::Npc;
+    use crate::{StepReason, TickInput, WorldConfig};
+    use script_ncs::vm::ObjectId;
+
+    let check = |ok: bool, what: String| if ok { Ok(what) } else { Err(what) };
+    let ground = crate::determinism::proving_ground();
+    let spawn = floor_at([-2.0, -2.0]);
+    let companion_start = floor_at([-2.0, 0.0]);
+    let door_at = floor_at([0.0, 0.0]);
+    let goal_beyond = floor_at([2.0, 0.0]);
+    let (sin, cos) = TURN_DEGREES.to_radians().sin_cos();
+    let local_x = |pos: [f32; 3]| (pos[0] - door_at[0]) * cos + (pos[1] - door_at[1]) * sin;
+
+    let mut data = (**ground.module().unwrap()).clone();
+    data.entry.position = spawn;
+    data.entry.yaw = TURN_DEGREES;
+    let buddy_idx = data.placements.len() as u32;
+    data.placements.push(Placement::Own(ObjectData {
+        template: "buddy".into(),
+        ..ObjectData::creature("buddy", "buddy", companion_start, Sheet::commoner())
+    }));
+    let wp_idx = data.placements.len() as u32;
+    data.placements.push(Placement::Own(ObjectData {
+        template: "wp_beyond".into(),
+        ..ObjectData::creature("wp_beyond", "wp_beyond", goal_beyond, Sheet::commoner())
+    }));
+    let empty_lib = || crate::probe::library::<&str>("", []);
+    let nav = floor_nav(&[[-7.5, 7.5]]);
+    let level = ground
+        .clone()
+        .with_module(data)
+        .with_scripts(empty_lib())
+        .with_nav(nav.clone());
+    let mut world = match super::super::SimWorld::new(
+        WorldConfig {
+            wanderers: 0,
+            ..WorldConfig::one_seat()
+        },
+        level,
+    ) {
+        Ok(world) => world,
+        Err(error) => return vec![("companion_door_walk_setup", Err(error.to_string()))],
+    };
+
+    let mut tick = 1u64;
+    let mut still = TickInput::default();
+    still.insert(Seat(0), Command::default());
+    let s0 = crate::step(&mut world, tick, &still, 8, StepReason::Authority);
+    let player_id = s0.body(Seat(0)).map(|e| e.id.0).unwrap_or(1);
+    let creature_id = |idx: u32| {
+        s0.entities
+            .iter()
+            .find(|e| e.kind == crate::Kind::Object(ObjectKind::Creature, idx))
+            .map(|e| e.id.0)
+    };
+    let Some((buddy_id, wp_id)) = creature_id(buddy_idx).zip(creature_id(wp_idx)) else {
+        return vec![(
+            "companion_door_walk_setup",
+            Err("missing buddy or target".into()),
+        )];
+    };
+
+    // Mark buddy as a party companion led by Seat(0), hold world via paused
+    // party conversation, step 1 tick so Talking/Held.world activate, then
+    // set scripted Action::Move(Object) + Goal through the closed door (P4).
+    {
+        let mut creatures = world
+            .world
+            .query::<(&super::super::Id, &mut super::super::Fighting)>();
+        for (id, mut fighting) in creatures.iter_mut(&mut world.world) {
+            if id.0.0 == buddy_id {
+                fighting.0.mind.leader = Some(Seat(0));
+            }
+        }
+    }
+    let mut state = world.script_state().clone();
+    state.party.available.insert(
+        0,
+        Npc {
+            template: "buddy".into(),
+            object: None,
+            kept: None,
+            template_data: None,
+        },
+    );
+    state.party.join(0, buddy_id);
+    state.talk.conversations.push(Conversation {
+        id: 1,
+        dialog: "probe_held".into(),
+        owner: ObjectId(player_id),
+        pc: ObjectId(player_id),
+        asker: ObjectId(player_id),
+        entry: 0,
+        speaker: ObjectId(player_id),
+        replies: Vec::new(),
+        shown_ms: 0,
+        until_ms: u64::MAX,
+        auto: false,
+        paused: true,
+        marks: Default::default(),
+        camera: 0,
+        listener: ObjectId(player_id),
+        joined: Vec::new(),
+        party: true,
+        locked: true,
+        asking: ObjectId::INVALID,
+        ..crate::script::dialogue_probes::conversation()
+    });
+    world.set_script_state(state);
+    tick += 1;
+    let _ = crate::step(&mut world, tick, &still, 8, StepReason::Authority);
+
+    let mut state = world.script_state().clone();
+    state.actions.insert(
+        buddy_id,
+        vec![Queued {
+            action: ScriptAction::Move {
+                to: crate::script::actions::Target::Object(ObjectId(wp_id)),
+                range: 0.3,
+                run: true,
+                force_ms: None,
+            },
+            started_ms: None,
+        }],
+    );
+    state.goals.insert(
+        buddy_id,
+        Goal {
+            point: goal_beyond,
+            range: 0.3,
+            run: true,
+        },
+    );
+    world.set_script_state(state);
+
+    let mut crossed = false;
+    for _ in 0..600 {
+        tick += 1;
+        let p4_snap = crate::step(&mut world, tick, &still, 8, StepReason::Authority);
+        if p4_snap
+            .entities
+            .iter()
+            .find(|e| e.id.0 == buddy_id)
+            .is_some_and(|e| local_x(e.position) > 0.2)
+        {
+            crossed = true;
+            break;
+        }
+    }
+
+    // P5: a fresh world with the gate locked, and the companion queued to
+    // open it (`Action::Door`) from 3.5 m away. In the second run the
+    // gate's key is in the party's inventory.
+    let p5 = |key: bool| -> Result<(LockedOpen, Option<bool>), String> {
+        use crate::inventory::{Catalog, Item, ItemFacts, PARTY};
+        let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
+        if let Some(Placement::Own(door)) = data.placements.get_mut(GATE as usize) {
+            door.opens = Opens::Locked;
+            door.lock = Some(crate::module::Lock {
+                key: GATE_KEY.into(),
+                auto_remove_key: true,
+                ..door.lock.clone().unwrap_or_default()
+            });
+        }
+        data.entry.position = spawn;
+        data.entry.yaw = TURN_DEGREES;
+        let far_start = floor_at([-3.5, 0.0]);
+        data.placements.push(Placement::Own(ObjectData {
+            template: "atton".into(),
+            ..ObjectData::creature("atton", "atton", far_start, Sheet::commoner())
+        }));
+        let scripts = empty_lib().with_items(Catalog::new([ItemFacts::plain(GATE_KEY)]));
+        let mut world2 = super::super::SimWorld::new(
+            WorldConfig {
+                wanderers: 0,
+                ..WorldConfig::one_seat()
+            },
+            ground
+                .clone()
+                .with_module(data)
+                .with_scripts(scripts)
+                .with_nav(nav.clone()),
+        )
+        .map_err(|error| error.to_string())?;
+        let mut t2 = 1u64;
+        let s2 = crate::step(&mut world2, t2, &still, 8, StepReason::Authority);
+        let p2_id = s2.body(Seat(0)).map(|e| e.id.0).unwrap_or(1);
+        let find = |kind: ObjectKind| {
+            (s2.entities.iter())
+                .find(|e| matches!(e.kind, crate::Kind::Object(of, _) if of == kind))
+                .map(|e| e.id.0)
+        };
+        let (atton_id, gate2_id) = find(ObjectKind::Creature)
+            .zip(find(ObjectKind::Door))
+            .ok_or("no companion or gate")?;
+        {
+            let mut creatures = world2
+                .world
+                .query::<(&super::super::Id, &mut super::super::Fighting)>();
+            for (id, mut fighting) in creatures.iter_mut(&mut world2.world) {
+                if id.0.0 == atton_id {
+                    fighting.0.mind.leader = Some(Seat(0));
+                }
+            }
+        }
+        let mut st2 = world2.script_state().clone();
+        st2.party.available.insert(
+            0,
+            Npc {
+                template: "atton".into(),
+                object: None,
+                kept: None,
+                template_data: None,
+            },
+        );
+        st2.party.join(0, atton_id);
+        st2.talk.conversations.push(Conversation {
+            id: 1,
+            dialog: "106atton".into(),
+            owner: ObjectId(atton_id),
+            pc: ObjectId(p2_id),
+            asker: ObjectId(p2_id),
+            entry: 0,
+            speaker: ObjectId(atton_id),
+            replies: Vec::new(),
+            shown_ms: 0,
+            until_ms: u64::MAX,
+            auto: false,
+            paused: true,
+            marks: Default::default(),
+            camera: 0,
+            listener: ObjectId(p2_id),
+            joined: Vec::new(),
+            party: true,
+            locked: true,
+            asking: ObjectId::INVALID,
+            ..crate::script::dialogue_probes::conversation()
+        });
+        if key {
+            let item = Item {
+                template: GATE_KEY.into(),
+                holder: PARTY,
+                slot: None,
+                stack: 1,
+                charges: 0,
+                droppable: true,
+                plot: false,
+                identified: true,
+                infinite: false,
+                non_equippable: false,
+                upgrades: 0,
+                fitted: Vec::new(),
+            };
+            st2.items.insert(GATE_KEY_ID, item);
+        }
+        world2.set_script_state(st2);
+        t2 += 1;
+        let _ = crate::step(&mut world2, t2, &still, 8, StepReason::Authority);
+
+        // `who` opens the gate (`Action::Door`), and the world steps on for
+        // `P5_STEPS`.
+        let start_x = local_x(far_start);
+        let mut max_x = start_x;
+        let mut opens = |who: u32| {
+            let mut st2 = world2.script_state().clone();
+            st2.actions.insert(
+                who,
+                vec![Queued {
+                    action: ScriptAction::Door {
+                        door: ObjectId(gate2_id),
+                        open: true,
+                    },
+                    started_ms: None,
+                }],
+            );
+            world2.set_script_state(st2);
+            let (mut opened, mut locked) = (false, None);
+            for _ in 0..P5_STEPS {
+                t2 += 1;
+                let snap = crate::step(&mut world2, t2, &still, 8, StepReason::Authority);
+                let at = |id: u32| snap.entities.iter().find(|e| e.id.0 == id);
+                if let Some(entity) = at(atton_id) {
+                    max_x = max_x.max(local_x(entity.position));
+                }
+                let gate = at(gate2_id).and_then(|entity| entity.object);
+                opened |= gate.is_some_and(|gate| gate.state != 0);
+                locked = gate.map(|gate| gate.locked(Opens::Locked));
+            }
+            let state = world2.script_state();
+            LockedOpen {
+                moved_to_door: max_x > start_x + 1.0 && max_x < 0.0,
+                opened,
+                locked,
+                queued: state.actions.get(&atton_id).map_or(0, Vec::len),
+                opener: state.last.get(&(gate2_id, crate::script::last::OPENED)) == Some(&atton_id),
+                keys: (state.items.held_by(PARTY))
+                    .filter(|(_, item)| item.template == GATE_KEY)
+                    .count(),
+            }
+        };
+        let by_companion = opens(atton_id);
+        // The gate then opens itself, though it is locked.
+        let by_itself = (!key).then(|| opens(gate2_id).opened);
+        Ok((by_companion, by_itself))
+    };
+    let ((shut, itself), (keyed, _)) = match p5(false).and_then(|shut| Ok((shut, p5(true)?))) {
+        Ok(ran) => ran,
+        Err(why) => return vec![("companion_door_walk_during_held", Err(why))],
+    };
+    let shut_ok = shut.moved_to_door
+        && !shut.opened
+        && shut.locked == Some(true)
+        && shut.queued == 0
+        && shut.opener
+        && itself == Some(true);
+    let keyed_ok = keyed.moved_to_door
+        && keyed.opened
+        && keyed.locked == Some(false)
+        && keyed.queued == 0
+        && keyed.keys == 0;
+
+    vec![(
+        "companion_door_walk_during_held",
+        check(
+            crossed && shut_ok && keyed_ok,
+            format!(
+                "crossed={crossed}, the locked gate without its key: {shut:?}, then opened by itself: {itself:?}, with its key: {keyed:?}"
+            ),
+        ),
+    )]
+}
+
+/// The P5 probe's run: whether the companion walked to the locked gate
+/// without crossing it, whether the gate opened, whether it was still
+/// locked at the end, how many actions the companion still had queued,
+/// whether the gate named the companion as its last opener, and how many of
+/// the gate's keys are left in the party's inventory.
+#[derive(Debug)]
+struct LockedOpen {
+    moved_to_door: bool,
+    opened: bool,
+    locked: Option<bool>,
+    queued: usize,
+    opener: bool,
+    keys: usize,
+}
+
+/// The P5 probe's gate key, an item id no other item of the probe has, and
+/// how long each opening runs (8 ms steps).
+const GATE_KEY: &str = "probe_gate_key";
+const GATE_KEY_ID: u32 = 0x7d00_0001;
+const P5_STEPS: usize = 500;

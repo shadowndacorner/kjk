@@ -50,6 +50,8 @@ pub(crate) mod mod_routines {
         super::maths::Maths::named(name).map(|maths| maths.of(x, y))
     }
 }
+#[cfg(feature = "probes")]
+pub mod flee_probes;
 mod minigame;
 #[cfg(feature = "probes")]
 pub(crate) use minigame::answered_drift;
@@ -73,6 +75,8 @@ pub mod xp;
 pub use actions::DOOR_REACH;
 #[cfg(feature = "probes")]
 pub(crate) use engine::MOVE_TO_LOCATION_RANGE;
+#[cfg(feature = "probes")]
+pub(crate) use engine::chooser_casts;
 pub(crate) use engine::immune_effect;
 pub use engine::{CONVERSATION_RANGE, bound};
 pub use engine::{last, local};
@@ -147,9 +151,7 @@ pub mod perception {
 
 use crate::module::{ModuleData, ObjectData, ObjectKind};
 use crate::rng::SimRng;
-use actions::{
-    ACTIONS_PER_STEP, Action, Goal, Intent, ROUND_MS, Target, Use, WANDER_MS, WANDER_REACH_M,
-};
+use actions::{ACTIONS_PER_STEP, Action, Goal, Intent, ROUND_MS, Target, Use};
 use engine::{Bound, Engine};
 
 /// A resref, tag, quest tag, module or global name as the script layer
@@ -297,7 +299,8 @@ pub(super) struct Tagged {
 /// made this step, as KOTOR's `CreateObject` makes one at once (Ahto's
 /// module load makes the arbiter its area's enter script then sends to the
 /// party; a DLG's speaker made by the node before); none deleted this step
-/// (`Out::deleted`).
+/// (`Out::deleted`). A KOTOR 1 door answers to the tag in its GIT entry as
+/// well as to its template's (`module::ObjectData::placed_tag`).
 pub(super) fn tagged<'a>(
     view: &'a View,
     out: &'a Out,
@@ -311,7 +314,11 @@ pub(super) fn tagged<'a>(
             kind: thing.kind,
             at: thing.position,
         };
-        (thing.tag(), tagged)
+        let placed_tag = (thing.kind == Some(ObjectKind::Door))
+            .then_some(thing.facts.as_ref())
+            .flatten()
+            .map_or("", |facts| facts.placed_tag.as_str());
+        ((thing.tag(), placed_tag), tagged)
     });
     let made = made.iter().map(|made| {
         let tagged = Tagged {
@@ -319,11 +326,11 @@ pub(super) fn tagged<'a>(
             kind: Some(made.facts.kind),
             at: made.at,
         };
-        (made.facts.tag.as_str(), tagged)
+        ((made.facts.tag.as_str(), ""), tagged)
     });
     placed
         .chain(made)
-        .filter(move |(of, _)| *of == tag)
+        .filter(move |((of, placed), _)| *of == tag || (!placed.is_empty() && *placed == tag))
         .map(|(_, tagged)| tagged)
         .filter(|tagged| !out.deleted.contains(&tagged.id))
 }
@@ -372,16 +379,6 @@ pub const TRAVEL_SCRIPT: &str = "k_sup_galaxymap";
 const MOST_NESTED: u8 = 8;
 /// The most scripts and deferred blocks one step runs; the rest wait.
 const RUNS_PER_STEP: usize = 256;
-/// How long a move is tried before no way there fails it (ms), and the
-/// window that is checked in (the move's first steps after it; later a
-/// way shut is walked into, as before): the grace lets a door a script
-/// opens in the same step stand open first.
-const MOVE_GRACE_MS: u64 = rules::scripts::moves::GRACE_MS;
-const MOVE_CHECK_MS: u64 = rules::scripts::moves::CHECK_MS;
-
-/// How near (metres) a melee attacker's target stands to be in its reach:
-/// an assured blow lands, a scripted attack keeps it in combat.
-const MELEE_REACH_M: f32 = rules::scripts::fights::MELEE_REACH;
 /// Trace lines a report keeps: its first, and its last (a blocker's
 /// lines are the last; heartbeats fill thousands a minute).
 const TRACE_LINES: usize = 4000;
@@ -503,9 +500,9 @@ pub struct Talents {
 
 /// The clip a camera model plays for a node's `CameraAnimation` (and a
 /// stunt model for a line with no `AnimList` entry for it): from 1200
-/// (`cut001w`) the one the number names (`fmt_odyssey::dlg::cut_clip`).
+/// (`cut001w`) the one the number names (`fmt_odyssey::dlg::camera_cut_clip`).
 pub fn camera_clip_name(animation: u16) -> Option<String> {
-    let named = (animation >= FIRST_CUT_CLIP).then(|| fmt_odyssey::dlg::cut_clip(animation));
+    let named = (animation >= FIRST_CUT_CLIP).then(|| fmt_odyssey::dlg::camera_cut_clip(animation));
     named.flatten().map(|(name, _)| name)
 }
 
@@ -583,6 +580,17 @@ impl HealthRegeneration {
     /// it: `force.tsl_regeneration.healing_feat_rate` hit points every
     /// `force.k1_regeneration.healing_time_s`.
     pub fn every_ms(&self, max_hp: u16, fighting: bool, feat: bool) -> u64 {
+        self.every_ms_with_rules(max_hp, fighting, feat, &rules::DEFAULTS)
+    }
+
+    /// [`Self::every_ms`] reading a live [`rules::RuleBook`].
+    pub fn every_ms_with_rules(
+        &self,
+        max_hp: u16,
+        fighting: bool,
+        feat: bool,
+        book: &rules::RuleBook,
+    ) -> u64 {
         let percent = if fighting {
             self.in_combat
         } else {
@@ -590,10 +598,10 @@ impl HealthRegeneration {
         };
         let mut rate = percent / 100.0 * f32::from(max_hp);
         if feat {
-            rate += rules::force::tsl_regeneration::HEALING_FEAT_RATE
-                / rules::force::k1_regeneration::HEALING_TIME_S;
+            rate += book.force.tsl_regeneration.healing_feat_rate
+                / book.force.k1_regeneration.healing_time_s;
         }
-        ((1000.0 / rate.max(Self::LEAST)) as u64).max(1)
+        ((1000.0 / rate.max(book.world.healing.least_hp_per_s)) as u64).max(1)
     }
 }
 
@@ -639,6 +647,26 @@ pub fn body_row(
             .and_then(|facts| facts.body)
             .map(|body| body.appearance))
         .or(persona.map(|persona| persona.appearance))
+}
+
+/// Whether `row` (an `appearance.2da` row) has both weapon hands locked in
+/// `equipslotslocked` and thus cannot equip weapons, throw grenades, or use
+/// hand-operated consumables.
+pub fn row_hands_locked(library: Option<&Library>, row: Option<u16>) -> bool {
+    library.zip(row).is_some_and(|(library, row)| {
+        crate::inventory::slots::hands_locked(library.locked_slots(row))
+    })
+}
+
+/// Whether a creature's body (`look`, `facts`, `persona`) has both weapon
+/// hands locked in `appearance.2da` (`equipslotslocked`).
+pub fn body_hands_locked(
+    library: Option<&Library>,
+    look: crate::combat::Look,
+    facts: Option<&crate::module::ObjectData>,
+    persona: Option<&crate::persona::Persona>,
+) -> bool {
+    row_hands_locked(library, body_row(look, facts, persona))
 }
 
 /// The key of `weapondischarge.2da`'s rows every body shares
@@ -718,6 +746,10 @@ pub struct Library {
     /// `footstepsounds.2da` (`NO_FOOTSTEPS` where blank). A body that rolls
     /// or floats has no legs to jump with (`legless`).
     footsteps: Vec<u8>,
+    /// Each `appearance.2da` row whose droid body stays on the ground even
+    /// without rolling or floating footsteps (protocol droids such as B-4D4
+    /// and Bao-Dur's Remote; `legless`).
+    grounded: Vec<bool>,
     /// Each `appearance.2da` row's walk and run rates (m/s): the
     /// `creaturespeed.2da` row its `moverate` names, none where it names
     /// none. A disguise moves its wearer at its body's (`appearance_rates`).
@@ -737,6 +769,10 @@ pub struct Library {
     /// lent to a KOTOR 1 install, by lowercase name. Every other script
     /// speaks install numbers.
     canonical_scripts: std::collections::BTreeSet<String>,
+    /// Canonical-to-install `effecticon.2da` row remapping for lent KOTOR 2
+    /// scripts when a KOTOR 1 mod already occupies row 76+. Empty unless
+    /// `effecticon.2da` was shifted.
+    lent_icons: BTreeMap<u16, u16>,
     /// The item templates scripts may make (I19), and `OBJECT_TYPE_ITEM`.
     items: Arc<crate::inventory::Catalog>,
     item_type: i32,
@@ -771,6 +807,15 @@ pub struct Library {
     /// The digest before the talk-table lines were added to it
     /// (`with_talk`). It is zeros without a talk table.
     untalked: [u8; 32],
+    /// `spells.2da` and `feat.2da` `(row, lowercase label)` tables captured for
+    /// save-game remapping across mod load-order changes (not part of the level digest).
+    power_labels: Vec<(u16, String)>,
+    feat_labels: Vec<(u16, String)>,
+    /// The power shapes that mods give their own `spells.2da` rows
+    /// (`with_shapes`).
+    shapes: crate::combat::force::Shapes,
+    /// The lightsaber styles that mods declare (`with_styles`).
+    styles: crate::combat::saber::styles::ModStyles,
 }
 
 /// A script library's digest, and the digests of parts of it. A co-op
@@ -921,6 +966,7 @@ impl Library {
             move_rates: MoveRates::default(),
             drive_walks: Vec::new(),
             footsteps: Vec::new(),
+            grounded: Vec::new(),
             appearance_rates: Vec::new(),
             regeneration: None,
             health_regeneration: None,
@@ -928,6 +974,7 @@ impl Library {
             presentation: Presentation::default(),
             rows: rules::rows::RowMaps::default(),
             canonical_scripts: std::collections::BTreeSet::new(),
+            lent_icons: BTreeMap::new(),
             items: Arc::default(),
             creatures: Arc::default(),
             placeables: Arc::default(),
@@ -943,7 +990,79 @@ impl Library {
             digest: *hasher.finalize().as_bytes(),
             text_digest: [0; 32],
             untalked: [0; 32],
+            power_labels: Vec::new(),
+            feat_labels: Vec::new(),
+            shapes: crate::combat::force::Shapes::new(),
+            styles: crate::combat::saber::styles::ModStyles::new(),
         }
+    }
+
+    /// The power shapes that mods give their own `spells.2da` rows, in the
+    /// digest when there are any. Two co-op peers whose mods shape rows
+    /// differently therefore have different level digests.
+    pub fn with_shapes(mut self, shapes: crate::combat::force::Shapes) -> Library {
+        if shapes.is_empty() {
+            return self;
+        }
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&self.digest);
+        hasher.update(b"shapes");
+        for &(row, power, level) in shapes.rows() {
+            hasher.update(&row.to_le_bytes());
+            hasher.update(crate::combat::force::shape_name(power).as_bytes());
+            hasher.update(&[0, level]);
+        }
+        self.shapes = shapes;
+        self.digest = *hasher.finalize().as_bytes();
+        self
+    }
+
+    /// The power shapes that mods give their own `spells.2da` rows
+    /// (`with_shapes`).
+    pub fn shapes(&self) -> &crate::combat::force::Shapes {
+        &self.shapes
+    }
+
+    /// The lightsaber styles that mods declare, in the digest when there
+    /// are any. Two co-op peers whose mods declare different styles
+    /// therefore have different level digests.
+    pub fn with_styles(mut self, styles: crate::combat::saber::styles::ModStyles) -> Library {
+        if styles.is_empty() {
+            return self;
+        }
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&self.digest);
+        styles.digest(&mut hasher);
+        self.styles = styles;
+        self.digest = *hasher.finalize().as_bytes();
+        self
+    }
+
+    /// The lightsaber styles that mods declare (`with_styles`).
+    pub fn styles(&self) -> &crate::combat::saber::styles::ModStyles {
+        &self.styles
+    }
+
+    /// Attaches canonical `spells.2da` and `feat.2da` row labels for save
+    /// remapping across mod changes (intentionally omitted from `self.digest`).
+    pub fn with_row_labels(
+        mut self,
+        power_labels: Vec<(u16, String)>,
+        feat_labels: Vec<(u16, String)>,
+    ) -> Library {
+        self.power_labels = power_labels;
+        self.feat_labels = feat_labels;
+        self
+    }
+
+    /// `spells.2da` `(row, lowercase label)` pairs for save remapping.
+    pub fn power_labels(&self) -> &[(u16, String)] {
+        &self.power_labels
+    }
+
+    /// `feat.2da` `(row, lowercase label)` pairs for save remapping.
+    pub fn feat_labels(&self) -> &[(u16, String)] {
+        &self.feat_labels
     }
 
     /// The conversations (by lowercase resref) and their voiced lines'
@@ -959,7 +1078,8 @@ impl Library {
         }
         let mut hasher = blake3::Hasher::new();
         hasher.update(&self.digest);
-        for (name, dlg) in dialogues {
+        for (name, mut dlg) in dialogues {
+            dialogue::fixes::apply(&name, &mut dlg);
             let mut out = crate::wire::Writer::default();
             crate::pack::encode_dlg(&dlg, &mut out);
             hasher.update(name.as_bytes());
@@ -1262,13 +1382,39 @@ impl Library {
 
     /// Whether a body of `appearance.2da` row `appearance` has no legs: its
     /// footsteps are a rolling or a floating droid's
-    /// (`movement.body.legless_footsteps`). Such a body cannot jump, crouch
-    /// or roll. T3-M4 and the astromechs roll. G0-T0, the probe droids, the
-    /// sentry droids, the mouse droids and the floating mines float.
+    /// (`movement.body.legless_footsteps`), or it is a grounded droid body
+    /// (`with_grounded`). Such a body cannot jump, crouch or roll. T3-M4
+    /// and the astromechs roll. G0-T0, the probe droids, the sentry droids,
+    /// the mouse droids and the floating mines float. B-4D4, the other
+    /// protocol droids and Bao-Dur's Remote stay grounded too.
     pub fn legless(&self, appearance: u16) -> bool {
+        self.legless_with_rules(appearance, &rules::DEFAULTS)
+    }
+
+    /// [`Self::legless`] reading a live [`rules::RuleBook`].
+    pub fn legless_with_rules(&self, appearance: u16, book: &rules::RuleBook) -> bool {
+        let index = usize::from(appearance);
         self.footsteps
-            .get(usize::from(appearance))
-            .is_some_and(|row| rules::movement::body::LEGLESS_FOOTSTEPS.contains(row))
+            .get(index)
+            .is_some_and(|row| book.movement.body.legless_footsteps.contains(row))
+            || self.grounded.get(index).copied().unwrap_or(false)
+    }
+
+    /// Each `appearance.2da` row that is a grounded droid body (`legless`),
+    /// in the digest when any row is true.
+    pub fn with_grounded(mut self, grounded: Vec<bool>) -> Library {
+        if grounded.iter().all(|row| !*row) {
+            return self;
+        }
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&self.digest);
+        hasher.update(b"grounded");
+        for row in &grounded {
+            hasher.update(&[u8::from(*row)]);
+        }
+        self.grounded = grounded;
+        self.digest = *hasher.finalize().as_bytes();
+        self
     }
 
     /// Each `appearance.2da` row's `creaturespeed.2da` rates (its
@@ -1456,6 +1602,47 @@ impl Library {
         !self.rows.is_identity() && !self.canonical_scripts.contains(&name.to_ascii_lowercase())
     }
 
+    /// Canonical-to-install `effecticon.2da` row map applied to lent scripts
+    /// when a KOTOR 1 mod shifted KOTOR 2's lent icons past row 76.
+    pub fn with_lent_icons(
+        mut self,
+        icons: BTreeMap<u16, u16>,
+        canonical_scripts: std::collections::BTreeSet<String>,
+    ) -> Library {
+        if icons.is_empty() {
+            return self;
+        }
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&self.digest);
+        hasher.update(b"lent effect icons");
+        hasher.update(&(icons.len() as u32).to_le_bytes());
+        for (&from, &to) in &icons {
+            hasher.update(&from.to_le_bytes());
+            hasher.update(&to.to_le_bytes());
+        }
+        for name in &canonical_scripts {
+            hasher.update(name.as_bytes());
+            hasher.update(b"\n");
+        }
+        self.lent_icons = icons;
+        self.canonical_scripts.extend(canonical_scripts);
+        self.digest = *hasher.finalize().as_bytes();
+        self
+    }
+
+    /// Whether script `name` is one of KOTOR 2's lent impact scripts.
+    pub(crate) fn is_lent_script(&self, name: &str) -> bool {
+        self.canonical_scripts.contains(&name.to_ascii_lowercase())
+    }
+
+    /// Remaps canonical `effecticon.2da` row `row` to the install's shifted row.
+    pub(crate) fn lent_icon(&self, row: i32) -> i32 {
+        u16::try_from(row)
+            .ok()
+            .and_then(|key| self.lent_icons.get(&key).copied())
+            .map_or(row, i32::from)
+    }
+
     /// The tables the presentation routines read.
     pub fn presentation(&self) -> &Presentation {
         &self.presentation
@@ -1485,7 +1672,8 @@ impl Library {
     }
 
     /// How far (degrees) the head of a body of `appearance.2da` row
-    /// `appearance` turns from it; 0 for a row it doesn't know.
+    /// `appearance` turns from it; 0 for a row it doesn't know, and for a
+    /// row whose `headtrack` is 0 (`asset_odyssey::creature::head_arc_h`).
     pub fn head_arc(&self, appearance: u16) -> f32 {
         self.head_arcs
             .get(usize::from(appearance))
@@ -1863,6 +2051,18 @@ impl Library {
             .unwrap_or(Talent::default())
     }
 
+    /// `spells.2da` `hostile` and `category` facts for `row`, or `None` for a
+    /// row past the table.
+    pub fn spell_facts(&self, row: u16) -> Option<crate::combat::choose::SpellFacts> {
+        self.talents
+            .spells
+            .get(usize::from(row))
+            .map(|talent| crate::combat::choose::SpellFacts {
+                hostile: talent.hostile,
+                category: talent.category,
+            })
+    }
+
     /// The menu that offers power `row`, where its impact script can run:
     /// `Menu::None` for a row no menu offers, or one with no script here.
     pub fn offered(&self, row: u16) -> Menu {
@@ -2133,10 +2333,19 @@ pub struct Character {
     /// Its walk has stalled again and again (`STUCK_STALLS`): it can come
     /// no nearer where it is going.
     pub stuck: bool,
+    /// KOTOR's walker gave up only on bumping into a body, and that body is
+    /// a seat's own character or is on the move, so it will clear the way
+    /// (`walk::Walker::bumped_stuck`).
+    pub bumped_stuck: bool,
+    /// Stopped beside an unpushable body within `arrive_beside_m` of a
+    /// non-trigger goal (or inside a trigger goal's outline).
+    pub arrived_beside: bool,
     /// Its walk carries it on now: not stalled, its body moving.
     pub walking: bool,
     /// Off the floor: thrown, falling, jumping.
     pub airborne: bool,
+    /// Held still by pain, grapple or knockback.
+    pub held_still: bool,
     /// The last to hurt it, and when (sim ms).
     pub struck: Option<(ObjectId, u64)>,
     /// A party member down (I30 P11): out of the fight but still the
@@ -2183,6 +2392,15 @@ pub struct Character {
     /// When it last used an item (sim ms; 0 for never,
     /// `combat::items::Pack::last`).
     pub item_used_ms: u64,
+    /// The `spells.2da` row of an item it is using through an action, while
+    /// the use runs. Such an action is Use Item or an AI's item talent
+    /// (`combat::items::Pack::ordered`). The talent's action leaves the
+    /// queue as the use begins, but scripts still see the use as its current
+    /// action (`GetCurrentAction`) with itself as the spell's target
+    /// (`GetAttemptedSpellTarget`). The games' damaged scripts start a new
+    /// combat round only for a character with no action of that kind, and a
+    /// new round's `ClearAllActions` would break the use off.
+    pub item_use: Option<u16>,
 }
 
 /// The world as scripts read it this step: things in id order, the
@@ -2273,6 +2491,32 @@ pub struct Cast {
     pub target: ObjectId,
     pub at: [f32; 3],
     pub caught: Vec<ObjectId>,
+    /// The caught a throw's delivery already rolled for, and whether each
+    /// made its Reflex save (`world::powers`, QUIRKS.md Q-0734): none of
+    /// them resisted the Force. The impact's own `ResistForce` and
+    /// `ReflexSave` on one of them answer so instead of rolling again. Only
+    /// the impact's own run reads it: code it defers rolls for itself
+    /// (`Cast::deferred`), so it is never written to a snapshot.
+    pub rolled: Vec<(ObjectId, bool)>,
+}
+
+impl Cast {
+    /// The cast as code its impact defers carries it: without the
+    /// delivery's rolls, which a snapshot does not keep.
+    pub fn deferred(&self) -> Cast {
+        Cast {
+            rolled: Vec::new(),
+            ..self.clone()
+        }
+    }
+
+    /// The delivery's roll for `them`, if it made one: whether it saved.
+    pub fn rolled_for(&self, them: ObjectId) -> Option<bool> {
+        self.rolled
+            .iter()
+            .find(|(who, _)| *who == them)
+            .map(|(_, saved)| *saved)
+    }
 }
 
 /// An event `EventSpellCastAt` made, for `SignalEvent`: the caster, the
@@ -2341,10 +2585,14 @@ impl View<'_> {
         let (holder, scripts): (_, &[(String, String)]) = match id {
             MODULE => (Holder::Module, &self.module.module_scripts),
             AREA => (Holder::Area, &self.module.area_scripts),
-            _ => {
-                let facts = self.facts(id)?;
-                (Holder::Object(facts.kind), &facts.scripts)
-            }
+            _ => match self.facts(id) {
+                Some(facts) => (Holder::Object(facts.kind), &facts.scripts),
+                None => {
+                    return (hook == Hook::Heartbeat
+                        && self.thing(id).is_some_and(|t| t.character.is_some()))
+                    .then(|| presentation::PC_HEARTBEAT.to_string());
+                }
+            },
         };
         hook.in_scripts(holder, scripts).map(str::to_string)
     }
@@ -2542,6 +2790,18 @@ pub(crate) fn made_sheet(made: &Made, changes: &[Change]) -> crate::combat::Shee
     })
 }
 
+/// Whether the object `made` starts hidden: the latest `EnableRendering` a
+/// script called on it in the step that made it, or else its template's
+/// `WillNotRender`. The object is put in the world after the step's changes,
+/// so it would miss the change otherwise.
+pub(crate) fn made_hidden(made: &Made, changes: &[Change]) -> bool {
+    last_change(changes, |change| match *change {
+        Change::Render { who, enabled } if who == made.id => Some(!enabled),
+        _ => None,
+    })
+    .unwrap_or(made.facts.will_not_render)
+}
+
 /// A faction set at run time (`None`: the sheet's) after a creature joins
 /// the party (`joins`) or leaves it. One joining takes the party's faction.
 /// One leaving keeps a faction a script gave it (Mission and Zaalbar
@@ -2579,6 +2839,8 @@ pub enum Change {
         to: [f32; 3],
         yaw: f32,
     },
+    /// Show or hide `who` (`EnableRendering`).
+    Render { who: ObjectId, enabled: bool },
     /// `by` opens or closes a door.
     Door {
         door: ObjectId,
@@ -2611,9 +2873,22 @@ pub enum Change {
     Animate { who: ObjectId, play: (u16, u32) },
     /// As `Animate`, but a body already playing that clip goes on with it.
     KeepAnimating { who: ObjectId, play: (u16, u32) },
-    /// `who` stops `animation` if it plays it until stopped (`u32::MAX`): a
-    /// conversation's looping gesture whose entry has gone.
+    /// Conversation `talk`'s line has `who` play a gesture for `ms`
+    /// (`u32::MAX`: a loop, until a line ends it), over what it played
+    /// (`combat::gesture`, `Fighter::gesture`).
+    Gesture {
+        who: ObjectId,
+        play: (u16, u32),
+        talk: u32,
+    },
+    /// `who`'s looping gesture `animation` ends, its line gone: the body
+    /// goes back to what the gesture went over (`Fighter::end_gesture`). A
+    /// script's loop is no gesture and goes on.
     StopAnimating { who: ObjectId, animation: u16 },
+    /// `who` stands up from any loop it sits or meditates in as a player
+    /// starts a conversation with it, unless it lies down or is stunned or
+    /// dead (`Fighter::debilitated`): its gesture is forgotten too.
+    ResetDialogPose { who: ObjectId },
     /// `who` struck by a scene's shot that landed without its bolt, its
     /// answer row `row` (`effects::blows::struck`).
     Struck { who: ObjectId, row: u16 },
@@ -2716,6 +2991,10 @@ pub enum Change {
     /// A player swapped `who`'s weapon sets (`Action::SwitchWeapons`): in a
     /// fight its weapon waits `combat::SWAP_MS` after what it was doing.
     Swapped { who: ObjectId },
+    /// `who`'s weapon sets were exchanged, by anyone (`State::switch_weapons`):
+    /// its mind may choose the feat line of the new weapon at once
+    /// (`Mind::feat_at` cleared).
+    WeaponSetsSwitched { who: ObjectId },
     /// A conversation began around `around`: its PC, or the body whose use
     /// started it; or the host joined one, around its owner (R5). Those
     /// `who` names, far off, come to it
@@ -2767,11 +3046,21 @@ impl Change {
 
     /// `who`, of `kind`, taken away now, fading as `DestroyObject` fades
     /// one.
+    #[cfg_attr(not(feature = "probes"), allow(dead_code))]
     pub fn fade_away(who: ObjectId, kind: Option<ObjectKind>) -> Self {
+        Self::fade_away_with_rules(who, kind, &rules::DEFAULTS)
+    }
+
+    /// [`Self::fade_away`] reading a live [`rules::RuleBook`].
+    pub fn fade_away_with_rules(
+        who: ObjectId,
+        kind: Option<ObjectKind>,
+        book: &rules::RuleBook,
+    ) -> Self {
         Change::Destroy {
             who,
             ms: 0,
-            going: engine::destroy_going(kind, false, 0.0),
+            going: engine::destroy_going(kind, false, 0.0, book),
         }
     }
 }
@@ -2837,6 +3126,10 @@ pub struct Report {
     /// Every script move as it ended (`kjk dialogue check`).
     #[cfg(feature = "probes")]
     pub moves: Vec<Moved>,
+    /// Live per-move counters for each scripted `Action::Move` under way,
+    /// keyed by mover id (`world::scripts::MoveMeter`).
+    #[cfg(feature = "probes")]
+    pub active_moves: BTreeMap<u32, MoveStats>,
     /// The objects a conversation's script gave actions to, and when (sim
     /// ms): the ones it directs (`kjk dialogue check`).
     #[cfg(feature = "probes")]
@@ -2880,10 +3173,30 @@ pub struct Jumped {
     pub displaced_by: Option<u32>,
 }
 
+/// Live per-move counters accumulated while a scripted `Action::Move` is
+/// running (`Moved`).
+#[cfg(feature = "probes")]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MoveStats {
+    pub initialized: bool,
+    pub route_mm: u32,
+    pub expected_ms: u32,
+    pub walked_m: f64,
+    pub replans: u16,
+    pub bumps: u16,
+    pub pushes: u16,
+    pub stand_ticks: u16,
+    pub door_ticks: u16,
+    pub fallback_ticks: u16,
+    pub slide_ticks: u16,
+    pub pass_ticks: u16,
+    pub solid_ticks: u16,
+}
+
 /// A script move as it ended: who, when it began and ended (sim ms), how,
 /// where the body stood then and where it was sent (its origin's, units),
-/// and whether it was a party member while a conversation held the world
-/// (it opens no door, S4).
+/// whether it was a party member while a conversation held the world
+/// (it opens no door, S4), and its per-move report card.
 #[cfg(feature = "probes")]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Moved {
@@ -2894,16 +3207,31 @@ pub struct Moved {
     pub at: [f32; 3],
     pub to: [f32; 3],
     pub held_party: bool,
+    pub route_mm: u32,
+    pub walked_mm: u32,
+    pub expected_ms: u32,
+    pub replans: u16,
+    pub bumps: u16,
+    pub pushes: u16,
+    pub stand_ticks: u16,
+    pub door_ticks: u16,
+    pub fallback_ticks: u16,
+    pub slide_ticks: u16,
+    pub pass_ticks: u16,
+    pub solid_ticks: u16,
+    pub end_gap_mm: u32,
 }
 
-/// How a script move ended: there; no way leading there; its walk given
-/// up short of it; or, forced, jumped there at its timeout, its walk
-/// held (`TimedOut`) or still carrying it on (`TimedOutWalking`: the
-/// script's timeout is shorter than the walk, as KOTOR's walkways make a
-/// long leg's, and the jump is the script's own plan).
+/// How a script move ended: there; beside an unpushable body near a
+/// non-trigger mark; no way leading there; its walk given up short of it;
+/// or, forced, jumped there at its timeout, its walk held (`TimedOut`) or
+/// still carrying it on (`TimedOutWalking`: the script's timeout is shorter
+/// than the walk, as KOTOR's walkways make a long leg's, and the jump is
+/// the script's own plan).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ended {
     Arrived,
+    ArrivedBeside,
     NoWay,
     GaveUp,
     TimedOut,
@@ -3030,6 +3358,12 @@ pub(super) struct Event {
     /// through deferred code, which steered a guest's companion into the
     /// fight while its seat played it.
     pub ai: Option<ObjectId>,
+    /// The name of the script that began the creature's own AI run
+    /// (`ai`). For an event on one of its hooks it is the hook's script,
+    /// such as `k_def_combend01`. A script that this run executes keeps the
+    /// name. For deferred code it is the script the code was written in,
+    /// because a deferral keeps no more than that. `run_as` fills it in.
+    pub ai_script: Option<String>,
     /// The companion a guest drives whose own act raised the event
     /// (`Pending::leads`): this run, and what it executes, see it lead the
     /// party, as KOTOR's scripts see the character its player controls
@@ -3081,6 +3415,7 @@ struct Step<'a> {
     rng: &'a mut SimRng,
     report: &'a mut Report,
     out: &'a mut Out,
+    book: &'a rules::RuleBook,
     iterators: Iterators,
     runs: usize,
     /// The seats whose Leave stopped their watching this step (R9a,
@@ -3109,6 +3444,22 @@ impl Step<'_> {
                 || self.view.thing(who).is_none()
                     && !self.state.items.contains_key(&who.0)
                     && !self.out.made.iter().any(|made| made.id == who))
+    }
+
+    /// Whether any non-AI story work is still queued to run (delayed commands,
+    /// pending scripts, or queued conversations / story code actions), so an
+    /// unlocked covering fade may still be lifted by it.
+    pub(super) fn story_work_pending(&self) -> bool {
+        self.state.pending.iter().any(|p| !p.ai)
+            || self.state.delayed.iter().any(|d| !d.ai)
+            || self.state.actions.values().any(|queue| {
+                queue.iter().any(|queued| {
+                    matches!(
+                        queued.action,
+                        Action::Converse { .. } | Action::Code { ai: false, .. }
+                    )
+                })
+            })
     }
 
     /// A player closed the party selection screen (`View::chosen`): the
@@ -3154,15 +3505,7 @@ impl Step<'_> {
         }
         for npc in self.state.party.members.clone() {
             if !wanted.contains(&npc) {
-                keep_npc(self.view, self.state, self.out, npc);
-            }
-            if !wanted.contains(&npc)
-                && let Some(who) = self.state.party.leave(npc)
-            {
-                let who = ObjectId(who);
-                self.out.changes.push(Change::Leave { who });
-                self.out.changes.push(Change::destroy(who));
-                puppet_leaves(self.view, self.state, self.out, npc);
+                self.dismiss_member(npc);
             }
         }
         let (at, yaw) = self
@@ -3188,7 +3531,7 @@ impl Step<'_> {
                 Some(id) => Some(id),
                 None => {
                     // A step to the player's left, then right.
-                    let step = rules::scripts::moves::BESIDE_M;
+                    let step = self.book.scripts.moves.beside_m;
                     let side = if n == 0 { step } else { -step };
                     make_npc(
                         self.library,
@@ -3240,6 +3583,44 @@ impl Step<'_> {
             })
     }
 
+    /// Benches companion `npc`: keeps its state, takes it out of the party
+    /// (along with its puppet), clears `slot.object` unless the first seat is
+    /// switched to it, moves unequipped items it carries to the party
+    /// inventory, and destroys its creature in the world.
+    fn dismiss_member(&mut self, npc: u8) {
+        keep_npc(self.view, self.state, self.out, npc);
+        let Some(who) = self.state.party.leave(npc).map(ObjectId) else {
+            return;
+        };
+        self.out.changes.push(Change::Leave { who });
+        puppet_leaves(self.view, self.state, self.out, npc, self.book);
+        if self.view.module.game == engine::TSL {
+            let after = self.state.applied.len() as u32;
+            self.state.removed.push((who.0, None, after));
+        }
+        if self.state.party.switched == Some(npc) {
+            return;
+        }
+        if let Some(slot) = self.state.party.available.get_mut(&npc) {
+            slot.object = None;
+        }
+        let carried: Vec<u32> = self
+            .state
+            .items
+            .held_by(who.0)
+            .filter(|(_, held)| held.slot.is_none())
+            .map(|(item, _)| item)
+            .collect();
+        for item in carried {
+            self.state
+                .carry(self.out, ObjectId(item), crate::inventory::PARTY);
+        }
+        if self.view.thing(who).is_some() {
+            self.out.deleted.push(who);
+            self.out.changes.push(Change::destroy(who));
+        }
+    }
+
     /// Runs `script` for `caller` from its start (`None`) or deferred code;
     /// the int it returns, if it ran to its end with one.
     fn run(
@@ -3261,6 +3642,12 @@ impl Step<'_> {
         code: Option<&Deferred>,
         spell: Option<&Cast>,
     ) -> Option<i32> {
+        if let Some(npc) = calls::dismissed(script) {
+            self.runs += 1;
+            *self.report.runs.entry(script.to_string()).or_insert(0) += 1;
+            self.dismiss_member(npc);
+            return None;
+        }
         // Calls a tool queued in a save (`calls::QUEUED`): their program
         // assembled from this level's catalogue, as often as they run.
         let routines = self.library.routines();
@@ -3281,6 +3668,9 @@ impl Step<'_> {
         };
         *counts.entry(script.to_string()).or_insert(0) += 1;
         let what = if code.is_some() { "deferred" } else { "run" };
+        let ai_script =
+            (event.ai).map(|_| (event.ai_script.clone()).unwrap_or_else(|| script.to_string()));
+        let event = Event { ai_script, ..event };
         let mut engine = Engine {
             library: self.library,
             view: self.view,
@@ -3288,6 +3678,7 @@ impl Step<'_> {
             rng: &mut *self.rng,
             report: &mut *self.report,
             out: &mut *self.out,
+            book: self.book,
             iterators: &mut self.iterators,
             spell,
             script,
@@ -3411,6 +3802,8 @@ impl Step<'_> {
                     }
                 };
                 if starting && matches!(action, Action::Move { .. }) {
+                    #[cfg(feature = "probes")]
+                    self.report.active_moves.remove(&id);
                     self.out.changes.push(Change::Walk { who, anew: true });
                 }
                 let done = match &action {
@@ -3491,9 +3884,16 @@ impl Step<'_> {
                         Some((at, _))
                             if flat(thing.position, at)
                                 <= (self.arrival(thing, to, *range))
-                                    .max(rules::scripts::moves::ARRIVAL_FLOOR) =>
+                                    .max(self.book.scripts.moves.arrival_floor) =>
                         {
                             self.moved(thing, started, Ended::Arrived, at);
+                            true
+                        }
+                        Some((at, _))
+                            if !starting
+                                && thing.character.as_ref().is_some_and(|c| c.arrived_beside) =>
+                        {
+                            self.moved(thing, started, Ended::ArrivedBeside, at);
                             true
                         }
                         Some((at, yaw))
@@ -3508,14 +3908,17 @@ impl Step<'_> {
                             self.moved(thing, started, ended, at);
                             true
                         }
-                        // Off the floor (thrown by a blow, falling): its
-                        // clock waits for it to land, so the way there is
-                        // judged from where it stands, as KOTOR's movers,
-                        // never off the floor, plan theirs (Malak knocked
-                        // off the Star Forge's ledge as a drain begins).
+                        // Off the floor or immobilized (thrown by a blow,
+                        // falling, stunned, grappled): its clock waits for it
+                        // to land or recover, so the way there is judged from
+                        // where it stands, as KOTOR's movers plan theirs
+                        // (Malak knocked off the Star Forge's ledge or
+                        // Whirlwinded as a drain begins).
                         Some((at, _))
                             if force_ms.is_none()
-                                && thing.character.as_ref().is_some_and(|c| c.airborne) =>
+                                && thing.character.as_ref().is_some_and(|c| {
+                                    c.airborne || c.debilitated || c.held_still
+                                }) =>
                         {
                             if let Some(front) =
                                 self.state.actions.get_mut(&id).and_then(|q| q.first_mut())
@@ -3538,8 +3941,11 @@ impl Step<'_> {
                         // meditation chamber once its locked door opens
                         // (TSLRCM's `a_262walkatris3`).
                         Some((at, _))
-                            if now >= started + MOVE_GRACE_MS
-                                && now < started + MOVE_GRACE_MS + MOVE_CHECK_MS
+                            if now >= started + self.book.scripts.moves.grace_ms
+                                && now
+                                    < started
+                                        + self.book.scripts.moves.grace_ms
+                                        + self.book.scripts.moves.check_ms
                                 && force_ms.is_none()
                                 && matches!(to, Target::Point(..))
                                 && !(self.view.leads)(thing.position, at) =>
@@ -3561,13 +3967,27 @@ impl Step<'_> {
                             self.goal(id, at, self.arrival(thing, to, *range), *run);
                             false
                         }
+                        // `ActionMoveToObject` stopped by a body that will
+                        // clear (a player's character, or one on the move)
+                        // walks again. One stopped by a creature standing
+                        // still gives up below, so what its script queued
+                        // after the move still runs.
+                        Some((at, _))
+                            if force_ms.is_none()
+                                && matches!(to, Target::Object(..))
+                                && thing.character.as_ref().is_some_and(|c| c.bumped_stuck) =>
+                        {
+                            self.out.changes.push(Change::Walk { who, anew: false });
+                            self.goal(id, at, self.arrival(thing, to, *range), *run);
+                            false
+                        }
                         // As near as it can come (its walk stalled on and
                         // on: Malak's run to a captive Jedi's prison, inside
                         // its machine): done there, as KOTOR's mover gives up
                         // short of where it cannot reach.
                         Some((at, _))
                             if force_ms.is_none()
-                                && now >= started + MOVE_GRACE_MS
+                                && now >= started + self.book.scripts.moves.grace_ms
                                 && thing.character.as_ref().is_some_and(|c| c.stuck) =>
                         {
                             self.moved(thing, started, Ended::GaveUp, at);
@@ -3597,11 +4017,15 @@ impl Step<'_> {
                     // first door in its entrance scene (`a_entrance_cs`).
                     &Action::Door { door, open } => {
                         self.within_reach(id, thing, legs_free, door, |step| {
-                            step.out.changes.push(Change::Door {
-                                door,
-                                open,
-                                by: who,
-                            });
+                            if open {
+                                step.open_door(who, door);
+                            } else {
+                                step.out.changes.push(Change::Door {
+                                    door,
+                                    open,
+                                    by: who,
+                                });
+                            }
                         })
                     }
                     &Action::UseObject { object } => {
@@ -3634,10 +4058,10 @@ impl Step<'_> {
                     }
                     Action::RandomWalk { .. } if player => true,
                     Action::RandomWalk { from, to } => {
-                        let stale = now >= started + WANDER_MS;
-                        use rules::scripts::wander;
+                        let wander = &self.book.scripts.wander;
+                        let stale = now >= started + wander.repick_ms;
                         let point = match to {
-                            Some(at) if !stale && flat(thing.position, *at) > wander::REACHED_M => {
+                            Some(at) if !stale && flat(thing.position, *at) > wander.reached_m => {
                                 Some(*at)
                             }
                             // No line was clear: it stands until it picks again.
@@ -3658,7 +4082,7 @@ impl Step<'_> {
                             }
                         };
                         if let Some(point) = point {
-                            self.goal(id, point, wander::ARRIVE_M, false);
+                            self.goal(id, point, wander.arrive_m, false);
                         }
                         false
                     }
@@ -3692,7 +4116,8 @@ impl Step<'_> {
                             }
                             let near = match self.view.place(Target::Object(target)) {
                                 Some((at, _)) if player => {
-                                    flat(thing.position, at) <= CONVERSATION_RANGE
+                                    flat(thing.position, at)
+                                        <= self.book.scripts.talk.conversation_range
                                 }
                                 Some(_) => self.within_reach(id, thing, false, target, |_| {}),
                                 None => false,
@@ -3797,9 +4222,11 @@ impl Step<'_> {
                         dialog,
                         asker,
                         cue,
+                        after_talk,
                     } => {
-                        let (with, dialog, asker, cue) = (*with, dialog.clone(), *asker, *cue);
-                        self.converse(who, with, &dialog, (asker, cue));
+                        let (with, dialog, asker, cue, after_talk) =
+                            (*with, dialog.clone(), *asker, *cue, *after_talk);
+                        self.converse(who, with, &dialog, (asker, cue, after_talk));
                         true
                     }
                     &Action::Hold { talk } => {
@@ -3849,7 +4276,7 @@ impl Step<'_> {
                     }
                     Action::Instant { .. } => true,
                     Action::Surrender => {
-                        engine::surrender(self.view, self.state, self.out, who, false);
+                        engine::surrender(self.view, self.state, self.out, who, false, self.book);
                         true
                     }
                     &Action::Cast {
@@ -3859,7 +4286,14 @@ impl Step<'_> {
                         cheat,
                     } => self.cast(thing, (row, target), (fake, cheat), (starting, started)),
                     &Action::Bark { strref } => {
-                        dialogue::bark(self.library, self.state, self.report, now, (who, strref));
+                        dialogue::bark(
+                            self.library,
+                            self.state,
+                            self.report,
+                            now,
+                            (who, strref),
+                            self.book,
+                        );
                         true
                     }
                     Action::Sound { resref } => {
@@ -3921,13 +4355,14 @@ impl Step<'_> {
             let Some(lying) = self.state.lying(&module, item) else {
                 return true;
             };
-            if engine::distance(thing.position, lying.at) > actions::PICK_UP_REACH {
+            let moves = &self.book.scripts.moves;
+            if engine::distance(thing.position, lying.at) > moves.pick_up_reach {
                 let stuck = thing.character.as_ref().is_none_or(|c| c.stuck)
-                    && self.view.now_ms >= started + MOVE_GRACE_MS;
+                    && self.view.now_ms >= started + moves.grace_ms;
                 if player || stuck {
                     return true;
                 }
-                self.goal(who.0, lying.at, actions::PICK_UP_REACH, false);
+                self.goal(who.0, lying.at, moves.pick_up_reach, false);
                 return false;
             }
         } else if held != Some(holder) && held != Some(who.0) {
@@ -3968,7 +4403,7 @@ impl Step<'_> {
         let animation = actions::Queued {
             action: Action::Animate {
                 animation: actions::GET_LOW,
-                ms: actions::PICK_UP_MS,
+                ms: self.book.scripts.moves.pick_up_ms,
             },
             started_ms: None,
         };
@@ -4000,8 +4435,8 @@ impl Step<'_> {
         let talent = self.library.spell(row);
         let ms = talent.cast_ms;
         if starting {
-            let able =
-                thing.character.is_some() && (cheat || engine::can_cast(self.view, thing, row));
+            let able = thing.character.is_some()
+                && (cheat || engine::can_cast(self.view, thing, row, self.library));
             // Both executables' cast action ends at once when the items
             // worn bar the power, a cheat's too; the AI picks such a power
             // as it would any other (`ModuleData::power_barred`).
@@ -4052,7 +4487,9 @@ impl Step<'_> {
             {
                 *fake = true;
             }
-            if let Some(cost) = engine::cast_cost(self.view, thing, row).filter(|_| !cheat) {
+            if let Some(cost) =
+                engine::cast_cost(self.view, thing, row, self.library).filter(|_| !cheat)
+            {
                 self.out.changes.push(Change::Pay { who, cost });
             }
             let (object, at) = match target {
@@ -4072,6 +4509,7 @@ impl Step<'_> {
                 target: object,
                 at,
                 caught,
+                rolled: Vec::new(),
             });
         }
         now >= started + u64::from(ms)
@@ -4188,7 +4626,7 @@ impl Step<'_> {
             return;
         };
         let amount =
-            (twice_average(&character.held()) / 2).max(rules::scripts::answers::ASSURED_LEAST);
+            (twice_average(&character.held()) / 2).max(self.book.scripts.answers.assured_least);
         let beast = |id| {
             self.view
                 .facts(id)
@@ -4250,7 +4688,7 @@ impl Step<'_> {
         };
         let weapon = character.held();
         let reach = match weapon.reach_m {
-            _ if !weapon.delivery.ranged() => MELEE_REACH_M,
+            _ if !weapon.delivery.ranged() => self.book.scripts.fights.melee_reach,
             0 => f32::MAX,
             metres => f32::from(metres),
         };
@@ -4306,9 +4744,10 @@ impl Step<'_> {
         let at_point = self
             .door_point(thing, Target::Object(object))
             .is_some_and(|point| flat(thing.position, point) <= use_range(thing));
+        let door_reach = self.book.scripts.moves.door_reach;
         match self.view.place(Target::Object(object)) {
             None => true,
-            Some((at, _)) if at_point || flat(thing.position, at) <= DOOR_REACH => {
+            Some((at, _)) if at_point || flat(thing.position, at) <= door_reach => {
                 act(self);
                 true
             }
@@ -4321,7 +4760,7 @@ impl Step<'_> {
             }
             Some(_) if player => true,
             Some((at, _)) => {
-                self.goal(id, at, DOOR_REACH, false);
+                self.goal(id, at, door_reach, false);
                 false
             }
         }
@@ -4356,13 +4795,29 @@ impl Step<'_> {
                     .insert((pending.caller.0, last::PATTERN), bits);
             }
             let entered = hooked(Hook::Enter);
+            let exited = hooked(Hook::Exit);
+            let clicked = hooked(Hook::Click);
+            if pending.perception == 0
+                && let Some(who) = pending.entering
+            {
+                let caller = pending.caller.0;
+                if entered {
+                    self.state.last.insert((caller, last::ENTERED), who.0);
+                }
+                if exited {
+                    self.state.last.insert((caller, last::EXITED), who.0);
+                }
+                if clicked {
+                    self.state.last.insert((caller, last::CLICKED), who.0);
+                }
+            }
             let on_enter = kind == Some(ObjectKind::Trigger) && entered;
             let cue = pending.entering.filter(|_| on_enter).map(|entering| Cue {
                 trigger: pending.caller,
                 entering,
             });
             let comings = matches!(kind, Some(ObjectKind::Trigger | ObjectKind::Encounter))
-                && (entered || hooked(Hook::Exit));
+                && (entered || exited);
             let guest = pending
                 .entering
                 .filter(|&body| comings && self.view.guest_companion(&self.state.party, body));
@@ -4374,6 +4829,7 @@ impl Step<'_> {
                 guest,
                 asker: pending.asker,
                 script_var: pending.script_var,
+                params: pending.params.clone(),
                 cue,
                 ..Event::default()
             };
@@ -4445,6 +4901,17 @@ impl Step<'_> {
         #[cfg(feature = "probes")]
         {
             let who = thing.id;
+            let stats = self
+                .report
+                .active_moves
+                .remove(&who.0)
+                .unwrap_or_else(MoveStats::default);
+            let walked_mm = (stats.walked_m * 1000.0)
+                .round()
+                .clamp(0.0, f64::from(u32::MAX)) as u32;
+            let end_gap_mm = (f64::from(flat(thing.position, to)) * 1000.0)
+                .round()
+                .clamp(0.0, f64::from(u32::MAX)) as u32;
             self.report.moves.push(Moved {
                 who,
                 from_ms: started,
@@ -4453,6 +4920,19 @@ impl Step<'_> {
                 at: thing.position.map(|v| v / collision::UNIT),
                 to: standing(to),
                 held_party: self.held_party(thing),
+                route_mm: stats.route_mm,
+                walked_mm,
+                expected_ms: stats.expected_ms,
+                replans: stats.replans,
+                bumps: stats.bumps,
+                pushes: stats.pushes,
+                stand_ticks: stats.stand_ticks,
+                door_ticks: stats.door_ticks,
+                fallback_ticks: stats.fallback_ticks,
+                slide_ticks: stats.slide_ticks,
+                pass_ticks: stats.pass_ticks,
+                solid_ticks: stats.solid_ticks,
+                end_gap_mm,
             });
         }
     }
@@ -4466,18 +4946,20 @@ impl Step<'_> {
     /// shortened and turned (`force::straight_point`). None when no line is
     /// clear.
     fn wander_point(&mut self, from: [f32; 3], at: [f32; 3]) -> Option<[f32; 3]> {
-        use rules::scripts::wander;
-        let mut offset = || self.rng.below(2 * WANDER_REACH_M + 1) as f32 - WANDER_REACH_M as f32;
+        let wander = &self.book.scripts.wander;
+        let reach = wander.reach_m;
+        let mut offset = || self.rng.below(2 * reach + 1) as f32 - reach as f32;
         let (dx, dy) = (offset(), offset());
         let mut to = [from[0] + dx, from[1] + dy, at[2]];
         to[2] = (self.view.floor)(to).unwrap_or(at[2]);
-        let turn = |first: f32| first * wander::TURN_SHARE;
-        force::straight_point(
+        let turn = |first: f32| first * wander.turn_share;
+        force::straight_point_with_rules(
             at,
             to,
-            (&turn, wander::LEAST_M),
+            (&turn, wander.least_m),
             &mut |n| self.rng.below(n),
             self.view.walks,
+            self.book,
         )
     }
 
@@ -4527,6 +5009,7 @@ pub(super) use crate::math::flat_distance as flat;
 /// by when it is due and the order it was deferred in, then each object's
 /// action queue (`RUNS_PER_STEP` script runs at most). What they change
 /// in the world goes to `out`.
+#[allow(dead_code)]
 pub fn run_due(
     library: &Library,
     state: &mut State,
@@ -4535,6 +5018,30 @@ pub fn run_due(
     rng: &mut SimRng,
     report: &mut Report,
     out: &mut Out,
+) {
+    run_due_with_rules(
+        library,
+        state,
+        view,
+        casts,
+        rng,
+        report,
+        out,
+        &rules::DEFAULTS,
+    );
+}
+
+/// [`run_due`] reading a live [`rules::RuleBook`].
+#[allow(clippy::too_many_arguments)]
+pub fn run_due_with_rules(
+    library: &Library,
+    state: &mut State,
+    view: &View,
+    casts: &[Cast],
+    rng: &mut SimRng,
+    report: &mut Report,
+    out: &mut Out,
+    book: &rules::RuleBook,
 ) {
     // Before any script runs, so that only deferred code holds values.
     state.compact();
@@ -4545,6 +5052,7 @@ pub fn run_due(
         rng,
         report,
         out,
+        book,
         iterators: Iterators::new(),
         runs: 0,
         left_watching: Vec::new(),
@@ -4619,7 +5127,7 @@ pub fn run_due(
         .into_iter()
         .partition::<Vec<_>, _>(|strike| {
             let grace = if strike.landed && shot(strike) {
-                effects::SHOT_GRACE_MS
+                step.book.force.routines.shot_grace_ms
             } else {
                 0
             };
@@ -4664,6 +5172,7 @@ pub fn run_due(
         .map(|delayed| delayed.order)
         .collect();
     let destroyed_before = step.out.destroyed.len();
+    let mut dropped_story_delayed = false;
     while step.runs < RUNS_PER_STEP {
         let Some(due) = step.state.next_due(view.now_ms) else {
             break;
@@ -4673,17 +5182,38 @@ pub fn run_due(
                 && step.out.destroyed[destroyed_before..].contains(&due.caller)
         };
         if step.gone(due.caller) && !due_before_destroyed() {
+            dropped_story_delayed |= !due.ai;
             continue;
         }
         step.run_delayed(&due);
     }
     step.advance();
     dialogue::advance(&mut step);
+    // QUIRKS.md Q-0767: if a destroyed caller dropped a non-AI delayed command
+    // (for example a cutscene NPC destroyed before its delayed `SetGlobalFadeIn`
+    // fired) and no conversations, transitions, or story work remain, lift any
+    // unlocked covering fade so the player is not stranded on a black screen.
+    if dropped_story_delayed
+        && !step.out.lost
+        && step.out.new_module.is_none()
+        && step.out.world_fade_in(view) == crate::snapshot::WorldFadeIn::Done
+        && step.state.talk.conversations.is_empty()
+        && step.state.talk.asked.is_empty()
+        && !step.story_work_pending()
+        && let Some(fade) = step.out.fade(view).filter(|fade| fade.out && !fade.locked)
+    {
+        step.out.fade = Some(fade.lifted(view.now_ms));
+        step.report.line(
+            "lifted orphaned fade after destroyed caller dropped delayed command".to_string(),
+        );
+    }
     pazaak::leaving_module(&mut step);
     pazaak::engaged_stop_watching(&mut step);
     step.levels();
     step.state.dress_changed(library.items(), view, step.out);
+    light_cutscene_sabers(view, step.state, step.out);
     step.summary_closed();
+    step.level_up_dlg();
     // A module a script started: the party leaves it as this step ends,
     // so its leaving's events run now, in the module they belong to.
     if step.out.new_module.is_some() {
@@ -4699,6 +5229,99 @@ pub fn run_due(
             state.galaxy.selected = Some(planet);
             state.pending.push(Pending::new(TRAVEL_SCRIPT, player));
         }
+    }
+}
+
+/// Whether a scripted animation played during a conversation or cutscene
+/// should ignite an equipped lightsaber: `ANIMATION_LOOPING_READY` (`19`),
+/// `ANIMATION_FIREFORGET_ACTIVATE` (`115`, used by `a_createpcsaber` and
+/// `a_atrisweapon` in `262tel`), and TSL's `animations.2da` lightsaber and
+/// melee combat, ready, wield, flourish, and saber-throw rows (`10_000 + row`
+/// or `20_000 + row`).
+fn lights_cutscene_saber(animation: u16) -> bool {
+    if matches!(animation, 19 | 115) {
+        return true;
+    }
+    let row = if (10_000..20_000).contains(&animation) {
+        animation - 10_000
+    } else if (20_000..30_000).contains(&animation) {
+        animation - 20_000
+    } else {
+        return false;
+    };
+    matches!(row, 69 | 71 | 94..=216 | 376..=378 | 386..=454)
+}
+
+/// Ignites an equipped lightsaber when a conversation or cutscene plays a
+/// lightsaber-activation, ready, flourish, or combat animation on a creature
+/// holding one (`a_createpcsaber` in `262tel`, lightsaber-form training
+/// cutscenes in mods like Expanded Jedi Training), unless the same step
+/// explicitly called `SetLightsaberPowered` for that creature.
+fn light_cutscene_sabers(view: &View, state: &State, out: &mut Out) {
+    let talking = !state.talk.conversations.is_empty() || state.has_pending_talk();
+    if !talking {
+        return;
+    }
+    let mut to_light: Vec<ObjectId> = Vec::new();
+    for change in &out.changes {
+        let (who, animation) = match *change {
+            Change::Animate {
+                who,
+                play: (animation, _),
+            }
+            | Change::KeepAnimating {
+                who,
+                play: (animation, _),
+            }
+            | Change::Gesture {
+                who,
+                play: (animation, _),
+                ..
+            } => (who, animation),
+            _ => continue,
+        };
+        if !lights_cutscene_saber(animation) || to_light.contains(&who) {
+            continue;
+        }
+        let explicit_power = out
+            .changes
+            .iter()
+            .any(|c| matches!(c, Change::SaberPower { who: target, .. } if *target == who));
+        if explicit_power {
+            continue;
+        }
+        let sheet = out
+            .changes
+            .iter()
+            .rev()
+            .find_map(|c| match c {
+                Change::Sheet { who: target, sheet } if *target == who => Some(*sheet),
+                _ => None,
+            })
+            .or_else(|| view.thing(who).and_then(|t| t.character).map(|c| c.worn))
+            .or_else(|| {
+                out.made
+                    .iter()
+                    .find(|m| m.id == who)
+                    .and_then(|m| m.facts.sheet)
+            });
+        let has_saber = sheet.is_some_and(|sheet| {
+            sheet
+                .weapons
+                .iter()
+                .flatten()
+                .any(|w| matches!(w.delivery, crate::combat::sheet::Delivery::Saber(_)))
+        });
+        if has_saber {
+            to_light.push(who);
+        }
+    }
+    for who in to_light {
+        out.changes.push(Change::SaberPower {
+            who,
+            on: true,
+            held: true,
+        });
     }
 }
 
@@ -4929,7 +5552,7 @@ fn puppet_joins(
 
 /// TSL: companion `npc` left the party, so the puppet with it leaves too,
 /// its creature fading away (the executable's `RemoveMember`).
-fn puppet_leaves(view: &View, state: &mut State, out: &mut Out, npc: u8) {
+fn puppet_leaves(view: &View, state: &mut State, out: &mut Out, npc: u8, book: &rules::RuleBook) {
     for puppet in state.party.puppets.values_mut() {
         if puppet.owner != Some(npc) || !puppet.joined {
             continue;
@@ -4939,7 +5562,8 @@ fn puppet_leaves(view: &View, state: &mut State, out: &mut Out, npc: u8) {
             && let Some(thing) = view.thing(who)
         {
             out.changes.push(Change::Leave { who });
-            out.changes.push(Change::fade_away(who, thing.kind));
+            out.changes
+                .push(Change::fade_away_with_rules(who, thing.kind, book));
         }
     }
 }

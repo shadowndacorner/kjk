@@ -98,6 +98,8 @@ pub struct Display {
     pub gamma: f32,
     /// The area's grass is drawn (`grass::option`).
     pub grass: bool,
+    /// Frame generation mode (`frame_gen`).
+    pub frame_gen: crate::frame_gen::FrameGenMode,
 }
 
 impl Default for Display {
@@ -111,6 +113,7 @@ impl Default for Display {
             sharpening: crate::sharpen::MEDIUM,
             gamma: 1.0,
             grass: true,
+            frame_gen: crate::frame_gen::FrameGenMode::Off,
         }
     }
 }
@@ -304,7 +307,7 @@ impl Plugin for DisplayPlugin {
         app.init_resource::<Display>()
             .init_resource::<Trial>()
             .init_resource::<ScreenModes>()
-            .add_systems(Update, (alt_enter, offer))
+            .add_systems(Update, (alt_enter, offer, area_has))
             .add_systems(
                 PostUpdate,
                 cameras_in_step.before(bevy::camera::CameraUpdateSystems),
@@ -366,6 +369,35 @@ fn paced_rate(display: &Display, resting: bool, ceilings: bool) -> Option<u32> {
     play
 }
 
+/// Effective real-frame pacer target when `fg_generating` is active: halves
+/// the play ceiling so the player's `frame_limit` (and `PLAY_CEILING`) caps
+/// **presented** output frames rather than real frames alone.
+pub fn paced_rate_for_fg(
+    display: &Display,
+    resting: bool,
+    ceilings: bool,
+    fg_generating: bool,
+) -> Option<u32> {
+    let base = paced_rate(display, resting, ceilings)?;
+    if fg_generating && !resting {
+        Some(base.div_ceil(2).max(1))
+    } else {
+        Some(base)
+    }
+}
+
+/// The most frames a second `pace` lets the game draw in this run, as the
+/// bug report tells them: in play, then while a screen is open or the window
+/// is in the background. None means no limit. `window` says whether the run has a
+/// window, since the ceilings apply only then.
+pub(crate) fn paced_rates(display: &Display, window: bool) -> (Option<u32>, Option<u32>) {
+    let ceilings = window && !uncapped();
+    (
+        paced_rate(display, false, ceilings),
+        paced_rate(display, true, ceilings),
+    )
+}
+
 /// Holds each frame until its time while a frame rate is due (`paced_rate`),
 /// so the GPU and CPU rest between frames. It runs in every frame the app
 /// runs, a menu's too. The ceilings apply only to a game with a window.
@@ -377,6 +409,7 @@ fn pace(
     display: Res<Display>,
     windows: Query<&Window, With<PrimaryWindow>>,
     screens: Option<Res<crate::ui_view::UiOpen>>,
+    fg_status: Option<Res<crate::frame_gen::FrameGenStatus>>,
     mut ceilings: Local<Option<bool>>,
     mut next: Local<Option<Instant>>,
 ) {
@@ -384,7 +417,10 @@ fn pace(
     let resting =
         window.is_some_and(|window| !window.focused) || screens.is_some_and(|open| open.0);
     let ceilings = window.is_some() && *ceilings.get_or_insert_with(|| !uncapped());
-    let Some(fps) = paced_rate(&display, resting, ceilings) else {
+    let fg_generating = fg_status
+        .as_deref()
+        .is_some_and(crate::frame_gen::FrameGenStatus::is_actively_generating);
+    let Some(fps) = paced_rate_for_fg(&display, resting, ceilings, fg_generating) else {
         *next = None;
         return;
     };
@@ -1101,7 +1137,7 @@ fn screen<'a>(
 }
 
 /// `screen`, with its entity.
-fn screen_entity<'a>(
+pub(crate) fn screen_entity<'a>(
     window: Option<&OnMonitor>,
     monitors: &'a Query<(Entity, &Monitor, Has<PrimaryMonitor>)>,
 ) -> Option<(Entity, &'a Monitor)> {
@@ -1130,7 +1166,7 @@ fn modes(monitor: &Monitor) -> Vec<UVec2> {
 /// What the resolution page offers: windows that fit the screen (with
 /// room for a title bar), the largest first; borderless; the screen's
 /// own modes where `exclusive`. The one `window` is shown as now is marked.
-fn choices(monitor: &Monitor, window: &Window, exclusive: bool) -> Vec<DisplayChoice> {
+pub(crate) fn choices(monitor: &Monitor, window: &Window, exclusive: bool) -> Vec<DisplayChoice> {
     let full = UVec2::new(monitor.physical_width, monitor.physical_height);
     let (shown, now) = match window.mode {
         WindowMode::Windowed => (DisplayMode::Window, Some(window.resolution.physical_size())),
@@ -1162,7 +1198,55 @@ fn choices(monitor: &Monitor, window: &Window, exclusive: bool) -> Vec<DisplayCh
     let fullscreen = own
         .into_iter()
         .map(|size| choice(DisplayMode::Fullscreen, Some(size)));
-    windows.chain([borderless]).chain(fullscreen).collect()
+    // A window of a size the list does not have, made so by hand, is
+    // offered too, as the one in use.
+    let own_size = (shown == DisplayMode::Window)
+        .then_some(now)
+        .flatten()
+        .filter(|size| !WINDOWS.contains(&(size.x, size.y)))
+        .map(|size| choice(DisplayMode::Window, Some(size)));
+    own_size
+        .into_iter()
+        .chain(windows)
+        .chain([borderless])
+        .chain(fullscreen)
+        .collect()
+}
+
+/// The one choice of a run with no window: a window as large as the frame
+/// it draws.
+fn headless_choice(frame: (f32, f32)) -> DisplayChoice {
+    let size = UVec2::new(frame.0.round() as u32, frame.1.round() as u32);
+    DisplayChoice {
+        mode: DisplayMode::Window.name().into(),
+        size: size_name(size),
+        label: label(DisplayMode::Window, Some(size)),
+        current: true,
+    }
+}
+
+/// Whether the area being played has water that Modern Water draws and
+/// grass, for the graphics menu's descriptions. Nothing outside an area.
+/// It is looked at only while a screen is open, as nothing else reads it.
+fn area_has(
+    ui: Option<ResMut<Ui>>,
+    scene: Option<Res<crate::scene::SceneContent>>,
+    materials: Option<Res<crate::scene::AnimatedMaterials>>,
+) {
+    let Some(mut ui) = ui.filter(|ui| ui.stack.is_open()) else {
+        return;
+    };
+    let has = scene.map(|scene| ui::vm::AreaHas {
+        water: materials.is_some_and(|materials| materials.has_modern_water()),
+        grass: scene
+            .0
+            .grass
+            .as_ref()
+            .is_some_and(|grass| !grass.patches.is_empty()),
+    });
+    if ui.vm.area_has != has {
+        ui.vm.area_has = has;
+    }
 }
 
 /// The resolution page's choices, for the screen the window is on now. Also
@@ -1197,6 +1281,16 @@ fn offer(
         ui.vm.antialias = crate::temporal::offered(dlss);
     }
     let Ok((window, on)) = windows.single() else {
+        let frame = crate::ui_view::frame_size(&ui);
+        if frame.0 > 0.0
+            && ui
+                .vm
+                .displays
+                .first()
+                .is_none_or(|first| *first != headless_choice(frame))
+        {
+            ui.vm.displays = vec![headless_choice(frame)];
+        }
         return;
     };
     let offered = screen(on, &monitors)

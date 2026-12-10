@@ -6,6 +6,8 @@ mod bark;
 mod block_reticle;
 mod chargen;
 mod clicks;
+mod components;
+mod console;
 mod debug_character;
 mod dialog;
 mod draw;
@@ -14,19 +16,24 @@ mod formats;
 mod galaxy;
 mod hitmarker;
 mod hud;
+mod layout_files;
 mod lobby;
 mod map_page;
 mod menus;
 mod minimap;
+mod own_fields;
 mod paint;
 mod party;
 mod pazaak;
+mod portraits;
 mod reticle;
 mod sizing;
 mod stack;
 mod status_summary;
 mod text;
 mod transition;
+mod tree;
+mod virtual_screen;
 mod vm_screens;
 mod wheel;
 
@@ -57,9 +64,13 @@ fn near(a: f32, b: f32) -> bool {
 pub fn all() -> Vec<Check> {
     let mut checks = formats::layouts();
     checks.extend(formats::fonts());
+    checks.extend(layout_files::all());
+    checks.extend(own_fields::all());
     checks.extend(draw::rasters());
     checks.extend(paint::all());
     checks.extend(paint::toggle_pictures());
+    checks.extend(paint::whole_lines());
+    checks.extend(tree::all());
     checks.extend(stack::all());
     checks.extend(stack::mod_layouts());
     checks.extend(stack::menu_widths());
@@ -73,8 +84,10 @@ pub fn all() -> Vec<Check> {
     checks.extend(menus::new_or_load());
     checks.extend(menus::campaign());
     checks.extend(menus::saves());
+    checks.extend(menus::save_cheats());
     checks.extend(chargen::all());
     checks.extend(clicks::all());
+    checks.extend(virtual_screen::all());
     checks.extend(vm_screens::all());
     checks.extend(hud::all());
     checks.extend(reticle::all());
@@ -87,9 +100,11 @@ pub fn all() -> Vec<Check> {
     checks.extend(floaty::all());
     checks.extend(status_summary::all());
     checks.extend(dialog::all());
+    checks.extend(console::all());
     checks.extend(debug_character::all());
     checks.extend(galaxy::all());
     checks.extend(party::all());
+    checks.extend(portraits::all());
     checks.extend(lobby::all());
     checks.extend(pazaak::all());
     checks.extend(menus::in_game());
@@ -102,8 +117,25 @@ pub fn all() -> Vec<Check> {
     checks.extend(menus::key_names());
     checks.extend(menus::pad_menus());
     checks.extend(menus::pad_saves());
-    checks.push(check("pad_icons", crate::icons::probe()));
+    for (name, probe) in crate::icons::MADE.iter().filter_map(|family| family.probe) {
+        checks.push(check(name, probe()));
+    }
+    checks.extend(components::slider());
     checks.extend(menus::display_options());
+    checks.extend(menus::graphics_flow());
+    checks.extend(menus::graphics_keeps_tab());
+    checks.extend(menus::graphics_sliders_on_line());
+    checks.extend(menus::graphics_stray_input());
+    checks.extend(menus::graphics_in_conversation());
+    checks.extend(menus::graphics_words_shown());
+    checks.extend(menus::graphics_datapad_grid());
+    checks.extend(menus::graphics_arrow_reach());
+    checks.extend(menus::graphics_staged_display());
+    checks.push(check(
+        "datapad_cache",
+        crate::components::datapad::cache_probe(),
+    ));
+    checks.extend(menus::datapad_one_body());
     checks.extend(menus::interface_options());
     checks.extend(menus::saber_options());
     checks.extend(menus::option_list_rows());

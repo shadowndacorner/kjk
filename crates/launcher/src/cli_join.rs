@@ -51,6 +51,9 @@ pub(crate) struct JoinArgs {
     /// Headless bot duration in seconds (used with `--headless`)
     #[arg(long)]
     seconds: Option<u64>,
+    /// Virtual mod-staging and runtime rulebook profile (`profiles/<name>.toml`)
+    #[arg(long)]
+    profile: Option<std::path::PathBuf>,
 }
 
 fn parse_lobby_script(text: &str) -> Result<kjk_game::lobby_guest::Script, String> {
@@ -74,6 +77,10 @@ pub(crate) fn run(args: JoinArgs, size: (u32, u32)) -> ExitCode {
     if let Some(script) = args.lobby_script {
         kjk_game::lobby_guest::script(script);
     }
+    let profile = match crate::cli_profile::load_flag(args.profile.as_deref()) {
+        Ok(loaded) => loaded,
+        Err(code) => return code,
+    };
     if args.headless
         && args.cmds.is_none()
         && args.lobby_script.is_none()
@@ -86,6 +93,7 @@ pub(crate) fn run(args: JoinArgs, size: (u32, u32)) -> ExitCode {
             conditions,
             bots: args.bots.max(1),
             seconds: args.seconds.unwrap_or(60),
+            profile,
         });
     }
     // Only a player's game keeps its seat's token for the next start.
@@ -102,6 +110,7 @@ pub(crate) fn run(args: JoinArgs, size: (u32, u32)) -> ExitCode {
         remember: player.0,
         // The log has it; stdout says only the end (`hashed … files`).
         status: &|_| {},
+        profile,
     };
     // The host's module is known once it answers: the screen shows none.
     launch(

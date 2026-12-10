@@ -57,8 +57,12 @@ pub const MAGIC: [u8; 4] = *b"KJKN";
 /// host may open that page for a seat (`Screen::DebugTerminal`). 13: save
 /// copies use 16 KiB parts, transport hardens 64-bit acks/MTU, frames use
 /// LZ4 hot/cold encoding, and seats send conversation picks reliably as
-/// `Action::DialogPick` (wire tag 74).
-pub const PROTOCOL_VERSION: u16 = 13;
+/// `Action::DialogPick` (wire tag 74). 14: a seat may send console cheat
+/// orders (`Action::Cheat`, wire tag 75), and the lobby says who may cheat
+/// (`Lobby::cheats`). 15: reserved for pull request 883 (Multi-PC co-op).
+/// 16: Phase 2B mod input bits (`Command::extra`), mod actions
+/// (`Action::Mod`, tag 81), and synced mod component snapshot parts.
+pub const PROTOCOL_VERSION: u16 = 16;
 /// The protocol generation in every session packet's kind byte (high
 /// nibble). Never 4: see the module docs.
 pub const GENERATION: u8 = 1;
@@ -85,7 +89,7 @@ pub const MAX_GAMES: usize = 4;
 /// The most groups per game in a `Credentials`, and in a
 /// `Refusal::GameData`.
 pub const MAX_GROUPS: usize = 8;
-/// The name of the game entry that carries `StanceSets::digest` in
+/// The name of the game entry that carries `StanceSets::base_digest` in
 /// `Credentials::games`. It has no groups.
 pub const STANCE_GAME: &str = "movie-duels-stances";
 /// The most stance sets a `Refusal::Stances` names.
@@ -729,6 +733,26 @@ impl Credentials {
         Ok(())
     }
 
+    /// Removes the group list of the game with the most groups, so a
+    /// `Connect` that is too long for one datagram can fit. The game's
+    /// digest stays, so the host still refuses data that differs. Its
+    /// refusal only stops naming the groups that differ. Returns false
+    /// when no game has groups left to remove.
+    pub fn drop_largest_groups(&mut self) -> bool {
+        let largest = self
+            .games
+            .iter_mut()
+            .filter(|game| !game.groups.is_empty())
+            .max_by_key(|game| game.groups.len());
+        match largest {
+            Some(game) => {
+                game.groups.clear();
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Reads credentials, refusing anything over the limits.
     pub fn decode(input: &mut Reader<'_>) -> Result<Credentials, WireError> {
         let build = input.text("build")?;
@@ -784,6 +808,9 @@ impl Credentials {
             let theirs = here.games.iter().find(|other| other.game == game.game);
             let differ = match theirs {
                 Some(theirs) if theirs.digest == game.digest => continue,
+                // The client removed its groups to fit one datagram
+                // (`drop_largest_groups`), so there is nothing to compare.
+                Some(theirs) if theirs.groups.is_empty() => Vec::new(),
                 Some(theirs) => {
                     let mut names: Vec<String> = game
                         .groups
@@ -1066,14 +1093,20 @@ impl fmt::Display for Refusal {
                 write!(f, "the host runs build {host}, this is build {here}")
             }
             Refusal::GameData { game, groups } => {
-                // A group is a folder, a file at the data's root, or a
-                // Steam Workshop item (`workshop/<id>`, the items past the
-                // groups a handshake carries in `workshop/later`).
+                // A group is a folder, a file at the data's root, a Steam
+                // Workshop item (`workshop/<id>`, the items past the groups
+                // a handshake carries in `workshop/later`), the mod profile
+                // (`profile`), the WASM modules of the profile's mods
+                // (`wasm`), or the folders that did not fit in the groups
+                // (`more/data`).
                 let named: Vec<String> = groups
                     .iter()
                     .map(|group| match group.strip_prefix("workshop/") {
                         Some("later") => "later Steam Workshop items".to_string(),
                         Some(id) => format!("Steam Workshop item {id}"),
+                        None if group == "wasm" => "WASM code of the profile's mods".to_string(),
+                        None if group == "more/data" => "other game data".to_string(),
+                        None if group == "profile" => "mod profile".to_string(),
                         None if group.contains('.') => group.clone(),
                         None => format!("{group} folder"),
                     })

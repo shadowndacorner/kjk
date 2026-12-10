@@ -205,6 +205,10 @@ pub(crate) enum Verb {
         /// the lamps' set. It implies --placeables
         #[arg(long)]
         placeable_light: bool,
+        /// Minimum linear radiance floor in deep crevices for set `b` `.klm`
+        /// lightmaps (0.0 leaves areas dark where 3-bounce GI reaches zero)
+        #[arg(long, default_value_t = 0.0)]
+        ambient_floor: f32,
         /// Bake nothing. Print the fingerprint of each of the module's
         /// areas in the game files as they are now: the format, and the
         /// digests of the rooms and of the placeables. The game compares it
@@ -349,6 +353,13 @@ pub(crate) enum Verb {
         /// follow
         #[arg(long)]
         build: Option<std::path::PathBuf>,
+        /// Play the route in a 2-seat co-op session over simulated network
+        /// conditions (`playthrough::coop`), Seat 0 and Seat 1 taking turns
+        #[arg(long, conflicts_with = "droids")]
+        coop: bool,
+        /// Network conditions between host and guest under `--coop`
+        #[arg(long, default_value = crate::playthrough::coop::DEFAULT_NETEM)]
+        coop_netem: String,
     },
     /// A game's routes (`data/routes/<game>/`) played through as the chain
     /// they make, each from the checkpoint its header names, the branches
@@ -404,6 +415,13 @@ pub(crate) enum Verb {
         /// against the last plain chain's, listed for review
         #[arg(long, value_parser = ["chaos"])]
         droids: Option<String>,
+        /// Play every route in a 2-seat co-op session (`--coop-netem`),
+        /// keeping checkpoints under `kjk-artifacts/checkpoints/<game>-coop/`
+        #[arg(long, conflicts_with = "droids")]
+        coop: bool,
+        /// Network conditions between host and guest under `--coop`
+        #[arg(long, default_value = crate::playthrough::coop::DEFAULT_NETEM)]
+        coop_netem: String,
     },
     /// Conversations: a module's DLGs, and conversations run headless
     Dialogue {
@@ -451,7 +469,8 @@ pub(crate) enum Verb {
         /// and `enhanced` for the Lighting setting. `effects-high` and
         /// `effects-low` set the Effects Quality setting alone. `ao-off`
         /// and `ao-on` set Ambient Occlusion alone, over TAA and Enhanced
-        /// lighting. `taa`,
+        /// lighting. `cloth-off`, `cloth-low`, `cloth-medium` and
+        /// `cloth-high` set Cloth Physics alone. `taa`,
         /// `taa-quality`, `taa-balanced`, `taa-performance`,
         /// `taa-ultra-performance` and `dlss-performance` set the
         /// anti-aliasing alone. `taa-sharpen-off` is `taa` with the
@@ -641,6 +660,7 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
             skylights,
             placeables,
             placeable_light,
+            ambient_floor,
             fingerprint,
             stamp,
             out,
@@ -709,6 +729,7 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
                     .collect(),
                 placeables: placeables || placeable_light,
                 placeable_light,
+                ambient_floor,
             };
             detail_bake::run(&discover(), &module, game.as_deref(), &lights, &options, &out)
         }
@@ -787,8 +808,60 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
                 size.unwrap_or((1280, 960)),
                 (out, file.as_deref()),
             ),
-            GuiVerb::Sweep { game } => gui_verbs::sweep(&discover(), game.as_deref()),
+            GuiVerb::Sweep { game, out } => gui_verbs::sweep(&discover(), game.as_deref(), out),
             GuiVerb::Sheet { game, out } => gui_verbs::sheet(&discover(), &game, out),
+            GuiVerb::Monkey {
+                game,
+                first,
+                seeds,
+                steps,
+            } => gui_monkey::monkey(&discover(), &game, first, seeds, steps),
+            GuiVerb::Catalogue {
+                story,
+                at,
+                game,
+                cmds,
+                headless,
+            } => match gui_catalogue::start(story.as_deref(), &at, game.as_deref()) {
+                Ok(start) => play(
+                    cmds.as_deref().unwrap_or(""),
+                    headless,
+                    size.unwrap_or(scene::HEADLESS_SIZE),
+                    runtime::Scene::Catalogue(Box::new(start)),
+                ),
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::from(2)
+                }
+            },
+            GuiVerb::Census { out } => gui_catalogue::census(&discover(), out),
+            GuiVerb::Captures { rewrite } => gui_catalogue::captures(&discover(), rewrite),
+            GuiVerb::Fonts { game } => gui_catalogue::fonts(&discover(), game.as_deref()),
+            GuiVerb::LayoutText { game, name } => {
+                gui_catalogue::layout_text(&discover(), &game, &name)
+            }
+            GuiVerb::List { json } => gui_catalogue::list(json),
+            GuiVerb::Show { module } => gui_catalogue::show(&module),
+            GuiVerb::Story {
+                module,
+                story,
+                at,
+                input,
+                game,
+                out,
+                watch,
+            } => gui_catalogue::story(
+                &discover(),
+                &gui_catalogue::Choice {
+                    module: &module,
+                    story: story.as_deref(),
+                    size: at,
+                    input,
+                    game,
+                },
+                out,
+                watch,
+            ),
         },
         Verb::Sim { verb } => sim(verb, size.unwrap_or(scene::HEADLESS_SIZE)),
         Verb::Playthrough {
@@ -813,7 +886,13 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
             save_to,
             droids,
             build,
+            coop,
+            coop_netem,
         } => {
+            if coop && let Err(error) = net::netem::Conditions::parse(&coop_netem) {
+                eprintln!("--coop-netem: {error}");
+                return ExitCode::from(2);
+            }
             let build = match build.as_deref().map(std::fs::read_to_string).transpose() {
                 Ok(build) => build,
                 Err(error) => {
@@ -865,6 +944,8 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
                         save_to,
                         droids: droids.is_some(),
                         build,
+                        coop,
+                        coop_netem,
                     },
                 ),
                 Err(error) => {
@@ -887,26 +968,36 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
             dry_run,
             saves,
             droids,
-        } => chain::run(
-            &discover(),
-            &chain::Options {
-                game,
-                routes,
-                alone,
-                jobs: jobs.unwrap_or_else(|| {
-                    std::thread::available_parallelism().map_or(2, |cores| cores.get() / 2)
-                }),
-                fail_fast: blocks.fail_fast(),
-                goal_seconds,
-                mighty,
-                skills,
-                bare,
-                cache: !no_cache,
-                dry_run,
-                saves,
-                droids: droids.is_some(),
-            },
-        ),
+            coop,
+            coop_netem,
+        } => {
+            if coop && let Err(error) = net::netem::Conditions::parse(&coop_netem) {
+                eprintln!("--coop-netem: {error}");
+                return ExitCode::from(2);
+            }
+            chain::run(
+                &discover(),
+                &chain::Options {
+                    game,
+                    routes,
+                    alone,
+                    jobs: jobs.unwrap_or_else(|| {
+                        std::thread::available_parallelism().map_or(2, |cores| cores.get() / 2)
+                    }),
+                    fail_fast: blocks.fail_fast(),
+                    goal_seconds,
+                    mighty,
+                    skills,
+                    bare,
+                    cache: !no_cache,
+                    dry_run,
+                    saves,
+                    droids: droids.is_some(),
+                    coop,
+                    coop_netem,
+                },
+            )
+        }
         Verb::Dialogue { verb } => match verb {
             DialogueVerb::Show {
                 game,
@@ -948,6 +1039,7 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
                         made,
                         party,
                         read_ms: 0,
+                        placed_party: Vec::new(),
                     },
                 )
             }
@@ -957,10 +1049,16 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
             DialogueVerb::Motion { game, modules } => {
                 crate::motion::sweep(&discover(), &game, &modules)
             }
+            DialogueVerb::Moves { game, modules } => {
+                crate::nav_scorecard::moves(&discover(), &game, &modules)
+            }
             DialogueVerb::Check {
                 game,
                 modules,
                 jobs,
+                positions,
+                scorecard,
+                compare,
                 report,
             } => scene_check::check(
                 &discover(),
@@ -969,6 +1067,9 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
                 jobs.unwrap_or_else(|| {
                     std::thread::available_parallelism().map_or(4, |n| (n.get() / 2).max(1))
                 }),
+                positions,
+                scorecard.as_deref(),
+                compare.as_deref(),
                 report.as_deref(),
             ),
         },
@@ -1255,6 +1356,7 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
                 duel_lag_verbs::duel_lag(&discover(), seconds, seeds)
             }
             CombatVerb::Balance(options) => balance_verbs::balance(&discover(), &options),
+            CombatVerb::Bosses { verb } => boss_verbs::bosses(&discover(), &verb),
         },
         Verb::Net { verb } => match verb {
             NetVerb::Probes => net_verbs::probes(),
@@ -1294,6 +1396,21 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
 pub(crate) enum GuiVerb {
     /// The UI's checks on layouts, fonts and screens built here.
     Probes,
+    /// Random input to the graphics menu on a game's own data, from fixed
+    /// seeds, with the rules of its flow checked after every step
+    Monkey {
+        /// k1 or tsl
+        game: String,
+        /// The first seed
+        #[arg(long, default_value_t = 1)]
+        first: u64,
+        /// How many seeds, one run each
+        #[arg(long, default_value_t = 1)]
+        seeds: u64,
+        /// Steps in each run
+        #[arg(long, default_value_t = 1000)]
+        steps: usize,
+    },
     /// Draw a layout as the game would, every control at rest.
     Render {
         /// k1 or tsl
@@ -1314,9 +1431,9 @@ pub(crate) enum GuiVerb {
         game: String,
         /// The screen, as play opens it (`chargen:solo`, `options`, ...)
         name: String,
-        /// Steps in turn, each `press TAG`, `set KEY VALUE` (a setting, as `display.grass true`), `type TEXT`, `scroll N` (wheel notches down where the pointer is, the window middle at first), `point X Y` (the pointer moved to that pixel of the frame, which hovers what is there), `key MOVE` (`Down`, `Activate`, `NextTab`: a screen move, after which the focus is printed), `raw NAME` (a key, mouse button or pad chord pressed: `KeyZ`, `MouseBack`, `Pad:LB+South`), `pad KIND` (`xbox`, `playstation`, `nintendo`, `deck`), `session RULES` (a session running under `ja` or `mda`), `stands FOLDER` (the character page's member standing in that skeleton's stance set, as `_humanoid_obi`), `pazaak turn N` or `pazaak played N` (on `pazaak_game`: whose turn it is, 0 the player's, or a hand card played away) or `level CLASS N` (the member a level N character of that classes.2da row with the experience for the next level, so `levelup` opens on level N + 1)
+        /// Steps in turn, each `press TAG`, `row TAG N` (a click on row N of a list, from 0), `set KEY VALUE` (a setting, as `display.grass true`), `type TEXT`, `scroll N` (wheel notches down where the pointer is, the window middle at first), `point X Y` (the pointer moved to that pixel of the frame, which hovers what is there), `hover TAG` (the pointer moved onto the middle of that control), `key MOVE` (`Down`, `Activate`, `NextTab`: a screen move, after which the focus is printed), `raw NAME` (a key, mouse button or pad chord pressed: `KeyZ`, `MouseBack`, `Pad:LB+South`), `pad KIND` (`xbox`, `playstation`, `nintendo`, `deck`), `session RULES` (a session running under `ja` or `mda`), `stands FOLDER` (the character page's member standing in that skeleton's stance set, as `_humanoid_obi`), `pazaak turn N` or `pazaak played N` (on `pazaak_game`: whose turn it is, 0 the main character's, or a hand card played away), `level CLASS N` (the member a level N character of that classes.2da row with the experience for the next level, so `levelup` opens on level N + 1), or one of the others a wrong step lists
         #[arg(long = "step")]
-        steps: Vec<String>,
+        steps: Vec<ui::catalogue::Step>,
         /// Output folder; defaults to kjk-artifacts/gui/<game>
         #[arg(long)]
         out: Option<std::path::PathBuf>,
@@ -1332,6 +1449,98 @@ pub(crate) enum GuiVerb {
     Sweep {
         /// k1 or tsl; both by default
         game: Option<String>,
+        /// Also draw every layout at rest into this folder, one PNG and one
+        /// control tree (JSON) each, under a folder for each game
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
+    /// The UI catalogue: every screen module, its status and its stories
+    /// (data/ui/stories)
+    List {
+        /// The modules, stories, sizes and inputs as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// One module's notes and its stories with their steps
+    Show {
+        /// The screen module, as `options` or `pages`
+        module: String,
+    },
+    /// Draw a module's stories, a PNG and a control tree each, at the
+    /// catalogue's sizes and inputs
+    Story {
+        /// The screen module, as `options` or `pages`
+        module: String,
+        /// One story, by name or slug; all by default
+        story: Option<String>,
+        /// One size (`deck`, `1080p`, `4k`, `4x3`,
+        /// `ultrawide`); all five by default. It is not called `size`, which
+        /// is the headless frame size every verb takes.
+        #[arg(long)]
+        at: Option<ui::catalogue::Size>,
+        /// `pad` or `mouse`; both by default
+        #[arg(long)]
+        input: Option<ui::catalogue::Input>,
+        /// k1 or tsl; each the story names by default
+        #[arg(long, value_parser = ui::catalogue::game)]
+        game: Option<Game>,
+        /// Output folder; defaults to kjk-artifacts/gui/catalogue
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+        /// Keep running, and draw the stories again each time their story
+        /// file, a layout file, a capture or the design tokens change
+        #[arg(long)]
+        watch: bool,
+    },
+    /// Check that no capture of play (data/ui/captures) holds the game's
+    /// words, against the talk table of each game installed
+    Captures {
+        /// Write each capture again first, keeping only what a capture
+        /// keeps today and naming its game's lines
+        #[arg(long)]
+        rewrite: bool,
+    },
+    /// The UI catalogue in the game: a story's screen opened live on a
+    /// virtual screen of one of the five sizes
+    Catalogue {
+        /// The story, as `options/At rest`: its screen module, a slash, and
+        /// its name or slug. The first story by default
+        #[arg(long)]
+        story: Option<String>,
+        /// The size it opens at (`deck`, `1080p`, `4k`, `4x3`, `ultrawide`)
+        #[arg(long, default_value = "1080p")]
+        at: String,
+        /// k1 or tsl; the first game the story names by default
+        #[arg(long)]
+        game: Option<String>,
+        /// Commands to run, e.g. 'wait 30f; screenshot first; quit'
+        #[arg(long)]
+        cmds: Option<String>,
+        /// Run without a window, rendering into an off-screen image
+        #[arg(long)]
+        headless: bool,
+    },
+    /// Count what the layouts of each install use (fonts, colours, border
+    /// textures, control kinds) into data/ui/census.json
+    Census {
+        /// Output file; defaults to the repository's data/ui/census.json
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
+    /// Every font of each install (or one): its sheets, their glyphs'
+    /// height, the design tokens and layouts that use it, and whether it
+    /// draws
+    Fonts {
+        /// k1 or tsl; both by default
+        game: Option<String>,
+    },
+    /// Write a KOTOR layout out as the text of a kjk layout file, to copy
+    /// its controls from (docs/UI-LAYOUTS.md, "Layout files")
+    LayoutText {
+        /// k1 or tsl
+        game: String,
+        /// The layout, without `.gui`, as a screen names it (`optionsmain`)
+        name: String,
     },
     /// Every layout of an install on one contact sheet.
     Sheet {
@@ -1757,6 +1966,13 @@ pub(crate) enum CombatVerb {
     /// to kill, swings, hits, blocks by kind, reactions, kicks, locks and
     /// meters per matchup and rules, and every fight in `facts.json`
     Balance(balance_verbs::Options),
+    /// The boss fight benchmarks (`data/benchmarks/bosses`): the document
+    /// of their parties, each boss staged against its party, and the Force
+    /// measurement of the rebalance plan's step 0
+    Bosses {
+        #[command(subcommand)]
+        verb: boss_verbs::BossVerb,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1873,6 +2089,14 @@ pub(crate) enum DialogueVerb {
         game: String,
         modules: Vec<String>,
     },
+    /// Static inventory of scripted move (`ActionMoveTo*`,
+    /// `ActionForceMoveTo*`) and jump (`ActionJumpTo*`, `JumpTo*`) call sites
+    /// across module scripts and dialogues
+    Moves {
+        /// k1 or tsl
+        game: String,
+        modules: Vec<String>,
+    },
     /// Every conversation of a game's modules (K1's or TSL's) played headless (the sweep's
     /// runs, then one for each object's conversation they did not reach),
     /// each line checked: animations resolve, voices are heard, shots
@@ -1889,6 +2113,16 @@ pub(crate) enum DialogueVerb {
         /// by default
         #[arg(long)]
         jobs: Option<usize>,
+        /// Replay each conversation from N deterministic party start positions
+        /// (1 = default start only)
+        #[arg(long, default_value_t = 1)]
+        positions: usize,
+        /// Write the per-module navigation scorecard JSON to this path
+        #[arg(long)]
+        scorecard: Option<std::path::PathBuf>,
+        /// Compare the navigation scorecard against a previous scorecard JSON
+        #[arg(long)]
+        compare: Option<std::path::PathBuf>,
         /// Check the one module here and write its JSON to this file (the
         /// children's part)
         #[arg(long, hide = true)]
@@ -2269,7 +2503,28 @@ pub(crate) enum SimVerb {
         world: SimWorldArgs,
     },
     /// Play a recording back and check it reaches the hashes it recorded.
-    Replay { file: std::path::PathBuf },
+    Replay {
+        file: std::path::PathBuf,
+        /// The mod profile (`profiles/<name>.toml`) the recording was made
+        /// with. A recording made with a profile replays only with a profile
+        /// of the same digest.
+        #[arg(long)]
+        profile: Option<std::path::PathBuf>,
+        /// Write the snapshot's bytes at every checkpoint, after every module
+        /// install, and at the end into this folder, for the converted replay
+        /// corpus check (`docs/EQUIVALENCE.md`).
+        #[arg(long)]
+        keep_checkpoints: Option<std::path::PathBuf>,
+        /// With `--keep-checkpoints`, keep every Nth periodic tick checkpoint
+        /// (module installs and the end are always kept).
+        #[arg(long, default_value_t = 1)]
+        keep_every: usize,
+        /// Decode an older recording with the converting reader and compare
+        /// `Snapshot::first_party_hash` against converted checkpoint snapshots
+        /// in this folder (`docs/EQUIVALENCE.md`).
+        #[arg(long)]
+        converted: Option<std::path::PathBuf>,
+    },
     /// Step scripted commands, save, and print the hash a load must reach.
     Save {
         file: std::path::PathBuf,
@@ -2315,6 +2570,16 @@ pub(crate) enum SimVerb {
         /// Sim time per measurement, seconds
         #[arg(long, default_value_t = 10)]
         seconds: u64,
+        /// Measurements of each cell, each with a fresh world; the table
+        /// shows the median of each figure
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..))]
+        rounds: u32,
+        /// Also time Sith Bleed's lightsaber scene with no hooks, the
+        /// native hook and the mod's WASM module, in this many runs of at
+        /// least 1 (needs a KOTOR 2 install and the Rust target
+        /// wasm32-unknown-unknown)
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        sith_bleed: Option<u32>,
     },
     /// The sim's skeleton against the renderer's Ghoul2 player over saber
     /// moves (hand bolt, blade tip), its determinism hash, and a bolt's
@@ -2334,6 +2599,11 @@ pub(crate) enum SimVerb {
         /// Play this recording instead of live input
         #[arg(long)]
         replay: Option<std::path::PathBuf>,
+        /// The mod profile (`profiles/<name>.toml`) the recording or session
+        /// uses. A recording made with a profile replays only with a profile
+        /// of the same digest.
+        #[arg(long)]
+        profile: Option<std::path::PathBuf>,
         #[command(flatten)]
         world: SimWorldArgs,
         /// Commands to run, e.g. 'wait 5s; dump; screenshot; quit'
@@ -2461,7 +2731,23 @@ fn sim(verb: SimVerb, size: (u32, u32)) -> ExitCode {
             world,
         } => sim_verbs::determinism(&world.setup(), ticks, expect.as_deref()),
         SimVerb::Record { file, ticks, world } => sim_verbs::record(&world.setup(), ticks, &file),
-        SimVerb::Replay { file } => sim_verbs::replay(&discover(), &file),
+        SimVerb::Replay {
+            file,
+            profile,
+            keep_checkpoints,
+            keep_every,
+            converted,
+        } => match crate::cli_profile::load_flag(profile.as_deref()) {
+            Ok(profile) => sim_verbs::replay(
+                &discover(),
+                &file,
+                profile,
+                keep_checkpoints.as_deref(),
+                keep_every,
+                converted.as_deref(),
+            ),
+            Err(code) => code,
+        },
         SimVerb::Save {
             file,
             ticks,
@@ -2478,6 +2764,8 @@ fn sim(verb: SimVerb, size: (u32, u32)) -> ExitCode {
             hz,
             entities,
             seconds,
+            rounds,
+            sith_bleed,
         } => {
             let rates: Option<Vec<sim::TickRate>> = hz
                 .split(',')
@@ -2487,11 +2775,30 @@ fn sim(verb: SimVerb, size: (u32, u32)) -> ExitCode {
                 .split(',')
                 .map(|part| part.trim().parse().ok())
                 .collect();
-            match (rates, counts) {
-                (Some(rates), Some(counts)) => sim_verbs::rates(&rates, &counts, seconds, 7),
+            let code = match (rates, counts) {
+                (Some(rates), Some(counts)) => sim_verbs::rates(
+                    &rates,
+                    &counts,
+                    sim_verbs::Measure {
+                        seconds,
+                        rounds,
+                        pilot_seed: 7,
+                    },
+                ),
                 _ => {
                     eprintln!("--hz and --entities take comma-separated numbers");
-                    ExitCode::from(2)
+                    return ExitCode::from(2);
+                }
+            };
+            match sith_bleed.map(|runs| sith_bleed_probes::timing(runs as usize)) {
+                None => code,
+                Some(Ok(table)) => {
+                    println!("{table}");
+                    code
+                }
+                Some(Err(why)) => {
+                    eprintln!("{why}");
+                    ExitCode::FAILURE
                 }
             }
         }
@@ -2499,10 +2806,19 @@ fn sim(verb: SimVerb, size: (u32, u32)) -> ExitCode {
         SimVerb::Skeleton { saber, step } => skeleton_probe::skeleton(&discover(), &saber, step),
         SimVerb::View {
             replay,
+            profile,
             world,
             cmds,
             headless,
         } => {
+            let profile = match crate::cli_profile::load_flag(profile.as_deref()) {
+                Ok(profile) => profile,
+                Err(code) => return code,
+            };
+            let rules = profile.as_ref().map_or_else(
+                || std::sync::Arc::new(rules::RuleBook::defaults()),
+                |loaded| std::sync::Arc::clone(&loaded.rules),
+            );
             let recording = match replay.as_deref().map(|path| {
                 std::fs::read(path)
                     .map_err(|error| error.to_string())
@@ -2521,7 +2837,7 @@ fn sim(verb: SimVerb, size: (u32, u32)) -> ExitCode {
             // A recording replays in its own level, and through the modules
             // it installed.
             let (level, start, lifecycle) = match &recording {
-                Some(recording) => match sim_verbs::replay_setup(&discover(), recording) {
+                Some(recording) => match sim_verbs::replay_setup(&discover(), recording, profile) {
                     Ok((level, start, lifecycle)) => (level, Some(start), lifecycle),
                     Err(error) => {
                         eprintln!("replay refused: {error}");
@@ -2544,6 +2860,9 @@ fn sim(verb: SimVerb, size: (u32, u32)) -> ExitCode {
                     lifecycle,
                     net: sim_host::Net::Solo,
                     seat: sim::Seat(0),
+                    step_policy: sim_host::StepPolicy::from_env(),
+                    rules,
+                    mod_inputs: session::mod_hooks::ModInputs::default(),
                 })),
             )
         }

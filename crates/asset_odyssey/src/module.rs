@@ -12,7 +12,7 @@ use fmt_odyssey::vis::Visibility;
 use crate::map::{AreaMap, MapNote};
 
 /// Where a module's files come from (the resolver, with the module loaded).
-pub trait Source {
+pub trait Source: Sync {
     fn read(&self, resref: &str, restype: ResType) -> Option<Vec<u8>>;
     fn exists(&self, resref: &str, restype: ResType) -> bool;
     /// Every resource of `restype` it holds, lowercase, where it can list
@@ -55,7 +55,49 @@ pub trait Source {
         let _ = resref;
         false
     }
+
+    /// Whether a door made from its template takes its `Tag` from its GIT
+    /// entry. This is true in KOTOR 2. It is false in KOTOR 1, where the
+    /// door keeps its template's tag. False is the default.
+    fn door_tag_from_git(&self) -> bool {
+        false
+    }
+
+    /// Canonical-to-install `effecticon.2da` row remapping for lent scripts
+    /// when a KOTOR 1 mod occupies row 76+. Empty when unshifted.
+    fn lent_icon_map(&self) -> std::collections::BTreeMap<u16, u16> {
+        std::collections::BTreeMap::new()
+    }
+
+    /// The power shapes the profile's mods declare (`powers/*.toml`), in
+    /// load order: a `spells.2da` row's label, the shape's name and the
+    /// level. None by default.
+    fn power_shapes(&self) -> Vec<(String, String, u8)> {
+        Vec::new()
+    }
+
+    /// The lightsaber styles the profile's mods declare (`styles/*.toml`),
+    /// in load order, each as a row (`StyleRow`). None by default.
+    fn saber_styles(&self) -> Vec<StyleRow> {
+        Vec::new()
+    }
 }
+
+/// One lightsaber style a mod declares: its ID, its base style's name, its
+/// skeleton, its three multipliers in thousandths (damage, swing time,
+/// block cost), whether a player's character takes it, the templates and
+/// tags of the characters who take it, and the ID of the mod that declares
+/// it with that mod's position in the profile's load order.
+pub type StyleRow = (
+    String,
+    String,
+    String,
+    [u32; 3],
+    bool,
+    Vec<String>,
+    Vec<String>,
+    (String, u32),
+);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModuleIr {
@@ -228,11 +270,15 @@ pub struct Instance {
     pub kind: Kind,
     pub template: String,
     pub tag: Vec<u8>,
-    /// A trigger's tag as its GIT entry writes it, when that is not empty
-    /// and differs from its template's. The games name the trigger by its
-    /// template's tag and never read this one. kjk's playthrough routes
-    /// name the transition triggers by it (KOTOR 2's `To_601` and
-    /// `TO_906MALa`, whose templates are all `AreaTransition`).
+    /// A trigger's or a KOTOR 1 door's tag as its GIT entry writes it, when
+    /// that is not empty and differs from its template's. The games name
+    /// the trigger by its template's tag and never read this one. kjk's
+    /// playthrough routes name the transition triggers by it (KOTOR 2's
+    /// `To_601` and `TO_906MALa`, whose templates are all `AreaTransition`).
+    /// KOTOR 1's own scripts find some doors by this tag. Kashyyyk's
+    /// `k_pkas22ab_enter` looks for `kas22_towndoor`, and the door's template
+    /// is tagged `KashyyykDoor3`. So scripts find a door by this tag as
+    /// well as by its template's (`sim::module::ObjectData::placed_tag`).
     pub placed_tag: Vec<u8>,
     pub position: [f32; 3],
     /// Facing as an angle about Z, in radians: `Bearing`, or the angle of
@@ -725,27 +771,35 @@ const PLACED_FIELDS: [&str; 21] = [
 ];
 
 /// A GIT entry as the executables read it when they place it in a new
-/// area. A door or a waypoint is read whole from its entry. Any other kind
-/// is made from its template, and the entry adds only `PLACED_FIELDS`. A
-/// mod's GIT that writes more fields into such an entry (an empty `Tag`, an
-/// empty `Conversation`) changes nothing in the original game, and here
-/// neither. An entry whose template is missing is read whole, because no
-/// template is there to make it from. A trigger's own `Tag` is not read
-/// either, so scripts find it by its template's (Echoes of the
-/// Republic's Sleheyron cutscene looks for `sleycut2`, the tag of the
-/// template of the trigger its GIT entry calls `sleycut1`).
+/// area. A waypoint is read whole from its entry. A door is read whole
+/// from its entry in KOTOR 2. A door made from its template in KOTOR 1 is
+/// read from its entry without the entry's `Tag`, so the door keeps its
+/// template's tag (`Source::door_tag_from_git`). Mission to Sleheyron's
+/// `slem49` writes an empty `Tag` into each door's entry, and its scripts
+/// find the doors by their templates' tags.
+///
+/// Any other kind is made from its template, and the entry adds only
+/// `PLACED_FIELDS`. A mod's GIT that writes more fields into such an entry
+/// (an empty `Tag`, an empty `Conversation`) changes nothing in the original
+/// game, and here neither. An entry whose template is missing is read whole,
+/// because no template is there to make it from.
 fn as_placed(
     kind: Kind,
     item: &GffStruct,
     template_found: bool,
+    door_tag_from_git: bool,
 ) -> std::borrow::Cow<'_, GffStruct> {
-    if matches!(kind, Kind::Door | Kind::Waypoint) || !template_found {
+    if kind == Kind::Waypoint || !template_found || (kind == Kind::Door && door_tag_from_git) {
         return std::borrow::Cow::Borrowed(item);
     }
     let kept = |field: &&fmt_odyssey::gff::GffField| {
-        PLACED_FIELDS
-            .iter()
-            .any(|label| field.label == label.as_bytes())
+        if kind == Kind::Door {
+            field.label != b"Tag"
+        } else {
+            PLACED_FIELDS
+                .iter()
+                .any(|label| field.label == label.as_bytes())
+        }
     };
     std::borrow::Cow::Owned(GffStruct {
         id: item.id,
@@ -785,6 +839,23 @@ fn state_field(kind: Kind) -> &'static str {
         Kind::Door => "OpenState",
         _ => "AnimationState",
     }
+}
+
+/// Whether a trigger takes the party to the module it names. Both
+/// executables move the party only through a trigger whose `Type` is 1 (an
+/// area transition). Any other runs its `OnEnter`, whatever `LinkedToModule`
+/// says (`CSWSTrigger::EventHandler`). The area reads `Type` from the
+/// template alone, and from the entry only when it loads a trigger without
+/// one. KOTOR 1 Restoration's conversation triggers in the Vulkar base name
+/// their own tags as modules and are `Type` 0. The executables read a
+/// missing `Type` as 0. kjk lets a trigger whose records have no `Type` lead
+/// out by its names, so a mod's template that leaves the field out keeps its
+/// exit.
+fn transition(item: &GffStruct, template: Option<&GffStruct>) -> bool {
+    template
+        .unwrap_or(item)
+        .int("Type")
+        .is_none_or(|kind| kind == 1)
 }
 
 #[allow(
@@ -1029,6 +1100,7 @@ impl ModuleIr {
             .collect();
 
         let appearances = Appearances::read(source);
+        let door_tag_from_git = source.door_tag_from_git();
         let mut instances = Vec::new();
         for kind in Kind::ALL {
             let (label, extension) = kind.list_and_type();
@@ -1039,7 +1111,7 @@ impl ModuleIr {
                     continue;
                 }
                 let own_tag = item.bytes("Tag").unwrap_or(&[]).to_vec();
-                let item = &*as_placed(kind, item, template_found);
+                let item = &*as_placed(kind, item, template_found, door_tag_from_git);
                 let mut instance = instance(kind, item);
                 instance.template_found = template_found;
                 if !instance.template_found {
@@ -1056,7 +1128,7 @@ impl ModuleIr {
                     if item.get("Tag").is_none() {
                         instance.tag = root.bytes("Tag").unwrap_or(&[]).to_vec();
                     }
-                    if kind == Kind::Trigger
+                    if matches!(kind, Kind::Trigger | Kind::Door)
                         && !own_tag.is_empty()
                         && !own_tag.eq_ignore_ascii_case(&instance.tag)
                     {
@@ -1147,6 +1219,11 @@ impl ModuleIr {
                         // A trap trigger's faction (whom it spares) and key.
                         instance.faction = records.iter().find_map(|record| record.uint("Faction"));
                         instance.lock = Lock::read(&records);
+                        if let Some(linked_to) = &mut instance.linked_to
+                            && !transition(item, blueprint.as_ref().map(|b| &b.root))
+                        {
+                            linked_to.0.clear();
+                        }
                     }
                 }
                 instances.push(instance);
@@ -1407,6 +1484,84 @@ pub fn placement_probes() -> Vec<(&'static str, Result<String, String>)> {
             check(noted, format!("{:?}", area.missing)),
         ),
     ]
+}
+
+/// The checks of which GIT triggers lead to the module they name, from a
+/// module made here. Its GIT lists five triggers, each naming `ebo_m12aa`
+/// and its tag `ramp`. The templates of the first three are of `Type` 0 (a
+/// conversation trigger, as KOTOR 1 Restoration's in the Vulkar base), 1
+/// (an area transition) and 2 (a mine). The fourth's template has no
+/// `Type`. The fifth names a template the module lacks, and its entry is of
+/// `Type` 0. Only the transition and the trigger without a `Type` lead out.
+/// Each keeps the tag it names.
+pub fn transition_probes() -> Vec<(&'static str, Result<String, String>)> {
+    use crate::made::{blank_module, gff, node, resref};
+    let placed = |template: &str, own: Vec<(&'static str, GffValue)>| {
+        let mut fields = vec![
+            ("TemplateResRef", resref(template)),
+            ("LinkedToModule", resref("ebo_m12aa")),
+            ("LinkedTo", GffValue::String(b"ramp".to_vec())),
+        ];
+        fields.extend(own);
+        node(fields)
+    };
+    let mut files = blank_module(Vec::new(), &["room_a"]);
+    files.0.insert(
+        "area.git".into(),
+        gff(
+            b"GIT ",
+            vec![(
+                "TriggerList",
+                GffValue::List(vec![
+                    placed("talk", Vec::new()),
+                    placed("transition", Vec::new()),
+                    placed("mine", Vec::new()),
+                    placed("untyped", Vec::new()),
+                    placed("gone", vec![("Type", GffValue::Int(0))]),
+                ]),
+            )],
+        ),
+    );
+    for (template, kind) in [("talk", 0), ("transition", 1), ("mine", 2)] {
+        files.0.insert(
+            format!("{template}.utt"),
+            gff(b"UTT ", vec![("Type", GffValue::Int(kind))]),
+        );
+    }
+    files
+        .0
+        .insert("untyped.utt".into(), gff(b"UTT ", Vec::new()));
+    let area = match ModuleIr::build("blank", &files) {
+        Ok(module) => module.areas[0].clone(),
+        Err(error) => return vec![("transition_builds", Err(format!("{error:?}")))],
+    };
+    let leads: Vec<_> = area
+        .instances
+        .iter()
+        .filter(|instance| instance.kind == Kind::Trigger)
+        .map(|instance| {
+            let to = instance
+                .linked_to
+                .as_ref()
+                .map(|(module, tag)| (module.as_str(), tag.as_slice()));
+            (instance.template.as_str(), to)
+        })
+        .collect();
+    let ramp: &[u8] = b"ramp";
+    vec![(
+        "trigger_leads_out_by_type",
+        check(
+            leads
+                == [
+                    ("talk", Some(("", ramp))),
+                    ("transition", Some(("ebo_m12aa", ramp))),
+                    ("mine", Some(("", ramp))),
+                    ("untyped", Some(("ebo_m12aa", ramp))),
+                    ("gone", Some(("", ramp))),
+                ],
+            format!("{leads:?}"),
+        ),
+    )]
 }
 
 /// The ARE facts of three modules of the games, read from `source` (the

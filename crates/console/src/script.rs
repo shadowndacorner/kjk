@@ -10,6 +10,10 @@ pub enum Command {
     Wait(WaitFor),
     /// Captures the rendered frame to `<name>.png` in the run folder.
     Screenshot(String),
+    /// Captures an image the run names (`Captures`) to `<name>.png` in the
+    /// run folder, at the image's own size: `screenshot NAME screen` is the
+    /// UI catalogue's virtual screen alone, without the device around it.
+    ScreenshotOf(String, String),
     /// Captures every rendered frame for a duration of wall time to
     /// `<name>.rgb` (raw RGB, one frame after another), with `<name>.txt`
     /// giving their size (`1280x720`), then each frame's ms since the first:
@@ -45,9 +49,12 @@ pub enum Command {
     /// 2007 end_trask 9`: `visualeffects.2da` row, the creature's tag,
     /// seconds it lasts, a beam's source's tag), handed over at once.
     Vfx(Vec<String>),
-    /// An order in the combat arena, as its keys give it (`arena spawn
-    /// g_sithtroop01`, `arena clear`, `arena god`), handed over at once.
-    Arena(Vec<String>),
+    /// A line for the console's table of commands (`crates/commands`):
+    /// every verb this parser does not know, such as `god`, `spawn
+    /// g_sithtroop01` or `arena clear`. It is handed over at once, and the
+    /// game runs it against the table. The launcher checks it against the
+    /// table before the run starts.
+    Line(String),
     /// Makes `<name>.mp4` of the screenshots `<name>-0000.png` on, with
     /// the run's sound (`audio.wav`, on the game's clock) from their first
     /// moment, when the run has one. `record` and `clip` end with it.
@@ -120,6 +127,7 @@ impl fmt::Display for Command {
             Command::Wait(WaitFor::Time(duration)) => write!(f, "wait {}ms", duration.as_millis()),
             Command::Wait(WaitFor::Frames(frames)) => write!(f, "wait {frames}f"),
             Command::Screenshot(name) => write!(f, "screenshot {name}"),
+            Command::ScreenshotOf(name, of) => write!(f, "screenshot {name} {of}"),
             Command::Film(name, duration) => {
                 write!(f, "film {}ms {name}", duration.as_millis())
             }
@@ -154,7 +162,7 @@ impl fmt::Display for Command {
             }
             Command::Ui(words) => write!(f, "ui {}", words.join(" ")),
             Command::Vfx(words) => write!(f, "vfx {}", words.join(" ")),
-            Command::Arena(words) => write!(f, "arena {}", words.join(" ")),
+            Command::Line(line) => f.write_str(line),
             Command::Video(Video {
                 name,
                 frames: Frames::Even { from, fps, count },
@@ -244,6 +252,10 @@ pub fn parse(script: &str) -> Result<Vec<Command>, ParseError> {
             ("screenshot", [name]) => Command::Screenshot(
                 file_stem(name).ok_or_else(|| error("names use letters, digits, '-' and '_'"))?,
             ),
+            ("screenshot", [name, of]) => Command::ScreenshotOf(
+                file_stem(name).ok_or_else(|| error("names use letters, digits, '-' and '_'"))?,
+                of.to_ascii_lowercase(),
+            ),
             ("film", [amount, rest @ ..]) if rest.len() <= 1 => {
                 let Some(WaitFor::Time(duration)) = wait_for(amount) else {
                     return Err(error("film takes a duration like 3s, then a name"));
@@ -296,22 +308,6 @@ pub fn parse(script: &str) -> Result<Vec<Command>, ParseError> {
             ("vfx", _) => {
                 return Err(error(
                     "vfx takes a row, a tag, then seconds and a beam's source",
-                ));
-            }
-            ("arena", ["spawn", template]) => {
-                Command::Arena(vec!["spawn".into(), template.to_string()])
-            }
-            (
-                "arena",
-                order @ (["clear" | "god" | "restore"]
-                | ["down" | "alignment", _]
-                | ["level" | "ability" | "skill", _, _]
-                | ["level", _, _, _, _]),
-            ) => Command::Arena(order.iter().map(|word| word.to_string()).collect()),
-            ("arena", _) => {
-                return Err(error(
-                    "arena takes spawn TEMPLATE, clear, god, down N, level CLASS N [CLASS N], \
-                     ability NAME N, skill NAME N, alignment N or restore",
                 ));
             }
             ("camera", words) if words.len() == 5 || words.len() == 6 => {
@@ -394,10 +390,10 @@ pub fn parse(script: &str) -> Result<Vec<Command>, ParseError> {
                 continue;
             }
             ("clip", _) => return Err(error(CLIP_USAGE)),
-            ("screenshot" | "dump" | "quit" | "crash", _) => {
+            ("dump" | "quit" | "crash", _) | ("screenshot", [_, _, _, ..]) => {
                 return Err(error("too many arguments"));
             }
-            _ => return Err(error("unknown command")),
+            _ => Command::Line(text.to_string()),
         };
         commands.push(command);
     }

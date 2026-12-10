@@ -74,6 +74,10 @@ pub struct CreatureLook {
     /// Weapon models for `rhand` and `lhand` (`weapon_model`).
     pub right_weapon: Option<String>,
     pub left_weapon: Option<String>,
+    /// Whether the item drawn in each of the two hands is a lightsaber
+    /// (`lightsaber`), `None` when that cannot be told or the hand holds no
+    /// model.
+    pub weapon_sabers: [Option<bool>; 2],
     /// Its sound set: its `soundset.2da` row (the UTC's `SoundSetFile`).
     pub sound_set: Option<u16>,
     /// The sound its sound set's death line plays (`sound_set_line`).
@@ -314,6 +318,14 @@ pub fn resolve_with(
     ) {
         look.left_weapon = None;
     }
+    let slots = [
+        (RIGHT_WEAPON_ID, look.right_weapon.is_some()),
+        (LEFT_WEAPON_ID, look.left_weapon.is_some()),
+    ];
+    look.weapon_sabers = slots.map(|(slot, drawn)| {
+        let item = equipped(slot).filter(|_| drawn)?;
+        lightsaber(source, &item, tables)
+    });
     look.hologram = utc.root.int("Hologram").is_some_and(|value| value != 0);
     look.sound_set = utc
         .root
@@ -1051,19 +1063,35 @@ fn resolve_row(
         'a'
     };
     // KOTOR 2's table can send a letter to another row: a cell `&638` draws
-    // row 638 wearing the same armour. The Handmaiden's row draws her own
-    // clothes, and sends every other letter (none, robes, armour) to her
-    // row with a head, whose clothes letter sends back. The game reads the
-    // cell when the body slot changes (`Dressing`), so an empty body slot
-    // sends the creature on only when an item was taken out of it.
+    // row 638 wearing the same armour. The Handmaiden's row (454, and dark-side
+    // 669) draws her own clothes for `modelb`, sends `modela` and most other
+    // letters to row 638, and leaves `modeln` pointing at her default outfit
+    // even though row 638 has `PFBNM`. When a row's `modela` redirects to `X`
+    // and an equipped item's `model{letter}` is plain, follow `modela = &X`
+    // unless `X`'s `model{letter}` redirects back (as `638.modelb = &454` does).
+    // The game reads a `&` cell when the body slot changes (`Dressing`), so an
+    // empty body slot sends the creature on only when an item was taken out.
+    let redirect = |from_row: usize, col: &str| {
+        appearances
+            .text(from_row, col)
+            .and_then(|cell| cell.strip_prefix('&')?.parse::<u32>().ok())
+    };
     let changed = item.is_some() || dressing == Dressing::Changed;
-    if let Some(target) = appearances
-        .text(row, &format!("model{letter}"))
-        .filter(|_| changed)
-        .and_then(|cell| cell.strip_prefix('&')?.parse::<u32>().ok())
-        .filter(|&target| target != appearance && redirects < MAX_REDIRECTS)
-    {
-        return resolve_row(source, target, (armour, dressing), tables, redirects + 1);
+    if changed && redirects < MAX_REDIRECTS {
+        let cell = format!("model{letter}");
+        let direct = redirect(row, &cell).filter(|&target| target != appearance);
+        let target = direct.or_else(|| {
+            if item.is_none() || letter == 'a' {
+                return None;
+            }
+            let base = redirect(row, "modela").filter(|&target| target != appearance)?;
+            let base_row = usize::try_from(base).ok()?;
+            (redirect(base_row, &cell).is_none() && appearances.resref(base_row, &cell).is_some())
+                .then_some(base)
+        });
+        if let Some(target) = target {
+            return resolve_row(source, target, (armour, dressing), tables, redirects + 1);
+        }
     }
     let (body, body_texture) = if model_type == "B" {
         let body = appearances.resref(row, &format!("model{letter}"));
@@ -1114,6 +1142,7 @@ fn resolve_row(
         headgear: None,
         right_weapon: None,
         left_weapon: None,
+        weapon_sabers: [None; 2],
         sound_set: None,
         death_sound: None,
         envmap: EnvMap::of_cell(appearances.resref(row, "envmap")),
@@ -1150,6 +1179,31 @@ pub fn ground_tilt(source: &dyn Source, appearance: u32, tables: &mut Tables) ->
         .unwrap_or(0.0)
 }
 
+/// How far (degrees) a body of `appearance.2da` row `row` turns its head to
+/// the left or right to look at someone: its `head_arc_h`, 0 where blank.
+/// A row whose `headtrack` is 0 turns no head, whatever its arc. In both
+/// games that is every row but the players', the party's and a few named
+/// characters'. Their heads are often not made to turn: a Twi'lek's lekku,
+/// skinned to the head and to the neck below it, stretch flat across the
+/// chest when the head turns. A body whose head turns not at all turns
+/// itself to face whom it talks to (`sim::script::dialogue`).
+pub fn head_arc_h(appearances: &TwoDa, row: usize) -> f32 {
+    match appearances.int(row, "headtrack") {
+        Some(0) => 0.0,
+        _ => appearances.float(row, "head_arc_h").unwrap_or(0.0),
+    }
+}
+
+/// How far (degrees) a body of `appearance.2da` row `appearance` turns its
+/// head up or down as it looks at someone (`head_arc_v`); none where blank.
+/// Read by the views alone (`game::head_look`); the sim turns no head.
+pub fn head_arc_v(source: &dyn Source, appearance: u32, tables: &mut Tables) -> Option<f32> {
+    tables
+        .get(source, "appearance")
+        .and_then(|appearances| appearances.float(appearance as usize, "head_arc_v"))
+        .filter(|arc| arc.is_finite() && *arc >= 0.0)
+}
+
 /// A weapon's model (`item::model_name`).
 pub fn weapon_model(source: &dyn Source, base_item: i64, variation: i64) -> Option<String> {
     let base_items = Tables::default().get(source, "baseitems")?;
@@ -1169,6 +1223,28 @@ pub fn item_model_with(source: &dyn Source, template: &str, tables: &mut Tables)
     item_model_in(source, &base_items, template)
 }
 
+/// Whether item `template` is a lightsaber: its base item's `itemtype` in
+/// `baseitems.2da` is a lightsaber's (`item::item_type::LIGHTSABER`), falling
+/// back when `itemtype` is blank to the sim's weapon rule (energy damage bit
+/// `4096` with `weaponwield` 2 or 3). `None` when that cannot be told.
+pub fn lightsaber(source: &dyn Source, template: &str, tables: &mut Tables) -> Option<bool> {
+    let base_items = tables.get(source, "baseitems")?;
+    let uti = gff(source, template, ResType::UTI)?;
+    let base = usize::try_from(uti.root.int("BaseItem")?).ok()?;
+    if let Some(item_type) = base_items.int(base, "itemtype") {
+        return Some(crate::item::item_type::LIGHTSABER.contains(&item_type));
+    }
+    const DAMAGE_ENERGY: u16 = 4096;
+    let wield = base_items.int(base, "weaponwield");
+    let damage = base_items.int(base, "damageflags");
+    if wield.is_none() && damage.is_none() {
+        return None;
+    }
+    let energy = damage
+        .is_some_and(|flags| u16::try_from(flags).is_ok_and(|flags| flags & DAMAGE_ENERGY != 0));
+    Some(energy && matches!(wield, Some(2 | 3)))
+}
+
 /// How an item template is drawn lying on the floor: its model
 /// (`item_model`) and its base item's `rotateonground`
 /// (`item::ground_turn`), 0 where the row has none.
@@ -1179,7 +1255,7 @@ pub fn floor_model(source: &dyn Source, template: &str) -> Option<(String, i64)>
     let model = weapon_model_in(
         &base_items,
         base,
-        uti.root.int("ModelVariation").unwrap_or(0),
+        uti.root.int("ModelVariation").unwrap_or(1).max(1),
     )?;
     let turn = usize::try_from(base)
         .ok()
@@ -1204,7 +1280,7 @@ fn item_model_in(source: &dyn Source, base_items: &TwoDa, template: &str) -> Opt
     weapon_model_in(
         base_items,
         uti.root.int("BaseItem")?,
-        uti.root.int("ModelVariation").unwrap_or(0),
+        uti.root.int("ModelVariation").unwrap_or(1).max(1),
     )
 }
 

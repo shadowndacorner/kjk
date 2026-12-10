@@ -29,7 +29,10 @@ const GROWTH_RANGE: (f64, f64) = (1.0, 4.0);
 const WINDOW: Duration = Duration::from_millis(250);
 const MIN_READINGS: usize = 3;
 const MAX_WINDOW: Duration = Duration::from_secs(1);
-const HOLD: Duration = Duration::from_secs(2);
+/// Holds `full` on after a spike asks for the prepass, avoiding rapid flips.
+const HOLD: Duration = Duration::from_secs(4);
+/// Consecutive low-load windows required before dropping the full prepass.
+const DROP_WINDOWS: u8 = 2;
 /// A frame's GPU time can be longer than its render frame only while
 /// frames queue up behind the GPU, and not by this many render frames.
 const MAX_FRAMES_SPANNED: f64 = 2.0;
@@ -37,6 +40,7 @@ const MAX_FRAMES_SPANNED: f64 = 2.0;
 #[derive(
     Component, ExtractComponent, Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord,
 )]
+#[extract_app(bevy::render::RenderApp)]
 pub enum DepthCoverage {
     #[default]
     None,
@@ -131,7 +135,18 @@ pub struct Prepasses {
 }
 
 #[derive(Resource)]
-struct Forced(Option<DepthCoverage>);
+pub(crate) struct Forced(pub(crate) Option<DepthCoverage>);
+
+/// The view of a camera's depth texture that a shader reads. The main pass's
+/// depth format has no stencil, so this is the whole texture.
+pub(crate) fn depth_view(
+    depth: &bevy::render::view::ViewDepthStencilTexture,
+) -> &bevy::render::render_resource::TextureView {
+    let views = depth.attachment.depth_stencil_views();
+    views
+        .depth_only_view()
+        .unwrap_or_else(|| views.attachment_view())
+}
 
 fn forced() -> Option<DepthCoverage> {
     let name = std::env::var("KJK_DEPTH_PREPASS").ok()?;
@@ -205,8 +220,8 @@ impl Window {
 }
 
 #[derive(Resource)]
-struct LoadCheck {
-    full: bool,
+pub(crate) struct LoadCheck {
+    pub(crate) full: bool,
     /// The check's answer decided the coverage when it last took in a
     /// measurement. A window that spans a change is thrown away.
     decides: bool,
@@ -222,6 +237,7 @@ struct LoadCheck {
     hold_until: Instant,
     growth: f64,
     dropped_from: Option<Dropped>,
+    low_windows: u8,
 }
 
 /// What the check measured since the run began. A bench takes the
@@ -258,21 +274,31 @@ impl Default for LoadCheck {
             hold_until: now,
             growth: FIRST_GROWTH,
             dropped_from: None,
+            low_windows: 0,
         }
     }
 }
 
 impl LoadCheck {
     fn reason(&self) -> String {
-        match self.last {
-            Some(WindowReading { gpu, render }) => format!(
+        match self.reading() {
+            Ok((gpu, render)) => format!(
                 "GPU {gpu:.2} ms of a {render:.2} ms render frame ({:.0}%), growth without the prepass {:.2}",
                 100.0 * gpu / render.max(1e-6),
                 self.growth
             ),
-            None if !self.timer => "this GPU cannot be timed".into(),
-            None if self.scene_windows == 0 => "no GPU reading yet".into(),
-            None => "no GPU reading in the last window".into(),
+            Err(why) => why.into(),
+        }
+    }
+
+    /// The last window's median GPU time and mean render frame, in
+    /// milliseconds, or why there is no reading.
+    pub(crate) fn reading(&self) -> Result<(f64, f64), &'static str> {
+        match self.last {
+            Some(WindowReading { gpu, render }) => Ok((gpu, render)),
+            None if !self.timer => Err("this GPU cannot be timed"),
+            None if self.scene_windows == 0 => Err("no GPU reading yet"),
+            None => Err("no GPU reading in the last window"),
         }
     }
 
@@ -330,15 +356,22 @@ impl LoadCheck {
         let share = gpu / render.max(1e-6);
         if self.full {
             if now >= self.hold_until && share * self.growth < DROP_SHARE {
-                self.full = false;
-                self.dropped_from = Some(Dropped {
-                    gpu,
-                    share,
-                    settled: false,
-                });
+                self.low_windows = self.low_windows.saturating_add(1);
+                if self.low_windows >= DROP_WINDOWS {
+                    self.full = false;
+                    self.low_windows = 0;
+                    self.dropped_from = Some(Dropped {
+                        gpu,
+                        share,
+                        settled: false,
+                    });
+                }
+            } else {
+                self.low_windows = 0;
             }
             return;
         }
+        self.low_windows = 0;
         let grown = |before: &Dropped| gpu / before.gpu.max(1e-6);
         if share >= NEED_SHARE {
             // The drop bounced. The growth then becomes at least what
@@ -386,7 +419,7 @@ impl Plugin for PrepassesPlugin {
             Last,
             (
                 check_gpu_load.in_set(DeclarePrepassNeeds),
-                (derive, facts)
+                (ApplyDeferred, derive, facts)
                     .chain()
                     .after(DeclarePrepassNeeds)
                     .after(crate::temporal::Applied),
@@ -427,6 +460,33 @@ fn check_gpu_load(
         quiet,
         scene,
     );
+}
+
+pub(crate) fn apply_initial_to_camera(
+    camera: &mut EntityCommands,
+    forced: &Forced,
+    check: &LoadCheck,
+    depth_needed: bool,
+    normals: bool,
+    motion: bool,
+) -> (DepthCoverage, bool, bool) {
+    let load_depth = match forced.0 {
+        Some(coverage) => coverage,
+        None if check.full => DepthCoverage::Full,
+        None => DepthCoverage::None,
+    };
+    let mut depth = load_depth;
+    if depth_needed || normals || motion {
+        depth = DepthCoverage::Full;
+    }
+    camera.insert((DepthPrepass, depth));
+    if normals {
+        camera.insert(NormalPrepass);
+    }
+    if motion {
+        camera.insert(MotionVectorPrepass);
+    }
+    (depth, normals, motion)
 }
 
 #[allow(clippy::type_complexity)]
@@ -520,15 +580,23 @@ fn derive(
     prepasses.load_decides = forced.0.is_none() && depth == load_depth;
 }
 
+impl Prepasses {
+    /// Why the prepasses are as they are: the features that need them, the
+    /// environment variable, or the GPU load check's reason now.
+    pub(crate) fn why(&self, check: &LoadCheck) -> String {
+        match self.why_check && self.load_decides {
+            true => check.reason(),
+            false => self.why.clone(),
+        }
+    }
+}
+
 fn facts(prepasses: Res<Prepasses>, check: Res<LoadCheck>, mut facts: ResMut<DumpFacts>) {
     if !facts.wanted() {
         return;
     }
     let [none, full] = prepasses.frames;
-    let why = match prepasses.why_check && prepasses.load_decides {
-        true => check.reason(),
-        false => prepasses.why.clone(),
-    };
+    let why = prepasses.why(&check);
     let (timed, gpu_sum, render_sum) = check.run.timed;
     let lost = check.run.lost;
     facts.0.insert(
@@ -587,6 +655,7 @@ fn keep_coverage(
     pending: Res<PendingPrepassMeshMaterialQueues>,
     mut opaque: ResMut<ViewBinnedRenderPhases<Opaque3dPrepass>>,
     mut mask: ResMut<ViewBinnedRenderPhases<AlphaMask3dPrepass>>,
+    mut queued: Local<bevy::render::sync_world::MainEntityHashSet>,
 ) {
     for (view, visible, coverage) in &views {
         if *coverage == DepthCoverage::Full {
@@ -599,7 +668,9 @@ fn keep_coverage(
         };
         let mut opaque_phase = opaque.get_mut(&key);
         let mut mask_phase = mask.get_mut(&key);
-        for (_, main_entity) in dirty.iter_to_queue(key, visible, &view_pending.prev_frame) {
+        for (_, main_entity) in
+            dirty.iter_to_queue(key, visible, &view_pending.prev_frame, &mut queued)
+        {
             if let Some(phase) = opaque_phase.as_mut() {
                 phase.remove(*main_entity);
             }
@@ -730,11 +801,13 @@ pub fn load_check_probes() -> sim::probe::Checks {
             {
                 let mut probe = opened();
                 probe.update(Measured::probe(&[2.0; 5], 20.0), at(300), true, true, true);
-                let dropped = !probe.full;
+                let held_one = probe.full;
+                probe.update(Measured::probe(&[2.0; 5], 20.0), at(600), true, true, true);
+                let dropped = held_one && !probe.full;
                 probe.growth = 4.0;
                 probe.update(
                     Measured::probe(&[2.0; 5], 20.0),
-                    at(400),
+                    at(700),
                     false,
                     true,
                     false,
@@ -745,7 +818,7 @@ pub fn load_check_probes() -> sim::probe::Checks {
                         && probe.growth == FIRST_GROWTH
                         && probe.last.is_none()
                         && probe.reason() == "no GPU reading yet"
-                        && probe.run.timed.0 == 1,
+                        && probe.run.timed.0 == 2,
                     format!(
                         "dropped {dropped}, then full {}, growth {}, reason {:?}, timed windows {}",
                         probe.full,

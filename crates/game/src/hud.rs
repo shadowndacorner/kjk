@@ -68,7 +68,8 @@ pub struct HudSetup {
 /// The icons of every `spells.2da` row that the action bar and the power
 /// wheel can show, read from `game`'s install. These are each row the sim
 /// maps to a power, and each row a menu of the game offers (its
-/// `forcehostile` or `forcefriendly` cell, `script::Menu`). A row whose
+/// `forcehostile` or `forcefriendly` cell, `script::Menu`). A mod's row that
+/// a mod gave a shape counts as a row the sim maps. A row whose
 /// icon does not read has none. The icons are read through `installer`
 /// (the stage's, open already), else through one opened here.
 pub fn load(
@@ -81,6 +82,7 @@ pub fn load(
     let resolver = dialogue.base();
     let table = resolver.and_then(|resolver| resolver.two_da("spells"));
     if let (Some(resolver), Some(table)) = (resolver, &table) {
+        let shapes = session::mod_power_shapes(&crate::modules::ResolverSource(resolver));
         for at in 0..table.cells.len() {
             let Ok(row) = u16::try_from(at) else {
                 break;
@@ -88,7 +90,7 @@ pub fn load(
             let offered = ["forcehostile", "forcefriendly"]
                 .iter()
                 .any(|column| table.text(at, column).is_some());
-            if row == force::PULL || (force::of_row(row).is_none() && !offered) {
+            if row == force::PULL || (shapes.of_row(row).is_none() && !offered) {
                 continue;
             }
             let icon = table
@@ -324,11 +326,12 @@ struct SlotNow {
 /// An item template of each kind, by `Shelf`, whose icon a kind's slot
 /// shows while the character has none of that kind left. Each list is tried
 /// in order, because the two games name their energy shields differently.
-pub(crate) const SHELF_ICONS: [&[&str]; 4] = [
+pub(crate) const SHELF_ICONS: [&[&str]; items::Shelf::ALL.len()] = [
     &["g_i_medeqpmnt01"],
     &["g_i_adrnaline001"],
     &["g_i_frarmbnds01", "a_shield_01"],
     &["g_w_fraggren01"],
+    &["w_rocket_01", "w_dart_01", "g_w_fraggren01"],
 ];
 /// The item template whose icon the mine slot shows when the party carries
 /// no kit to lay (`sim::traps::laid_kit`), a mine kit that both games have.
@@ -428,7 +431,9 @@ pub(crate) fn bar_name(
     let Stock { chosen, mine, .. } = stock;
     let name = match content {
         Content::Power(force::PULL) => Some(PULL_NAME.to_vec()),
-        Content::Power(row) => table_name(ui, "spells", usize::from(row)),
+        Content::Power(row) => table_name(ui, "spells", usize::from(row)).or_else(|| {
+            force::companion_feat_of(row).and_then(|feat| table_name(ui, "feat", usize::from(feat)))
+        }),
         Content::Item(shelf) => chosen[shelf as usize]
             .as_ref()
             .and_then(|kind| item_name(ui, kind)),
@@ -505,12 +510,17 @@ pub(crate) fn bar_description(
     };
     let described = crate::character::described_row;
     let told = match content {
-        Content::Power(row) => Some(described(
-            assets,
-            "spells",
-            usize::from(force::data_row(row)),
-            "spelldesc",
-        )),
+        Content::Power(row) => {
+            let spell_row = usize::from(force::data_row(row));
+            let has_desc = assets.cell_text("spells", spell_row, "spelldesc").is_some();
+            Some(if has_desc {
+                described(assets, "spells", spell_row, "spelldesc")
+            } else if let Some(feat) = force::companion_feat_of(row) {
+                described(assets, "feat", usize::from(feat), "description")
+            } else {
+                described(assets, "spells", spell_row, "spelldesc")
+            })
+        }
         Content::Feat(line) => line
             .known(sheet)
             .or(line.rows().first().copied())
@@ -885,7 +895,7 @@ pub(crate) struct Gauges {
 /// every character has Stamina, whatever they hold in their hands, and the
 /// second bar is drawn only for a Force user, as Force points.
 pub(crate) fn gauges(rules: sim::combat::saber::SaberRules, sheet: &sim::combat::Sheet) -> Gauges {
-    let advanced = rules.duel();
+    let advanced = rules.block_points();
     Gauges {
         second: !advanced || sheet.max_fp > 0,
         stamina: advanced,
@@ -908,7 +918,7 @@ pub(crate) fn busy(snapshot: &sim::Snapshot, seat: sim::Seat) -> Option<ui::vm::
 /// An item kind's colour.
 fn colour(kind: Use) -> Vec4 {
     match kind {
-        Use::Grenade => Vec4::new(1.0, 0.55, 0.1, 0.95),
+        Use::Grenade | Use::Launcher => Vec4::new(1.0, 0.55, 0.1, 0.95),
         Use::Heal { .. } | Use::Antidote | Use::Squad { .. } => Vec4::new(0.3, 0.9, 0.35, 0.95),
         Use::Shield { .. } | Use::Activated => Vec4::new(0.3, 0.9, 1.0, 0.95),
         Use::Stim(_) => Vec4::new(1.0, 0.9, 0.2, 0.95),
@@ -1031,18 +1041,19 @@ fn show(
     };
     // The power used last, among those its sheet knows.
     let library = swap.as_ref().and_then(|swap| swap.level.scripts().cloned());
-    let choices = force::choices(&sheet.powers, library.as_deref());
+    let choices = force::choices(&force::known_powers(&sheet), library.as_deref());
     let power = selected
         .map(|selected| selected.0)
         .filter(|row| choices.contains(row))
         .or_else(|| choices.first().copied());
     let material = power.and_then(|row| hud.icons.get(&row));
+    // Set only when changed, so an unchanged part is not marked changed.
     if let Ok((_, mut visibility)) = parts.get_mut(hud.power) {
-        *visibility = if material.is_some() {
+        visibility.set_if_neq(if material.is_some() {
             Visibility::Inherited
         } else {
             Visibility::Hidden
-        };
+        });
     }
     if let (Some(material), Ok(mut handle)) = (material, icon.get_mut(hud.power))
         && handle.0 != *material
@@ -1052,13 +1063,13 @@ fn show(
     let mut set = |part: Part, place: Option<Transform>, tint: Option<Vec4>, shown: bool| {
         if let Ok((mut transform, mut visibility)) = parts.get_mut(part.entity) {
             if let Some(place) = place {
-                *transform = place;
+                transform.set_if_neq(place);
             }
-            *visibility = if shown {
+            visibility.set_if_neq(if shown {
                 Visibility::Inherited
             } else {
                 Visibility::Hidden
-            };
+            });
         }
         if let Some(tint) = tint
             && materials

@@ -205,20 +205,46 @@ pub fn connect(
     conditions: Conditions,
     remember: bool,
 ) -> Result<Joining, String> {
+    connect_with_rules(
+        host,
+        credentials,
+        key,
+        conditions,
+        remember,
+        Arc::new(rules::RuleBook::defaults()),
+    )
+}
+
+/// [`connect`] passing `rules` into the joined client's prediction and rebase worlds.
+pub fn connect_with_rules(
+    host: Peer,
+    credentials: net::handshake::Credentials,
+    key: Option<net::handshake::JoinKey>,
+    conditions: Conditions,
+    remember: bool,
+    rules: Arc<rules::RuleBook>,
+) -> Result<Joining, String> {
     let kept = if remember {
         crate::seat_tokens::recall(&host)
     } else {
         None
     };
     let joined = match kept {
-        Some(token) => match with_token(host, token, &credentials, key, conditions) {
+        Some(token) => match with_token(
+            host,
+            token,
+            &credentials,
+            key,
+            conditions,
+            Arc::clone(&rules),
+        ) {
             Err(Attempt::Refused(net::handshake::Refusal::InUse)) => {
                 info!(target: "net", "the seat's kept token is in use: joining as a new player");
-                attempt(host, credentials, key, conditions)
+                attempt(host, credentials, key, conditions, rules)
             }
             joined => joined,
         },
-        None => attempt(host, credentials, key, conditions),
+        None => attempt(host, credentials, key, conditions, rules),
     };
     let joining = joined.map_err(|failed| match failed {
         Attempt::Refused(why) => format!("{host}: {}", crate::stance_sets::refusal_text(&why)),
@@ -240,6 +266,7 @@ fn with_token(
     credentials: &net::handshake::Credentials,
     key: Option<net::handshake::JoinKey>,
     conditions: Conditions,
+    rules: Arc<rules::RuleBook>,
 ) -> Result<Joining, Attempt> {
     let started = Instant::now();
     let patience = Duration::from_micros(net::link::TIMEOUT_US);
@@ -249,7 +276,7 @@ fn with_token(
             reconnect: Some(token),
             ..credentials.clone()
         };
-        match attempt(host, credentials, key, conditions) {
+        match attempt(host, credentials, key, conditions, Arc::clone(&rules)) {
             Err(Attempt::Refused(net::handshake::Refusal::InUse))
                 if started.elapsed() < patience =>
             {
@@ -280,8 +307,9 @@ fn attempt(
     credentials: net::handshake::Credentials,
     key: Option<net::handshake::JoinKey>,
     conditions: Conditions,
+    rules: Arc<rules::RuleBook>,
 ) -> Result<Joining, Attempt> {
-    let joined = attempt_through_lobby(host, credentials, key, conditions);
+    let joined = attempt_through_lobby(host, credentials, key, conditions, rules);
     crate::lobby_guest::ended();
     joined
 }
@@ -292,6 +320,7 @@ fn attempt_through_lobby(
     credentials: net::handshake::Credentials,
     key: Option<net::handshake::JoinKey>,
     conditions: Conditions,
+    rules: Arc<rules::RuleBook>,
 ) -> Result<Joining, Attempt> {
     let started = Instant::now();
     let clock = crate::solo::clock();
@@ -314,6 +343,7 @@ fn attempt_through_lobby(
             rebase_on: net::session::client::RebaseOn::Thread,
             rebase_every_us: net::session::client::REBASE_EVERY_US,
             rebuild_beside: true,
+            rules,
             ..ClientConfig::default()
         },
     )
@@ -471,6 +501,7 @@ pub(crate) struct Joined {
     /// net feel's samples.
     facts: serde_json::Value,
     feel: crate::net_feel::Feel,
+    logged_component_desyncs: usize,
     #[cfg(feature = "steam")]
     steam_info: Option<(Instant, Option<net::io::SteamLinkInfo>)>,
 }
@@ -544,6 +575,7 @@ pub fn install(
         frames: 0,
         facts: serde_json::Value::Null,
         feel: crate::net_feel::Feel::default(),
+        logged_component_desyncs: 0,
         #[cfg(feature = "steam")]
         steam_info: None,
     });
@@ -899,7 +931,7 @@ pub(crate) fn advance(
 
     // The player's command for the ticks this frame predicts: held, as the
     // host's, while a movie the host plays for everyone is up.
-    let Read { actions, turn } = input.read();
+    let Read { actions, turn } = input.read(own.presented.current(), joined.joining.seat);
     if let (Some(degrees), Driver::Player(None)) = (turn, &joined.driver) {
         let held = crate::sim_host::held_pitch(own.presented.current(), joined.joining.seat);
         joined.look.turn(degrees, held);
@@ -1038,6 +1070,30 @@ pub(crate) fn advance(
     let clock = client.clock();
     let seat = client.seat();
     drop(client);
+    for desync in stats
+        .component_desyncs
+        .iter()
+        .skip(joined.logged_component_desyncs)
+    {
+        match desync.cell {
+            Some(cell) => bevy::log::warn!(
+                target: "net",
+                "snapshot desync in mod {:?} component {:?} (cell {}, tick {})",
+                desync.mod_id,
+                desync.component_id,
+                cell.0,
+                desync.tick,
+            ),
+            None => bevy::log::warn!(
+                target: "net",
+                "snapshot desync in mod {:?} component {:?} (tick {})",
+                desync.mod_id,
+                desync.component_id,
+                desync.tick,
+            ),
+        }
+    }
+    joined.logged_component_desyncs = stats.component_desyncs.len();
     if let Some(t) = perf_lock {
         crate::perf::counter(
             "net.join",
@@ -1076,6 +1132,12 @@ pub(crate) fn advance(
             "rebuilt": stats.rebuilt,
             "keyframes": stats.keyframes,
             "check_failures": stats.check_failures,
+            "component_desyncs": stats.component_desyncs.iter().map(|d| serde_json::json!({
+                "mod": d.mod_id,
+                "component": d.component_id,
+                "cell": d.cell.map(|c| c.0),
+                "tick": d.tick,
+            })).collect::<Vec<_>>(),
             "no_baseline": stats.no_baseline,
             "other_epoch": stats.other_epoch,
             "commands": stats.commands,

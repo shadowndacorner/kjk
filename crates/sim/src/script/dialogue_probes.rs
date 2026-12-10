@@ -367,6 +367,7 @@ fn told() -> Told {
             },
         ],
         tokens: BTreeMap::from([(0, "Revan".to_string())]),
+        picked: None,
     }
 }
 
@@ -391,6 +392,7 @@ fn state() -> Check {
                 dialog: "end_door01".into(),
                 bark: false,
                 cue: Some(cue),
+                after_talk: None,
             }],
             barks: told.barks,
             tokens: told.tokens,
@@ -419,6 +421,7 @@ fn state() -> Check {
                 dialog: String::new(),
                 asker: Some(ObjectId(2)),
                 cue: Some(cue),
+                after_talk: None,
             }),
             queued(Action::Hold { talk: Some(3) }),
         ],
@@ -718,6 +721,7 @@ fn named_difference() -> Check {
             scripts: Some(Box::new(host)),
         },
         after: crate::snapshot::SnapshotHash([3; 32]),
+        component_digests: Vec::new(),
     };
     let carried =
         crate::install::Announcement::decode(&announced.encode()).ok() == Some(announced.clone());

@@ -31,6 +31,7 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("old layout 4 pad file", old_pad_file()),
         ("old files get slots 7 to 10", added_slots_file()),
         ("lb layer", lb_layer()),
+        ("pad modifier", pad_modifier()),
     ]
 }
 
@@ -64,7 +65,9 @@ fn clashes(rows: &[KeyRow]) -> Vec<String> {
             rows[at + 1..]
                 .iter()
                 .filter(move |other| {
-                    !row.key.is_empty()
+                    row.action != ui::screens::key_mapping::PAD_MODIFIER
+                        && other.action != ui::screens::key_mapping::PAD_MODIFIER
+                        && !row.key.is_empty()
                         && other.key == row.key
                         && !row.shares.contains(&other.action)
                 })
@@ -222,6 +225,7 @@ fn aim_command() -> Result<String, String> {
             rules: DuelAdvanced,
             blade: matches!(hand, Hand::Lightsaber | Hand::Blade),
             blaster: matches!(hand, Hand::Blaster),
+            bare: false,
             single_blade: false,
         };
         let sent = player_command(&actions, look, uses, || in_hand);
@@ -845,16 +849,18 @@ pub(super) fn file_checks() -> sim::probe::Checks {
     checks
 }
 
-/// A saved `advanced` is played with no Movie Duels to look for.
+/// Fresh default settings play by the Advanced combat rules, with no Movie
+/// Duels to look for.
 fn advanced_without_mod() -> Result<String, String> {
-    let mut settings = Settings::defaults();
-    settings
-        .values
-        .insert(SABER_RULES.into(), "advanced".into());
+    let settings = Settings::defaults();
     let rules = settings.saber_rules();
     check(
-        rules == SaberRules::DuelAdvanced,
-        format!("game.saber_rules = advanced played as {}", rules.name()),
+        rules == SaberRules::DuelAdvanced && settings.value(SABER_RULES) == Some("advanced"),
+        format!(
+            "default game.saber_rules = {:?}, played as {}",
+            settings.value(SABER_RULES),
+            rules.name()
+        ),
     )
 }
 
@@ -1139,7 +1145,8 @@ fn feedback_reset() -> Result<String, String> {
     )
 }
 
-/// The controller tab shows every action but the stick's.
+/// The controller tab shows the chord modifier first, then every action
+/// but the stick's.
 fn pad_rows() -> Result<String, String> {
     let rows = Settings::defaults().pad_rows();
     let stick: Vec<&str> = rows
@@ -1147,9 +1154,85 @@ fn pad_rows() -> Result<String, String> {
         .map(|row| row.action.as_str())
         .filter(|action| ["forward", "backward", "left", "right", "walk"].contains(action))
         .collect();
+    let first = rows
+        .first()
+        .map(|row| (row.action.as_str(), row.key.as_str()));
     check(
-        stick.is_empty() && rows.len() == ACTIONS.len() - STICK.len(),
-        format!("{} rows, the stick's among them: {stick:?}", rows.len()),
+        stick.is_empty()
+            && rows.len() == ACTIONS.len() - STICK.len() + 1
+            && first == Some(("modifier", "LeftTrigger")),
+        format!(
+            "{} rows, first {first:?}, the stick's among them: {stick:?}",
+            rows.len()
+        ),
+    )
+}
+
+/// Making LT the controller's chord modifier (`pad.modifier`) swaps LB and
+/// LT in every binding. Every LB chord moves onto LT, Solo's `LB+LT` becomes
+/// `LT+LB`, an action already on an LT chord moves to the LB chord, Block
+/// moves to LT alone, and the alternate attack and Aim move to LB alone. No
+/// clash remains, and the result persists across a save and a load. Making
+/// RB the modifier moves the power wheel off RB, onto LB. Start, chords and
+/// unknown names are refused as a modifier, and `reset pad` brings LB back.
+fn pad_modifier() -> Result<String, String> {
+    let folder = std::env::temp_dir().join(format!("kjk-pad-modifier-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    let path = folder.join("settings.json");
+
+    let mut settings = Settings::load_from(Some(path.clone()));
+    // Jump on LT+A must change places with bar slot 1's LB+A.
+    settings.apply("pad.jump", "LeftTrigger2+South");
+    settings.apply("pad.modifier", "LeftTrigger2");
+
+    let pad_map = settings.pads();
+    let named = |map: &crate::pad::PadMap, action| map.chord(action).map(crate::pad::Chord::name);
+    let wrong: Vec<String> = [
+        (Action::Bar1, "LeftTrigger2+South"),
+        (Action::Jump, "LB+South"),
+        (Action::Solo, "LeftTrigger2+LeftTrigger"),
+        (Action::DuelAltAttack, "LeftTrigger2+RightTrigger2"),
+        (Action::QuickSave, "LeftTrigger2+Start"),
+        (Action::Block, "LeftTrigger2"),
+        (Action::Aim, "LeftTrigger"),
+        (Action::AltAttack, "LeftTrigger"),
+        (Action::Wheel, "RightTrigger"),
+    ]
+    .into_iter()
+    .filter(|(action, want)| named(&pad_map, *action).as_deref() != Some(*want))
+    .map(|(action, want)| format!("{action:?} {:?}, not {want}", named(&pad_map, action)))
+    .collect();
+    let migrated_ok =
+        wrong.is_empty() && pad_map.modifier() == bevy::input::gamepad::GamepadButton::LeftTrigger2;
+    let clashed = clashes(&settings.pad_rows());
+
+    // Persistence across save/load.
+    let reloaded = Settings::load_from(Some(path.clone()));
+    let persisted = reloaded.pads() == pad_map;
+
+    // Invalid modifiers refused.
+    settings.apply("pad.modifier", "Start");
+    settings.apply("pad.modifier", "LB+South");
+    settings.apply("pad.modifier", "Nonsense");
+    let refused_ok =
+        settings.pads().modifier() == bevy::input::gamepad::GamepadButton::LeftTrigger2;
+
+    // Reset puts pad.modifier and all chords back to LB defaults.
+    settings.apply("reset", "pad");
+    let reset_ok = settings.pads() == crate::pad::PadMap::default();
+
+    // RB as the modifier takes the power wheel off RB.
+    settings.apply("pad.modifier", "RightTrigger");
+    let wheel = named(&settings.pads(), Action::Wheel);
+    let wheel_ok = wheel.as_deref() == Some("LeftTrigger");
+
+    let _ = std::fs::remove_dir_all(&folder);
+    check(
+        migrated_ok && clashed.is_empty() && persisted && refused_ok && reset_ok && wheel_ok,
+        format!(
+            "migrated={migrated_ok} {wrong:?}, clashes={clashed:?}, persisted={persisted}, refused={refused_ok}, reset={reset_ok}, wheel with RB as modifier={wheel:?}"
+        ),
     )
 }
 
@@ -1209,22 +1292,50 @@ fn block_shares() -> Result<String, String> {
 fn shared_button() -> Result<String, String> {
     use crate::sim_host::{InHand, share_button};
     use sim::combat::saber::SaberRules::{DuelAdvanced as Mda, Ja};
-    let hand = |rules, blade: bool| InHand {
+    let hand = |rules, blade: bool, bare: bool| InHand {
         rules,
         blade,
-        blaster: !blade,
+        blaster: !blade && !bare,
+        bare,
         single_blade: false,
     };
     // A lightsaber, lit or put away, and a vibroblade are each a blade
     // (`InHand::of`), whether the player moves their own character or the
     // companion they lead.
     let rows = [
-        ("MDA, lightsaber", hand(Mda, true), true, (false, true)),
-        ("MDA, blaster", hand(Mda, false), true, (true, false)),
-        ("MDA, vibroblade", hand(Mda, true), true, (false, true)),
-        ("JA, lightsaber", hand(Ja, true), true, (true, false)),
-        ("MDA, Block rebound", hand(Mda, true), false, (true, true)),
-        ("JA, Block rebound", hand(Ja, true), false, (true, true)),
+        (
+            "MDA, lightsaber",
+            hand(Mda, true, false),
+            true,
+            (false, true),
+        ),
+        ("MDA, blaster", hand(Mda, false, false), true, (true, false)),
+        (
+            "MDA, vibroblade",
+            hand(Mda, true, false),
+            true,
+            (false, true),
+        ),
+        (
+            "MDA, bare hands",
+            hand(Mda, false, true),
+            true,
+            (false, true),
+        ),
+        ("JA, lightsaber", hand(Ja, true, false), true, (true, false)),
+        ("JA, bare hands", hand(Ja, false, true), true, (true, false)),
+        (
+            "MDA, Block rebound",
+            hand(Mda, true, false),
+            false,
+            (true, true),
+        ),
+        (
+            "JA, Block rebound",
+            hand(Ja, true, false),
+            false,
+            (true, true),
+        ),
     ];
     let pressed = sim::Command {
         buttons: sim::buttons::ALT_ATTACK,
@@ -1266,6 +1377,7 @@ fn next_feat_style() -> Result<String, String> {
             rules: sim::combat::saber::SaberRules::Ja,
             blade: single_blade,
             blaster: false,
+            bare: false,
             single_blade,
         };
         let sent = player_command(&actions, look, uses, || in_hand);

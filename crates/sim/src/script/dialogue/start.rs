@@ -44,8 +44,31 @@ impl Step<'_> {
         };
         if !start.bark && (busy(start.owner) || listeners.into_iter().any(busy)) {
             // A trigger's call that a guest's body set off asks again next
-            // step, until both sides are free (`View::guest_call`).
-            if self.view.guest_call(start.cue) {
+            // step, until both sides are free (`View::guest_call`), unless
+            // that same trigger or conversation is already playing or queued.
+            let same_call = |owner: ObjectId, dialog: &str, cue: Option<crate::script::Cue>| {
+                (owner == start.owner && dialog.eq_ignore_ascii_case(&start.dialog))
+                    || cue
+                        .zip(start.cue)
+                        .is_some_and(|(a, b)| a.trigger == b.trigger)
+            };
+            let already_playing = self.state.talk.conversations.iter().any(|c| {
+                same_call(c.owner, &c.dialog, None)
+                    || (Some(c.id) == start.after_talk
+                        && c.dialog.eq_ignore_ascii_case(&start.dialog))
+            }) || self
+                .state
+                .talk
+                .asked
+                .iter()
+                .any(|a| same_call(a.owner, &a.dialog, a.cue));
+            let waiting_on_parent = start.after_talk.is_some_and(|id| {
+                self.state.talk.conversations.iter().any(|c| {
+                    c.id == id
+                        && !(c.until_ms == u64::MAX && !c.replies.is_empty() && c.chosen.is_none())
+                })
+            });
+            if (self.view.guest_call(start.cue) || waiting_on_parent) && !already_playing {
                 self.state.talk.asked.push(start);
                 return;
             }
@@ -93,17 +116,31 @@ impl Step<'_> {
             // of a conversation with no entry to start from].
             if !start.bark {
                 let heard = (false, Heard::Area);
-                self.finish(id, (start.owner, start.pc), &start.dialog, heard);
+                self.finish(id, (start.owner, start.pc), &start.dialog, heard, false);
             }
             return;
         };
         let replies = self.offer(dlg, id, entry, start.owner, start.pc);
         let node = &dlg.entries[entry as usize];
         let speaker = self.speaker(&node.speaker, start.owner);
-        let one_liner = replies.len() == 1 && {
-            let reply = &dlg.replies[replies[0] as usize];
-            says_nothing(library, reply) && reply.links.is_empty()
-        };
+        // Cutscenes, staged conversations, silent beats, and lines that wait on
+        // an animation or fade must enter full conversation mode
+        // (`show`) rather than barking and running their leaf reply immediately
+        // (K1's `stunt_31b` / `31b_convers`, whose lone silent entry plays a
+        // camera animation before its silent reply jumps to `lev_m40ac`).
+        let one_liner = !dlg.staged()
+            && dlg.camera_model.is_empty()
+            && !says_nothing(library, node)
+            && node.wait_flags == 0
+            && node.fade.kind == 0
+            && match replies.as_slice() {
+                [] => true,
+                [first] => {
+                    let reply = &dlg.replies[*first as usize];
+                    says_nothing(library, reply) && reply.links.is_empty()
+                }
+                _ => false,
+            };
         if start.bark || one_liner {
             self.progress(node);
             let text = Said::Entry {
@@ -118,7 +155,7 @@ impl Step<'_> {
             });
             self.state.talk.barks.push(Bark {
                 who: speaker,
-                until_ms: now + bark_ms(library, &text),
+                until_ms: now + bark_ms_with_rules(library, &text, self.book),
                 text,
             });
             // A conversation of one line runs its scripts as a longer one
@@ -126,12 +163,17 @@ impl Step<'_> {
             // reply's too, taken as it ends; a bark (`SpeakOneLiner…`) only
             // speaks.
             if one_liner && !start.bark {
-                let reply = &dlg.replies[replies[0] as usize];
-                for call in [&node.script, &node.script2, &reply.script, &reply.script2] {
-                    self.call(call, id, start.owner, start.pc);
+                for call in [&node.script, &node.script2] {
+                    self.call_action(call, id, start.owner, start.pc);
+                }
+                if let Some(&first) = replies.first() {
+                    let reply = &dlg.replies[first as usize];
+                    for call in [&reply.script, &reply.script2] {
+                        self.call_action(call, id, start.owner, start.pc);
+                    }
                 }
                 let heard = (false, Heard::Owner);
-                self.finish(id, (start.owner, start.pc), &start.dialog, heard);
+                self.finish(id, (start.owner, start.pc), &start.dialog, heard, true);
             }
             return;
         }
@@ -182,6 +224,8 @@ impl Step<'_> {
             listener,
             party,
             locked: party || story_abort(library, dlg),
+            lock_turn: self.state.lock_turn.iter().copied().map(ObjectId).collect(),
+            lock_head: self.state.lock_head.iter().copied().map(ObjectId).collect(),
             ..Conversation::default()
         });
         if let Some(who) = gathers {
@@ -217,7 +261,7 @@ impl Step<'_> {
         let near = |body: ObjectId| {
             view.thing(body).is_some_and(|thing| {
                 let apart = crate::math::length(crate::math::sub(thing.position, centre));
-                apart <= crate::world::coop_talk::GATHER_BEYOND_M
+                apart <= self.book.dialogue.coop.gather_beyond_m
                     && (view.sees)(thing.position, centre)
             })
         };

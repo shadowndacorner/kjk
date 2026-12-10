@@ -21,6 +21,10 @@ const STICK: f32 = 0.5;
 /// long, then this often (seconds).
 const FIRST_REPEAT: f32 = 0.35;
 const REPEAT: f32 = 0.12;
+/// A stick let go springs past the middle, and a flick the opposite way
+/// within this long (seconds) after a held direction is let go is that
+/// bounce, not a flick.
+const BOUNCE: f32 = 0.15;
 
 /// A held stick's direction and when it fires next.
 #[derive(Default)]
@@ -58,6 +62,19 @@ impl Repeat {
 pub(crate) struct Held {
     moves: Repeat,
     scroll: Repeat,
+    /// The direction last let go, and the seconds since.
+    let_go: Option<(Key, f32)>,
+}
+
+/// The direction opposite `key`'s, for a move of the focus.
+fn opposite(key: Key) -> Option<Key> {
+    Some(match key {
+        Key::Up => Key::Down,
+        Key::Down => Key::Up,
+        Key::Left => Key::Right,
+        Key::Right => Key::Left,
+        _ => return None,
+    })
 }
 
 fn key_of(code: KeyCode, shift: bool) -> Option<Key> {
@@ -106,6 +123,7 @@ pub(crate) fn gather(
     typed: &mut MessageReader<KeyboardInput>,
     wheel: &mut MessageReader<MouseWheel>,
     pads: Option<(&crate::pad::Pads, bool)>,
+    pad_map: Option<&crate::pad::PadMap>,
     window: Option<&Window>,
     window_size: Vec2,
     dt: f32,
@@ -173,16 +191,34 @@ pub(crate) fn gather(
         Some((gamepads, open)) => (Some(gamepads), open),
         None => (None, false),
     };
+    let pad_map = pad_map.unwrap_or_else(|| crate::pad::PadMap::defaults());
     // A held D-pad direction moves the focus as the held left stick does,
     // and wins over the stick while both are held.
     let mut dpad = None;
+    // A slow frame can hold a whole press of the D-pad or a flick of the
+    // stick, pressed and let go before the frame reads them. Each still
+    // moves the focus once. A D-pad direction let go and pressed again
+    // within one frame moves it again.
+    let (mut tapped, mut pressed_again, mut flick) = (Vec::new(), false, Vec2::ZERO);
     for (gamepad, sticks) in gamepads.into_iter().flatten() {
-        let shift = gamepad.pressed(crate::pad::SHIFT);
+        let start_chord = pad_map.is_start_chord_held(gamepad);
         dpad = dpad.or_else(|| {
             (DPAD.iter())
                 .find(|(button, _)| gamepad.pressed(*button))
                 .map(|(_, key)| *key)
         });
+        for (button, key) in DPAD {
+            if gamepad.just_pressed(button) && gamepad.just_released(button) {
+                if gamepad.pressed(button) {
+                    pressed_again = true;
+                } else {
+                    tapped.push(key);
+                }
+            }
+        }
+        if flick.length() < sticks.left_reach.length() {
+            flick = sticks.left_reach;
+        }
         for (button, key) in [
             (GamepadButton::South, Key::Activate),
             (GamepadButton::East, Key::Back),
@@ -198,38 +234,37 @@ pub(crate) fn gather(
             (GamepadButton::LeftTrigger2, Key::PrevPage),
             (GamepadButton::RightTrigger2, Key::NextPage),
         ] {
-            // In play B crouches, and LB's Menu is the quick save.
-            let play =
-                !open && button == GamepadButton::East || shift && button == GamepadButton::Start;
+            // In play B crouches. A Start chord (LB+Menu for Quick save, or
+            // LT+Menu with LT as the modifier) never sends Menu, whether or
+            // not a menu is open.
+            let play = !open && button == GamepadButton::East
+                || start_chord && button == GamepadButton::Start;
             if gamepad.just_pressed(button) && !play {
                 input.keys.push(key);
             }
         }
-        // Each button pressed by its chord's name, for binding it
-        // (`key_mapping`). LB is the chord's layer, so LB's own press is
-        // named alone. LB let go is sent too, so that the entry can bind LB
-        // alone.
+        // Each bindable button pressed and released by its raw name
+        // (`Pad:LeftTrigger2`, `Released:Pad:LeftTrigger2`), so `KeyEntry` can
+        // form a chord with any held modifier button or bind a button alone on
+        // release. Unmapped `GamepadButton::Other(code)` inputs (emitted by
+        // Bevy 0.20 on light PS4/PS5 trigger pulls and extra buttons) are
+        // skipped so they do not hijack or cancel rebinding.
         use ui::screens::key_mapping::{PAD_RAW, RELEASED_RAW};
-        let layer = crate::pad::Layer::of(gamepad);
-        let named = |button: GamepadButton| {
-            let layer = if button == crate::pad::SHIFT {
-                crate::pad::Layer::Alone
-            } else {
-                layer
-            };
-            format!("{PAD_RAW}{}", crate::pad::Chord { layer, button }.name())
-        };
+        let named = |button: GamepadButton| format!("{PAD_RAW}{}", crate::pad::button_name(button));
         input.raw.extend(
             gamepad
                 .digital()
                 .get_just_pressed()
+                .filter(|button| crate::pad::is_bindable(**button))
                 .map(|button| named(*button)),
         );
-        if gamepad.just_released(crate::pad::SHIFT) {
-            input
-                .raw
-                .push(format!("{RELEASED_RAW}{}", named(crate::pad::SHIFT)));
-        }
+        input.raw.extend(
+            gamepad
+                .digital()
+                .get_just_released()
+                .filter(|button| crate::pad::is_bindable(**button))
+                .map(|button| format!("{RELEASED_RAW}{}", named(*button))),
+        );
         let (left, right) = (sticks.left, sticks.right);
         if stick.length() < left.length() {
             stick = left;
@@ -238,8 +273,24 @@ pub(crate) fn gather(
             scroll = right.y;
         }
     }
-    held.moves
-        .hold(dpad.or_else(|| stick_key(stick)), dt, &mut input.keys);
+    let moving = dpad.or_else(|| stick_key(stick));
+    if pressed_again {
+        held.moves = Repeat::default();
+    }
+    held.let_go = match (held.moves.key, moving) {
+        (Some(key), None) => Some((key, 0.0)),
+        _ => (held.let_go)
+            .map(|(key, since)| (key, since + dt))
+            .filter(|(_, since)| *since < BOUNCE),
+    };
+    let bounce = held.let_go.and_then(|(key, _)| opposite(key));
+    if held.moves.key.is_none() && moving.is_none() && tapped.is_empty() {
+        input
+            .keys
+            .extend(stick_key(flick).filter(|key| Some(*key) != bounce));
+    }
+    input.keys.extend(tapped);
+    held.moves.hold(moving, dt, &mut input.keys);
     let scrolling = (scroll.abs() > STICK).then_some(if scroll > 0.0 {
         Key::ScrollUp
     } else {

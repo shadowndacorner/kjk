@@ -7,14 +7,17 @@
 
 use std::f32::consts::FRAC_PI_2;
 
+use bevy::camera::CameraProjection;
 use bevy::prelude::*;
 
 use super::{
-    BoxTally, Line, Seen, ShadowBox, Traced, bounds, capsule_of, casting_lights, fill,
-    outside_capsules, reach_of, sight_of, world_box,
+    BoxTally, Line, SHADOW_REACH, SUN_RADIUS, Seen, ShadowBox, StickyTileSlots, TILES, Traced,
+    bounds, capsule_of, casting_lights, fill, gpu_tile, outside_capsules, reach_of,
+    reaches_visible_room, shadow_volume_in_frustum, sight_of, tile_view, world_box,
 };
 use crate::material::{GpuLight, LIGHT_COMBAT};
 use crate::probe_kit::{Checks, check};
+use crate::shadow_tiles::{ShadowAtlasConfig, slot_rect_for};
 
 /// The checks, for `capsule_shadows` in the approved tests.
 pub fn probes() -> Checks {
@@ -28,6 +31,14 @@ pub fn probes() -> Checks {
         ("box_placed", box_placed()),
         ("reach_holds_casters", reach_holds_casters()),
         ("held_light_casts_none", held_light_casts_none()),
+        ("tile_reach_bounds", tile_reach_bounds()),
+        (
+            "offscreen_caster_shadow_kept",
+            offscreen_caster_shadow_kept(),
+        ),
+        ("sealed_room_caster_culled", sealed_room_caster_culled()),
+        ("sticky_slot_stability", sticky_slot_stability()),
+        ("atlas_tier_vram_bounds", atlas_tier_vram_bounds()),
     ]
 }
 
@@ -329,6 +340,130 @@ fn held_light_casts_none() -> Result<String, String> {
         format!(
             "lights casting {bits:#b}, held {}; wanted 0b10 and 1",
             traced.held
+        ),
+    )
+}
+
+/// `tile_view` and `gpu_tile` record each light's reach in `GpuTile::depth.w`,
+/// and their clip matrix puts a point in front of the near plane at `z < 0.0`
+/// and a point past the light's radius at `w >= depth.w`.
+fn tile_reach_bounds() -> Result<String, String> {
+    let centre = Vec3::new(0.0, 1.0, 2.0);
+    let radius = 1.0;
+    let rect = UVec4::new(0, 0, 256, 256);
+
+    let point = light(Vec3::new(0.0, 1.0, 0.0), 5.0);
+    let (pv, ps) = tile_view(&point, centre, radius, true).ok_or("point tile missing")?;
+    let pt = gpu_tile(pv, rect, ps, 0);
+
+    let mut line = light(Vec3::new(0.0, 1.0, 0.0), 5.0);
+    line.way = Vec4::new(1.0, 0.0, 0.0, 1.5);
+    let (lv, ls) = tile_view(&line, centre, radius, true).ok_or("line tile missing")?;
+    let lt = gpu_tile(lv, rect, ls, 0);
+
+    let sun = light(Vec3::new(0.0, 500.0, 0.0), SUN_RADIUS);
+    let (sv, ss) = tile_view(&sun, centre, radius, false).ok_or("sun tile missing")?;
+    let st = gpu_tile(sv, rect, ss, 0);
+
+    let in_front_of_near = pt.view_proj * Vec4::new(0.0, 1.0, 0.5, 1.0);
+    let on_caster = pt.view_proj * centre.extend(1.0);
+    let past_radius = pt.view_proj * Vec4::new(0.0, 1.0, 6.0, 1.0);
+
+    let ok = (pt.depth.w - 5.0).abs() < 1e-4
+        && (lt.depth.w - 8.0).abs() < 1e-4
+        && st.depth.w >= 1e9
+        && in_front_of_near.z < 0.0
+        && on_caster.z > 0.0
+        && on_caster.w < pt.depth.w
+        && past_radius.w >= pt.depth.w;
+    check(
+        ok,
+        format!(
+            "depths=({}, {}, {}), clips=(near:{in_front_of_near}, caster:{on_caster}, far:{past_radius})",
+            pt.depth.w, lt.depth.w, st.depth.w
+        ),
+    )
+}
+
+/// A caster behind the camera whose sun shines toward the camera casts a
+/// shadow into the frustum and must NOT be culled; one whose sun shines away
+/// behind the eye is safely culled.
+fn offscreen_caster_shadow_kept() -> Result<String, String> {
+    let frustum = PerspectiveProjection::default()
+        .compute_frustum(&GlobalTransform::from(Transform::IDENTITY));
+    let caster_behind = Vec3::new(0.0, 1.0, 5.0);
+    let sun_into_view = light(Vec3::new(0.0, 2.0, 200.0), SUN_RADIUS);
+    let sun_away = light(Vec3::new(0.0, 2.0, -200.0), SUN_RADIUS);
+    let kept = shadow_volume_in_frustum(
+        caster_behind,
+        1.0,
+        SHADOW_REACH,
+        &[sun_into_view],
+        1,
+        Vec3::ZERO,
+        &frustum,
+    );
+    let culled = !shadow_volume_in_frustum(
+        caster_behind,
+        1.0,
+        SHADOW_REACH,
+        &[sun_away],
+        1,
+        Vec3::ZERO,
+        &frustum,
+    );
+    check(kept && culled, format!("kept={kept}, culled={culled}"))
+}
+
+/// A caster whose `unseen` mask blocks all currently shown rooms reaches no
+/// visible room; one unblocked for at least one shown room does.
+fn sealed_room_caster_culled() -> Result<String, String> {
+    let shown = [true, false, true];
+    // Room 0 and room 2 masked as unseen -> bits 0 and 2 set = 0b101
+    let blocked = UVec4::new(0b101, 0, 0, 0);
+    // Room 2 unblocked -> only room 0 and 1 masked = 0b011
+    let visible = UVec4::new(0b011, 0, 0, 0);
+    check(
+        !reaches_visible_room(blocked, &shown) && reaches_visible_room(visible, &shown),
+        "sealed room bitmask visibility check".to_string(),
+    )
+}
+
+/// An idle caster keeps its identical atlas slot when closer casters enter
+/// and leave.
+fn sticky_slot_stability() -> Result<String, String> {
+    let mut sticky = StickyTileSlots::default();
+    sticky.begin_frame();
+    let s_idle = sticky.take(42, 100);
+    let s_other = sticky.take(7, 100);
+    sticky.begin_frame();
+    let s_new = sticky.take(99, 100);
+    let s_idle_after = sticky.take(42, 100);
+    check(
+        s_idle.is_some() && s_idle == s_idle_after && s_other != s_idle && s_new != s_idle,
+        format!("idle={s_idle:?}, idle_after={s_idle_after:?}, new={s_new:?}"),
+    )
+}
+
+/// The 1024 low-VRAM tier fits 64 tiles of 128x128 cleanly inside 4 MiB and
+/// the 2048 default tier fits 64 tiles of 256x256 inside 16 MiB.
+fn atlas_tier_vram_bounds() -> Result<String, String> {
+    let low = ShadowAtlasConfig::low_vram_tier();
+    let high = ShadowAtlasConfig::high_tier();
+    let last_low = slot_rect_for(TILES - 1, low);
+    let last_high = slot_rect_for(TILES - 1, high);
+    let ok = low.atlas_bytes() == 4 * 1024 * 1024
+        && high.atlas_bytes() == 16 * 1024 * 1024
+        && last_low.x + last_low.z <= low.atlas_size
+        && last_low.y + last_low.w <= low.atlas_size
+        && last_high.x + last_high.z <= high.atlas_size
+        && last_high.y + last_high.w <= high.atlas_size;
+    check(
+        ok,
+        format!(
+            "low_bytes={}, high_bytes={}, last_low={last_low}, last_high={last_high}",
+            low.atlas_bytes(),
+            high.atlas_bytes()
         ),
     )
 }

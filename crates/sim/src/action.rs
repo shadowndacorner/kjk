@@ -261,8 +261,13 @@ pub enum Action {
     /// (by the rule of `Fit`), made together, or none of them
     /// (`script::items::State::assemble`).
     Assemble { item: u32, changes: Vec<Fitting> },
-    /// A combat arena's order (`world::arena`), on an arena level only.
+    /// A combat arena's order (`world::arena`). It is carried out on an
+    /// arena level, and on any other level when the cheat rule lets the
+    /// seat cheat (`world::cheats`).
     Arena(ArenaOrder),
+    /// A console order that changes the game (`world::cheats`). The cheat
+    /// rule decides whether the seat may give it.
+    Cheat(CheatOrder),
     /// Stance set `set` of the level's sets for character `whom`
     /// (`world::stances`). A seat picks for its own character, and the first
     /// seat also for any party member. Set 0 picks the character's table
@@ -286,6 +291,14 @@ pub enum Action {
     /// A live co-op player's conversation pick (`Reply`, `Skip`, `Point`, or
     /// `Leave`) sent reliably as an action rather than via `Command::reply`.
     DialogPick(crate::script::dialogue::Pick),
+    /// A mod action declared in `mod.toml` (`[inputs.<id>]`, kind = "action",
+    /// Phase 2B.2). Delivered on the authority to the `ModAction` hooks of
+    /// `mod_index` with `tag` and up to `MAX_MOD_ACTION_PAYLOAD` (64) bytes.
+    Mod {
+        mod_index: u16,
+        tag: u16,
+        payload: Vec<u8>,
+    },
 }
 
 /// A rebuild's second class byte when it has none (`ArenaOrder::Rebuild`).
@@ -346,6 +359,71 @@ pub enum ArenaOrder {
         who: crate::snapshot::SimId,
         sheet: Box<crate::combat::Sheet>,
     },
+}
+
+/// A console order that changes the game (`Action::Cheat`,
+/// `world::cheats`). `Credits` and `Xp` add to the party's totals (clamped
+/// between 0 and the console limits).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheatOrder {
+    /// Who may cheat from now on. Only the first seat may send it.
+    Policy(crate::world::cheats::Rule),
+    /// `count` of the item of this template added to the party's inventory.
+    Item { template: String, count: u16 },
+    /// This many credits added to the party's credits (taken away when
+    /// negative). The total stays between 0 and the console's limit.
+    Credits(i32),
+    /// This many experience points added to the party's experience. The
+    /// total stays between 0 and the console's limit.
+    Xp(i32),
+    /// `who` given full hit points and Force points. With no one named,
+    /// every party member the seat may change.
+    Heal { who: Option<crate::snapshot::SimId> },
+    /// The creature `who` killed in the normal way, so its death script
+    /// runs.
+    Kill { who: Mark },
+    /// The script global `name` set to `value`. A boolean global is set
+    /// true for any value but 0.
+    Global { name: String, value: i32 },
+    /// The script `resref` run with `who` as its caller, or with no caller
+    /// when no one is named. The script reads `params` with KOTOR 2's
+    /// `GetScriptParameter` and `GetScriptStringParameter`.
+    Script {
+        resref: String,
+        who: Option<crate::snapshot::SimId>,
+        params: ScriptParams,
+    },
+    /// Changes nothing but the mark that the game was cheated. The console's
+    /// `warp` sends it, because a warp skips parts of the story outside the
+    /// simulation.
+    Warped,
+}
+
+/// The parameters a console command gives the script it runs
+/// (`CheatOrder::Script`). KOTOR 2's `GetScriptParameter(1)` to
+/// `GetScriptParameter(5)` read `numbers`, and `GetScriptStringParameter`
+/// reads `text`, as they read a conversation script's parameters. `text` is
+/// game text, one character for each byte (`fmt_odyssey::code_page`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScriptParams {
+    pub numbers: [i32; 5],
+    pub text: String,
+}
+
+impl ScriptParams {
+    /// Whether every number is 0 and the text is empty, as a script without
+    /// parameters reads them.
+    pub fn is_empty(&self) -> bool {
+        self.numbers == [0; 5] && self.text.is_empty()
+    }
+}
+
+/// An object a cheat order names: by its id, or by its tag (the nearest
+/// object so tagged to the seat's body).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mark {
+    Id(crate::snapshot::SimId),
+    Tag(String),
 }
 
 /// What a seat asks of its body's readied grenade (`Action::Grenade`).
@@ -482,6 +560,17 @@ impl Workbench {
     }
 }
 
+/// The bench a shown screen (`notice::Bench`) is, as its buttons send it.
+impl From<&crate::notice::Bench> for Workbench {
+    fn from(shown: &crate::notice::Bench) -> Workbench {
+        Workbench {
+            list: shown.list.clone(),
+            lab: shown.lab,
+            maker: shown.maker,
+        }
+    }
+}
+
 /// What a Use does to its object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verb {
@@ -570,6 +659,140 @@ const PLAY: u8 = 69;
 const JOIN_TALKS: u8 = 72;
 const SCREEN: u8 = 73;
 const DIALOG_PICK: u8 = 74;
+const CHEAT: u8 = 75;
+// Tags 76..=80 are reserved for pull request 883 (Multi-PC co-op).
+const MOD_ACTION: u8 = 81;
+
+/// A cheat order's optional object: `u32::MAX` for none.
+const NO_ONE: u32 = u32::MAX;
+
+fn encode_someone(out: &mut Writer, who: Option<crate::snapshot::SimId>) {
+    out.u32(who.map_or(NO_ONE, |who| who.0));
+}
+
+fn decode_someone(input: &mut Reader) -> Result<Option<crate::snapshot::SimId>, DecodeError> {
+    let who = input.u32()?;
+    Ok((who != NO_ONE).then_some(crate::snapshot::SimId(who)))
+}
+
+impl CheatOrder {
+    fn encode(&self, out: &mut Writer) {
+        match self {
+            CheatOrder::Policy(rule) => {
+                out.u8(0);
+                out.u8(rule.code());
+            }
+            CheatOrder::Item { template, count } => {
+                out.u8(1);
+                out.string(template);
+                out.u16(*count);
+            }
+            CheatOrder::Credits(amount) => {
+                out.u8(2);
+                out.u32(*amount as u32);
+            }
+            CheatOrder::Xp(total) => {
+                out.u8(3);
+                out.u32(*total as u32);
+            }
+            CheatOrder::Heal { who } => {
+                out.u8(4);
+                encode_someone(out, *who);
+            }
+            CheatOrder::Kill { who: Mark::Id(id) } => {
+                out.u8(5);
+                out.u32(id.0);
+            }
+            CheatOrder::Kill {
+                who: Mark::Tag(tag),
+            } => {
+                out.u8(6);
+                out.string(tag);
+            }
+            CheatOrder::Global { name, value } => {
+                out.u8(7);
+                out.string(name);
+                out.u32(*value as u32);
+            }
+            CheatOrder::Script {
+                resref,
+                who,
+                params,
+            } if params.is_empty() => {
+                out.u8(8);
+                out.string(resref);
+                encode_someone(out, *who);
+            }
+            CheatOrder::Script {
+                resref,
+                who,
+                params,
+            } => {
+                out.u8(10);
+                out.string(resref);
+                encode_someone(out, *who);
+                for number in params.numbers {
+                    out.u32(number as u32);
+                }
+                out.string(&params.text);
+            }
+            CheatOrder::Warped => out.u8(9),
+        }
+    }
+
+    fn decode(input: &mut Reader) -> Result<CheatOrder, DecodeError> {
+        let at = input.at();
+        Ok(match input.u8()? {
+            0 => {
+                let at = input.at();
+                let code = input.u8()?;
+                let rule = crate::world::cheats::Rule::from_code(code)
+                    .ok_or_else(|| input.invalid("cheat rule", at))?;
+                CheatOrder::Policy(rule)
+            }
+            1 => CheatOrder::Item {
+                template: input.string()?,
+                count: input.u16()?,
+            },
+            2 => CheatOrder::Credits(input.u32()? as i32),
+            3 => CheatOrder::Xp(input.u32()? as i32),
+            4 => CheatOrder::Heal {
+                who: decode_someone(input)?,
+            },
+            5 => CheatOrder::Kill {
+                who: Mark::Id(crate::snapshot::SimId(input.u32()?)),
+            },
+            6 => CheatOrder::Kill {
+                who: Mark::Tag(input.string()?),
+            },
+            7 => CheatOrder::Global {
+                name: input.string()?,
+                value: input.u32()? as i32,
+            },
+            8 => CheatOrder::Script {
+                resref: input.string()?,
+                who: decode_someone(input)?,
+                params: ScriptParams::default(),
+            },
+            9 => CheatOrder::Warped,
+            10 => {
+                let resref = input.string()?;
+                let who = decode_someone(input)?;
+                let mut numbers = [0; 5];
+                for number in &mut numbers {
+                    *number = input.u32()? as i32;
+                }
+                let text = input.string()?;
+                CheatOrder::Script {
+                    resref,
+                    who,
+                    params: ScriptParams { numbers, text },
+                }
+            }
+            _ => return Err(input.invalid("cheat order", at)),
+        })
+    }
+}
 
 /// A byte that is 0 (false) or 1 (true), as an action's flag.
 fn flag(input: &mut Reader) -> Result<bool, DecodeError> {
@@ -909,6 +1132,22 @@ impl Action {
                     }
                 }
             }
+            Action::Cheat(order) => {
+                out.u8(CHEAT);
+                order.encode(out);
+            }
+            Action::Mod {
+                mod_index,
+                tag,
+                payload,
+            } => {
+                out.u8(MOD_ACTION);
+                out.u16(*mod_index);
+                out.u16(*tag);
+                let len = payload.len().min(sim_core::hooks::MAX_MOD_ACTION_PAYLOAD);
+                out.u8(len as u8);
+                out.bytes(&payload[..len]);
+            }
         }
     }
 
@@ -1146,6 +1385,22 @@ impl Action {
                     _ => return Err(input.invalid("arena order", at)),
                 })
             }
+            CHEAT => Action::Cheat(CheatOrder::decode(input)?),
+            MOD_ACTION => {
+                let mod_index = input.u16()?;
+                let tag = input.u16()?;
+                let len_at = input.at();
+                let len = usize::from(input.u8()?);
+                if len > sim_core::hooks::MAX_MOD_ACTION_PAYLOAD {
+                    return Err(input.invalid("mod action payload", len_at));
+                }
+                let payload = input.take(len)?.to_vec();
+                Action::Mod {
+                    mod_index,
+                    tag,
+                    payload,
+                }
+            }
             _ => return Err(input.invalid("action", at)),
         })
     }
@@ -1209,10 +1464,12 @@ impl Action {
             | Action::ReturnToShip
             | Action::Forfeit
             | Action::Arena(_)
+            | Action::Cheat(_)
             | Action::PickStance { .. }
             | Action::JoinTalks(_)
             | Action::Screen(_)
-            | Action::DialogPick(_) => None,
+            | Action::DialogPick(_)
+            | Action::Mod { .. } => None,
         }
     }
 

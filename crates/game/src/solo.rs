@@ -80,9 +80,17 @@ pub struct Hosted {
     waiting: VecDeque<(Peer, Vec<u8>)>,
     /// Players' actions held back while a break holds, for the tick that ends it.
     after_break: Vec<(Seat, Action)>,
+    /// `(mod_index, tag)` pairs of mod actions allowed to pass a tactical break.
+    pause_actions: Vec<(u16, u16)>,
 }
 
 impl Hosted {
+    fn passes_break(&self, seat: Seat, action: &Action) -> bool {
+        match action {
+            Action::Mod { mod_index, tag, .. } => self.pause_actions.contains(&(*mod_index, *tag)),
+            _ => sim::party::passes_break(seat, action),
+        }
+    }
     /// Moves what the server has to send; whether it had any.
     fn route(&mut self, now: NetTime) -> bool {
         let mut moved = false;
@@ -113,6 +121,10 @@ impl Hosted {
         &self.server
     }
 
+    pub(crate) fn server_mut(&mut self) -> &mut Server {
+        &mut self.server
+    }
+
     pub(crate) fn commands_for(&mut self, tick: u64, paused_by: Option<Seat>) -> TickInput {
         let mut input = self.server.commands_for(tick);
         let mut actions = std::mem::take(&mut self.after_break);
@@ -123,7 +135,7 @@ impl Hosted {
             })
         });
         for (seat, action) in actions {
-            if ends || action == Action::Resume || sim::party::passes_break(seat, &action) {
+            if ends || action == Action::Resume || self.passes_break(seat, &action) {
                 input.act(seat, action);
             } else {
                 self.after_break.push((seat, action));
@@ -260,6 +272,7 @@ impl OpenNet {
             host_end,
             waiting: VecDeque::new(),
             after_break: Vec::new(),
+            pause_actions: Vec::new(),
         }));
         let net = NetThread::spawn(socket, hosted.clone(), clock())
             .map_err(|error| format!("the net thread: {error}"))?;
@@ -352,12 +365,25 @@ fn server_config(
 }
 
 /// This build, named `name`, with `games`' world data
-/// (`Credentials::check` compares them). The build names the rulebook's
-/// edition too: two builds of one commit whose books were edited apart
-/// (a playtest's change not yet committed) play by different rules.
+/// (`Credentials::check` compares them). Uses compile-time defaults; callers
+/// with an active runtime rulebook should use [`credentials_with_rules`].
 pub fn credentials(name: &str, games: Vec<GameFingerprint>) -> Credentials {
+    credentials_with_rules(name, games, &rules::DEFAULTS)
+}
+
+/// [`credentials`] stamped with `book.handshake_edition()` so co-op peers
+/// running mismatched runtime rule overlays are rejected cleanly at handshake.
+pub fn credentials_with_rules(
+    name: &str,
+    games: Vec<GameFingerprint>,
+    book: &rules::RuleBook,
+) -> Credentials {
     Credentials {
-        build: format!("{} rules {:016x}", env!("KJK_GIT_SHA"), rules::EDITION),
+        build: format!(
+            "{} rules {:016x}",
+            env!("KJK_GIT_SHA"),
+            book.handshake_edition()
+        ),
         games,
         name: name.to_string(),
         reconnect: None,
@@ -415,9 +441,34 @@ impl Solo {
         listen: Option<Box<Listen>>,
         folder: &Path,
     ) -> Result<Solo, String> {
+        Self::new_with_rules(
+            level,
+            request,
+            rate,
+            start,
+            listen,
+            folder,
+            Arc::new(rules::RuleBook::defaults()),
+        )
+    }
+
+    /// [`Self::new`] whose loopback client predicts and rebases with `rules`.
+    pub fn new_with_rules(
+        level: &Level,
+        request: LevelRequest,
+        rate: TickRate,
+        start: &Snapshot,
+        listen: Option<Box<Listen>>,
+        folder: &Path,
+        rules: Arc<rules::RuleBook>,
+    ) -> Result<Solo, String> {
         let (socket, credentials, join_key) = match listen {
             Some(listen) => (Some(listen.socket), listen.credentials, listen.join_key),
-            None => (None, credentials("local", Vec::new()), None),
+            None => (
+                None,
+                credentials_with_rules("local", Vec::new(), &rules),
+                None,
+            ),
         };
         let hosting = socket.is_some();
         // Under MDA a host with stance sets names them, so a guest must
@@ -425,27 +476,32 @@ impl Solo {
         let stances = level
             .anims()
             .stances()
-            .filter(|sets| start.saber_rules.duel() && !sets.is_empty());
+            .filter(|sets| start.saber_rules.stance_sets() && !sets.is_empty());
         let mut credentials = credentials;
         if let Some(sets) = stances {
             credentials.games.push(net::handshake::GameFingerprint {
                 game: net::wire::STANCE_GAME.to_string(),
-                digest: sets.digest(),
+                digest: sets.base_digest(),
                 groups: Vec::new(),
             });
         }
         let config = ServerConfig {
-            stances: stances.map_or_else(Vec::new, |sets| sets.ids()),
+            stances: stances.map_or_else(Vec::new, |sets| sets.base_ids()),
             ..server_config(start.seats(), rate, hosting, join_key, credentials.clone())
         };
+        let pause_actions: Vec<(u16, u16)> = level
+            .mods()
+            .map_or_else(Vec::new, |mods| mods.pause_actions().to_vec());
         let (hosted, client_end, net, address, recv_buffer) = match socket {
             // The lobby's players are kept: each is welcomed into its seat
             // now that the world exists.
             Some(Listening::Lobby(open)) => {
                 let open = *open;
-                lock(&open.hosted)
-                    .server
-                    .begin(now(), config, request, &open.seats);
+                {
+                    let mut locked = lock(&open.hosted);
+                    locked.pause_actions = pause_actions;
+                    locked.server.begin(now(), config, request, &open.seats);
+                }
                 let OpenNet {
                     hosted,
                     client_end,
@@ -475,6 +531,7 @@ impl Solo {
                     host_end,
                     waiting: VecDeque::new(),
                     after_break: Vec::new(),
+                    pause_actions,
                 }));
                 let net = socket
                     .map(|socket| NetThread::spawn(socket, hosted.clone(), clock()))
@@ -516,6 +573,7 @@ impl Solo {
                 audit: false,
                 key: join_key,
                 rebuild_beside: true,
+                rules,
                 ..ClientConfig::default()
             },
         )
@@ -554,6 +612,10 @@ impl Solo {
         self.hosted.clone()
     }
 
+    pub(crate) fn net_waker(&self) -> Option<net::io::Waker> {
+        self.net.as_ref().map(NetThread::waker)
+    }
+
     /// The address players join, when hosting.
     pub fn address(&self) -> Option<SocketAddr> {
         self.address
@@ -571,24 +633,70 @@ impl Solo {
         let _span = bevy::log::info_span!("net.pump").entered();
         let now = self.now();
         let hosting = self.net.is_some();
-        let mut hosted = lock(&self.hosted);
-        hosted.server.can_step(now);
-        for _ in 0..PUMP_ROUNDS {
+        for round in 0..PUMP_ROUNDS {
             let mut moved = false;
             while let Some((to, bytes)) = self.client.poll_transmit(now) {
                 self.client_end.send(to, &bytes);
                 moved = true;
             }
-            moved |= if hosting {
-                hosted.route_local(now)
-            } else {
-                hosted.route(now)
-            };
-            while let Some(datagram) = hosted.host_end.recv_at(now) {
-                hosted
-                    .server
-                    .receive(datagram.at, datagram.from, &datagram.bytes);
-                moved = true;
+            let mut reseat_to = None;
+            {
+                let mut hosted = lock(&self.hosted);
+                if round == 0 {
+                    hosted.server.can_step(now);
+                }
+                moved |= if hosting {
+                    hosted.route_local(now)
+                } else {
+                    hosted.route(now)
+                };
+                while let Some(datagram) = hosted.host_end.recv_at(now) {
+                    hosted
+                        .server
+                        .receive(datagram.at, datagram.from, &datagram.bytes);
+                    moved = true;
+                }
+                while let Some(event) = hosted.server.poll_event() {
+                    match event {
+                        ServerEvent::Asked { peer } => {
+                            bevy::log::info!(target: "net", "a player at {peer} asks to join");
+                        }
+                        ServerEvent::Refused { peer, refusal } => {
+                            bevy::log::warn!(target: "net", "refused {peer:?}: {refusal}");
+                        }
+                        // The host's own player took the first seat, which its
+                        // player left: its client follows at once.
+                        ServerEvent::Moved { peer, from, to }
+                            if peer == hosted.host_end.remote() =>
+                        {
+                            bevy::log::info!(target: "net", ?from, ?to, "the host plays the main character");
+                            reseat_to = Some(to);
+                        }
+                        ServerEvent::Resumed { tick, late } if !late.is_empty() => {
+                            self.late_resumes += 1;
+                            bevy::log::warn!(
+                                target: "net",
+                                "the world resumes at tick {tick} without {} player(s) still loading: {late:?}",
+                                late.len()
+                            );
+                        }
+                        ServerEvent::ModComponentBudget {
+                            mod_id,
+                            bytes,
+                            limit,
+                            count,
+                        } => {
+                            bevy::log::warn!(
+                                target: "net",
+                                "mod {mod_id:?} component sections added {bytes} bytes to a snapshot frame (budget {limit} bytes; occurrence {count})"
+                            );
+                        }
+                        event => bevy::log::info!(target: "net", "{event:?}"),
+                    }
+                }
+            }
+            if let Some(to) = reseat_to {
+                self.client.reseat(to);
             }
             while let Some(datagram) = self.client_end.recv_at(now) {
                 self.client
@@ -615,31 +723,6 @@ impl Solo {
                 self.level_owed = false;
                 self.client.provide_level(now, Ok(self.level.clone()));
                 moved = true;
-            }
-            while let Some(event) = hosted.server.poll_event() {
-                match event {
-                    ServerEvent::Asked { peer } => {
-                        bevy::log::info!(target: "net", "a player at {peer} asks to join");
-                    }
-                    ServerEvent::Refused { peer, refusal } => {
-                        bevy::log::warn!(target: "net", "refused {peer:?}: {refusal}");
-                    }
-                    // The host's own player took the first seat, which its
-                    // player left: its client follows at once.
-                    ServerEvent::Moved { peer, from, to } if peer == hosted.host_end.remote() => {
-                        bevy::log::info!(target: "net", ?from, ?to, "the host plays the main character");
-                        self.client.reseat(to);
-                    }
-                    ServerEvent::Resumed { tick, late } if !late.is_empty() => {
-                        self.late_resumes += 1;
-                        bevy::log::warn!(
-                            target: "net",
-                            "the world resumes at tick {tick} without {} player(s) still loading: {late:?}",
-                            late.len()
-                        );
-                    }
-                    event => bevy::log::info!(target: "net", "{event:?}"),
-                }
             }
             if !moved {
                 break;
@@ -676,13 +759,12 @@ impl Solo {
     /// change from the first seat counts too (`sim::party::passes_break`):
     /// the host steps one tick for it, and the break holds again after it.
     pub fn resume_waiting(&self) -> bool {
-        lock(&self.hosted)
+        let hosted = lock(&self.hosted);
+        hosted
             .server
             .waiting()
             .iter()
-            .any(|(seat, action)| {
-                *action == Action::Resume || sim::party::passes_break(*seat, action)
-            })
+            .any(|(seat, action)| *action == Action::Resume || hosted.passes_break(*seat, action))
     }
 
     /// Whether any player's action waits for the next tick (an item
@@ -737,30 +819,52 @@ impl Solo {
         self.pump();
     }
 
+    /// Tells `seat`'s player what became of its action without pumping.
+    pub(crate) fn record_notice(&mut self, seat: Seat, text: &str) {
+        lock(&self.hosted).server.notice(seat, text);
+    }
+
     /// Tells `seat`'s player what became of its action.
     pub fn notice(&mut self, seat: Seat, text: &str) {
-        lock(&self.hosted).server.notice(seat, text);
-        self.pump();
-        self.wake();
+        self.record_notice(seat, text);
+        self.flush();
+    }
+
+    /// Opens a screen a script asked for on `seat`'s player's side without pumping.
+    pub(crate) fn record_screen(&mut self, seat: Seat, screen: sim::notice::Screen) {
+        lock(&self.hosted).server.screen(seat, screen);
     }
 
     /// Opens a screen a script asked for on `seat`'s player's side.
     pub fn screen(&mut self, seat: Seat, screen: sim::notice::Screen) {
-        lock(&self.hosted).server.screen(seat, screen);
-        self.pump();
-        self.wake();
+        self.record_screen(seat, screen);
+        self.flush();
+    }
+
+    /// Plays a sound a script played on `seat`'s player's side without pumping.
+    pub(crate) fn record_sound(&mut self, seat: Seat, sound: sim::notice::Sound) {
+        lock(&self.hosted).server.sound(seat, sound);
     }
 
     /// Plays a sound a script played on `seat`'s player's side.
     pub fn sound(&mut self, seat: Seat, sound: sim::notice::Sound) {
-        lock(&self.hosted).server.sound(seat, sound);
-        self.pump();
-        self.wake();
+        self.record_sound(seat, sound);
+        self.flush();
+    }
+
+    /// Shows a mine that went off on `seat`'s player's side without pumping.
+    pub(crate) fn record_explosion(&mut self, seat: Seat, explosion: sim::notice::Explosion) {
+        lock(&self.hosted).server.explosion(seat, explosion);
     }
 
     /// Shows a mine that went off on `seat`'s player's side.
     pub fn explosion(&mut self, seat: Seat, explosion: sim::notice::Explosion) {
-        lock(&self.hosted).server.explosion(seat, explosion);
+        self.record_explosion(seat, explosion);
+        self.flush();
+    }
+
+    /// Pumps the session and wakes `net_thread` once after a batch of landed ticks.
+    pub(crate) fn flush(&mut self) {
         self.pump();
         self.wake();
     }
@@ -823,15 +927,24 @@ impl Solo {
         self.stepped_at(input, snapshot, now);
     }
 
-    /// `stepped` stamped with `at`, when the tick actually stepped (for
-    /// batched steps that land a frame later).
-    pub fn stepped_at(&mut self, input: &TickInput, snapshot: &Arc<Snapshot>, at: NetTime) {
+    /// Records a stepped tick at `at` without pumping or waking yet.
+    pub(crate) fn record_stepped_at(
+        &mut self,
+        input: &TickInput,
+        snapshot: &Arc<Snapshot>,
+        at: NetTime,
+    ) {
         lock(&self.hosted)
             .server
             .stepped_shared(at, input, snapshot.clone());
         self.log_hash(snapshot);
-        self.pump();
-        self.wake();
+    }
+
+    /// `stepped` stamped with `at`, when the tick actually stepped (for
+    /// batched steps that land a frame later).
+    pub fn stepped_at(&mut self, input: &TickInput, snapshot: &Arc<Snapshot>, at: NetTime) {
+        self.record_stepped_at(input, snapshot, at);
+        self.flush();
     }
 
     /// `stepped` with the snapshot hashed already, and split when a frame
@@ -849,8 +962,8 @@ impl Solo {
         self.stepped_hashed_at(input, snapshot, hash, split, now);
     }
 
-    /// `stepped_hashed` stamped with `at`, when the step thread stepped the tick.
-    pub fn stepped_hashed_at(
+    /// Records a hashed/split stepped tick at `at` without pumping or waking yet.
+    pub(crate) fn record_stepped_hashed_at(
         &mut self,
         input: &TickInput,
         snapshot: &Arc<Snapshot>,
@@ -871,8 +984,45 @@ impl Solo {
             let hash = hash.unwrap_or_else(|| snapshot.hash());
             let _ = writeln!(file, "{epoch} {tick} {hash}");
         }
+    }
+
+    /// `stepped_hashed` stamped with `at`, when the step thread stepped the tick.
+    pub fn stepped_hashed_at(
+        &mut self,
+        input: &TickInput,
+        snapshot: &Arc<Snapshot>,
+        hash: Option<sim::SnapshotHash>,
+        split: Option<net::codec::Stepped>,
+        at: NetTime,
+    ) {
+        self.record_stepped_hashed_at(input, snapshot, hash, split, at);
+        self.flush();
+    }
+
+    /// Records hashes for a tick already published by the step thread without
+    /// locking `hosted`.
+    pub(crate) fn record_published_stepped(
+        &mut self,
+        snapshot: &Arc<Snapshot>,
+        hash: Option<sim::SnapshotHash>,
+        epoch: u16,
+    ) {
+        if let Some(file) = &mut self.hashes {
+            let hash = hash.unwrap_or_else(|| snapshot.hash());
+            let _ = writeln!(file, "{epoch} {} {hash}", snapshot.tick);
+        }
+    }
+
+    /// Completes main-thread bookkeeping after the step thread published
+    /// `snapshot` directly into `Hosted::server` and woke `net_thread`.
+    pub fn published_stepped(
+        &mut self,
+        snapshot: &Arc<Snapshot>,
+        hash: Option<sim::SnapshotHash>,
+        epoch: u16,
+    ) {
+        self.record_published_stepped(snapshot, hash, epoch);
         self.pump();
-        self.wake();
     }
 
     /// Whether this is a host players join over the network: its steps
@@ -1045,6 +1195,12 @@ impl Solo {
             "rebuilt": stats.rebuilt,
             "keyframes": stats.keyframes,
             "check_failures": stats.check_failures,
+            "component_desyncs": stats.component_desyncs.iter().map(|d| serde_json::json!({
+                "mod": d.mod_id,
+                "component": d.component_id,
+                "cell": d.cell.map(|c| c.0),
+                "tick": d.tick,
+            })).collect::<Vec<_>>(),
             "compared": stats.compared,
             "mismatches": stats.mismatches,
             "by_cause": Cause::ALL.iter()

@@ -405,10 +405,11 @@ fn minds_read_rows() -> Result<String, String> {
     let sheet = caster();
     let fighter = Fighter::of(&sheet);
     let free = |_: u16| Some(0);
-    let pressed = ai::power_cast(ROW, &sheet, &fighter, &free, &hostile);
-    let unknown = ai::power_cast(ROW, &sheet, &fighter, &free, &ai::no_scripted);
-    let reach = ai::power_reach(ROW, &hostile);
-    let anywhere = ai::power_reach(ROW, &friendly);
+    let none = force::Shapes::none();
+    let pressed = ai::power_cast(ROW, &sheet, &fighter, &free, (&hostile, none));
+    let unknown = ai::power_cast(ROW, &sheet, &fighter, &free, (&ai::no_scripted, none));
+    let reach = ai::power_reach(ROW, &hostile, none);
+    let anywhere = ai::power_reach(ROW, &friendly, none);
     let range = force::scripted_reach(talent(Menu::Hostile));
     check(
         pressed == Some(ai::Cast::Press(ROW))
@@ -456,9 +457,7 @@ fn force_routines_bound() -> Result<String, String> {
 /// whether every byte was.
 fn sheet_bytes(sheet: &Sheet, versions: crate::wire::Versions) -> Result<Sheet, String> {
     let mut out = crate::wire::Writer::default();
-    sheet.encode_as(&mut out, versions);
-    sheet.picks.encode(&mut out);
-    sheet.bar.encode_as(&mut out, versions);
+    crate::snapshot::encode_sheet_as(sheet, &mut out, versions);
     let mut input = crate::wire::Reader::new("probe", &out.0).with_versions(versions);
     let read = crate::snapshot::decode_sheet(&mut input).map_err(|e| format!("{e:?}"))?;
     input.finish().map_err(|e| format!("{e:?}"))?;

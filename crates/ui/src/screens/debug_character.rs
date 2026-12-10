@@ -13,8 +13,8 @@ use fmt_odyssey::gui::Control;
 use crate::draw::Textures;
 use crate::input::Key;
 use crate::intent::Intent;
-use crate::paint::{ControlState, ListView, ROW_MINUS, Row};
-use crate::screen::{Screen, ScreenId};
+use crate::paint::{ControlState, ListView, Look, ROW_MINUS, Row};
+use crate::screen::{ListMode, Screen, ScreenId};
 use crate::screens::pages::description;
 use crate::skin::Source;
 use crate::strings;
@@ -62,6 +62,14 @@ impl Screen for DebugCharacter {
         "optfeedback"
     }
 
+    fn list_mode(&self, list: &str) -> ListMode {
+        if list == LIST {
+            ListMode::Instant
+        } else {
+            ListMode::Select
+        }
+    }
+
     fn focused(&mut self, tag: &str, _vm: &ViewModel) {
         self.focus = Some(tag.to_string());
     }
@@ -78,7 +86,10 @@ impl Screen for DebugCharacter {
                     rows: (page.rows.iter())
                         .map(|row| Row {
                             text: [row.name.as_slice(), b": ", &row.value].concat(),
-                            unmarked: true,
+                            look: Look {
+                                unmarked: true,
+                                ..Look::default()
+                            },
                             arrows: !row.fixed,
                             ..Row::default()
                         })
@@ -118,13 +129,13 @@ impl Screen for DebugCharacter {
         }
     }
 
-    fn cell(&mut self, list: &str, _index: usize, part: usize, _vm: &ViewModel) {
+    fn select_cell(&mut self, list: &str, _index: usize, part: usize, _vm: &ViewModel) {
         if list == LIST {
             self.part = part;
         }
     }
 
-    fn pointed(&mut self, list: &str, index: usize, _vm: &ViewModel) {
+    fn select(&mut self, list: &str, index: usize, _vm: &ViewModel) {
         if list == LIST {
             self.row = index;
         }

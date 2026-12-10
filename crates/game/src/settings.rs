@@ -134,6 +134,9 @@ pub enum Action {
     Report,
     /// Save a picture of the window in the screenshots folder (`report`).
     Screenshot,
+    /// Open or close the console (`console_view`), active whenever it is
+    /// bound.
+    Console,
 }
 
 /// The action bar's slots, from the first to the tenth.
@@ -159,10 +162,38 @@ pub const PAD_BAR: usize = 4;
 /// action with no key or chord.
 pub(crate) const UNBOUND: &str = "none";
 
+/// The prefix of mod input key bindings in `settings.json`
+/// (`modkey.<mod>.<input>`).
+pub const MODKEY_PREFIX: &str = "modkey.";
+
+/// Parses a mod input's `default_key` (or saved `modkey.*` value) into a
+/// [`Binding`]. Accepts full `Binding::named` strings (`KeyO`, `Shift+KeyB`,
+/// `F6`, `MouseBack`) as well as single-letter (`O`) or single-digit (`7`)
+/// shorthands.
+pub fn mod_key_binding(raw: &str) -> Option<Binding> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == UNBOUND {
+        return None;
+    }
+    if let Some(binding) = Binding::named(trimmed) {
+        return Some(binding);
+    }
+    if trimmed.len() == 1 {
+        let ch = trimmed.chars().next()?;
+        if ch.is_ascii_alphabetic() {
+            return Binding::named(&format!("Key{}", ch.to_ascii_uppercase()));
+        }
+        if ch.is_ascii_digit() {
+            return Binding::named(&format!("Digit{ch}"));
+        }
+    }
+    None
+}
+
 /// Each action: its settings name, its label, its default key or mouse
 /// button (none for an action that has no key until the player binds one),
 /// and whether it is a movement key.
-pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 62] = [
+pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 63] = [
     (
         Action::Forward,
         "forward",
@@ -579,6 +610,7 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 62] = [
         Some(Input::Key(KeyCode::PrintScreen)),
         false,
     ),
+    (Action::Console, "console", "Console", None, false),
 ];
 
 /// Keys a binding may name, by the name the screens and the file use.
@@ -793,6 +825,11 @@ impl Mods {
     pub(crate) fn covers(self, other: Mods) -> bool {
         self.0 & other.0 == other.0
     }
+
+    /// Builds `Mods` from held Ctrl, Shift, and Alt flags.
+    pub(crate) fn from_flags(ctrl: bool, shift: bool, alt: bool) -> Mods {
+        Mods(u8::from(ctrl) | (u8::from(shift) << 1) | (u8::from(alt) << 2))
+    }
 }
 
 /// A keyboard-and-mouse binding: a key or a mouse button, and the modifier
@@ -912,10 +949,27 @@ impl KeyMap {
     /// held. It does not count while another action's binding on the same
     /// key or button, with more modifiers, counts too. So with Shift + Right
     /// mouse bound, Right mouse alone does not also fire.
+    /// Every currently bound base key/mouse binding.
+    pub fn bindings(&self) -> Vec<Binding> {
+        self.0.values().copied().collect()
+    }
+
     pub fn read(
         &self,
         keys: Option<&ButtonInput<KeyCode>>,
         mouse: Option<&ButtonInput<MouseButton>>,
+    ) -> Vec<(Action, bool, bool)> {
+        self.read_with_extra(keys, mouse, &[])
+    }
+
+    /// Like [`KeyMap::read`], also treating `extra` (e.g. active mod bindings)
+    /// as candidates for modifier precedence so a mod chord such as `Shift + X`
+    /// suppresses a bare base binding on `X`.
+    pub fn read_with_extra(
+        &self,
+        keys: Option<&ButtonInput<KeyCode>>,
+        mouse: Option<&ButtonInput<MouseButton>>,
+        extra: &[Binding],
     ) -> Vec<(Action, bool, bool)> {
         let held = keys.map_or(Mods::default(), Mods::held);
         let live = |binding: &Binding| {
@@ -926,7 +980,7 @@ impl KeyMap {
         self.0
             .iter()
             .map(|(action, binding)| {
-                let outdone = self.0.values().any(|other| {
+                let outdone = self.0.values().chain(extra.iter()).any(|other| {
                     other.input == binding.input
                         && other.mods != binding.mods
                         && other.mods.covers(binding.mods)
@@ -948,6 +1002,143 @@ impl KeyMap {
         let name = self.binding(action).map_or_else(String::new, Binding::name);
         ui::screens::key_mapping::key_name(&name).into_bytes()
     }
+}
+
+/// The active profile's resolved mod inputs, inserted when a profiled session
+/// starts so the controls screen and key sampler see them.
+#[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
+pub struct ActiveModInputs(pub session::mod_hooks::ModInputs);
+
+/// Resolved mod inputs paired with their current keyboard/mouse bindings.
+#[derive(Resource, Debug, Clone, Default, PartialEq)]
+pub struct ModKeyMap {
+    pub entries: Vec<(session::mod_hooks::ResolvedModInput, Option<Binding>)>,
+}
+
+impl ModKeyMap {
+    /// Reads each bound mod input from the keyboard and optional mouse,
+    /// returning `(entry_index, held, just_pressed)` with the same modifier
+    /// precedence as [`KeyMap::read`].
+    pub fn read(
+        &self,
+        keys: Option<&ButtonInput<KeyCode>>,
+        mouse: Option<&ButtonInput<MouseButton>>,
+    ) -> Vec<(usize, bool, bool)> {
+        self.read_with_extra(keys, mouse, &[])
+    }
+
+    /// Like [`ModKeyMap::read`], also treating `extra` (the base game's
+    /// bindings) as candidates for modifier precedence so a base chord such as
+    /// `Shift + X` suppresses a bare mod binding on `X`.
+    pub fn read_with_extra(
+        &self,
+        keys: Option<&ButtonInput<KeyCode>>,
+        mouse: Option<&ButtonInput<MouseButton>>,
+        extra: &[Binding],
+    ) -> Vec<(usize, bool, bool)> {
+        if self.entries.is_empty() {
+            return Vec::new();
+        }
+        let held = keys.map_or(Mods::default(), Mods::held);
+        let live = |binding: &Binding| {
+            let (down, went) = binding.input.state(keys, mouse);
+            let on = down && held.covers(binding.mods);
+            (on, on && went)
+        };
+        self.entries
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, (_, binding))| {
+                let binding = binding.as_ref()?;
+                let outdone = self
+                    .entries
+                    .iter()
+                    .filter_map(|(_, b)| b.as_ref())
+                    .chain(extra.iter())
+                    .any(|other| {
+                        other.input == binding.input
+                            && other.mods != binding.mods
+                            && other.mods.covers(binding.mods)
+                            && live(other).0
+                    });
+                let (on, went) = if outdone {
+                    (false, false)
+                } else {
+                    live(binding)
+                };
+                Some((idx, on, went))
+            })
+            .collect()
+    }
+}
+
+/// Verifies cross-precedence between base [`KeyMap`] and [`ModKeyMap`]: an
+/// active mod chord (`Shift + X`) suppresses a bare base binding (`X`), and an
+/// active base chord (`Shift + Y`) suppresses a bare mod binding (`Y`).
+pub fn check_cross_modifier_precedence() -> Result<(), String> {
+    let mut keys = ButtonInput::<KeyCode>::default();
+    let shift_x = Binding::named("Shift+KeyX").ok_or("parse Shift+KeyX")?;
+    let bare_x = Binding::named("KeyX").ok_or("parse KeyX")?;
+    let shift_y = Binding::named("Shift+KeyY").ok_or("parse Shift+KeyY")?;
+    let bare_y = Binding::named("KeyY").ok_or("parse KeyY")?;
+    let mut key_map = KeyMap::default();
+    key_map.0.insert(Action::Use, bare_x);
+    key_map.0.insert(Action::Jump, shift_y);
+    let mod_keys = ModKeyMap {
+        entries: vec![
+            (
+                session::mod_hooks::ResolvedModInput {
+                    mod_id: "m".into(),
+                    mod_name: "M".into(),
+                    mod_index: 0,
+                    input_id: "shift_x".into(),
+                    setting_key: "modkey.m.shift_x".into(),
+                    name: "Shift X".into(),
+                    default_key: None,
+                    kind: session::mod_hooks::ResolvedModInputKind::Held { bit: 16 },
+                },
+                Some(shift_x),
+            ),
+            (
+                session::mod_hooks::ResolvedModInput {
+                    mod_id: "m".into(),
+                    mod_name: "M".into(),
+                    mod_index: 0,
+                    input_id: "bare_y".into(),
+                    setting_key: "modkey.m.bare_y".into(),
+                    name: "Bare Y".into(),
+                    default_key: None,
+                    kind: session::mod_hooks::ResolvedModInputKind::Held { bit: 17 },
+                },
+                Some(bare_y),
+            ),
+        ],
+    };
+    let mod_bindings: Vec<Binding> = mod_keys.entries.iter().filter_map(|(_, b)| *b).collect();
+    let base_bindings = key_map.bindings();
+
+    keys.press(KeyCode::ShiftLeft);
+    keys.press(KeyCode::KeyX);
+    let base_out = key_map.read_with_extra(Some(&keys), None, &mod_bindings);
+    let mod_out = mod_keys.read_with_extra(Some(&keys), None, &base_bindings);
+    if base_out.iter().any(|(a, on, _)| *a == Action::Use && *on) {
+        return Err("bare base X was not suppressed by active mod Shift+X".into());
+    }
+    if !mod_out.iter().any(|(i, on, _)| *i == 0 && *on) {
+        return Err("mod Shift+X did not fire".into());
+    }
+
+    keys.release(KeyCode::KeyX);
+    keys.press(KeyCode::KeyY);
+    let base_out = key_map.read_with_extra(Some(&keys), None, &mod_bindings);
+    let mod_out = mod_keys.read_with_extra(Some(&keys), None, &base_bindings);
+    if !base_out.iter().any(|(a, on, _)| *a == Action::Jump && *on) {
+        return Err("base Shift+Y did not fire".into());
+    }
+    if mod_out.iter().any(|(i, on, _)| *i == 1 && *on) {
+        return Err("bare mod Y was not suppressed by active base Shift+Y".into());
+    }
+    Ok(())
 }
 
 /// How the mouse turns the view.
@@ -992,7 +1183,23 @@ pub struct Settings {
 /// KOTOR 2 has none, and it starts off. KOTOR 2's feedback options and
 /// their defaults are listed by the Feedback page (`ui::feedback::defaults`). A settings file that
 /// already holds a value for one keeps it.
-const DEFAULTS: [(&str, &str); 43] = [
+/// Which version's graphics defaults a settings file was saved under. A
+/// file without it was saved by v0.24.0 or an older version
+/// (`retire_v0_24_0_effects`).
+const GRAPHICS_REVISION: &str = "display.revision";
+
+/// The defaults v0.24.0 saved for the effects that v0.24.1 turned down.
+/// v0.24.0 wrote every setting whenever one changed, so a player who never
+/// chose these has them in their file.
+const V0_24_0_EFFECTS: [(&str, &str); 5] = [
+    ("display.ssr", "full"),
+    ("display.volumetrics", "high"),
+    ("display.rt_direct", "auto"),
+    ("display.rt_gi", "true"),
+    ("display.rt_reflections", "true"),
+];
+
+const DEFAULTS: [(&str, &str); 67] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     ("pad.invert", "false"),
@@ -1012,11 +1219,34 @@ const DEFAULTS: [(&str, &str); 43] = [
     (ui::screens::options::FRAME_LIMIT, "0"),
     ("display.msaa", "4"),
     (ui::screens::options::SHARPENING, "0.35"),
+    ("display.frame_gen", "off"),
+    ("display.preset", "custom"),
+    (GRAPHICS_REVISION, "1"),
     ("display.shadows", "high"),
     ("display.lighting", "classic"),
+    ("display.tonemap", "agx"),
+    ("display.bloom", "1.00"),
+    ("display.exposure_bias", "0.0"),
+    ("display.dark_room_light", "0.00"),
+    ("display.pbr", "true"),
+    ("display.pbr_specular", "1.00"),
     (EFFECTS, "high"),
     (AMBIENT_OCCLUSION, "off"),
+    ("display.ao_strength", "1.00"),
+    ("display.contact_shadows", "true"),
+    ("display.water", "enhanced"),
+    ("display.ssr", "off"),
+    ("display.ssr_strength", "1.00"),
+    ("display.volumetrics", "low"),
+    ("display.volumetrics_strength", "1.00"),
+    ("display.soft_particles", "true"),
+    ("display.rt_direct", "off"),
+    ("display.rt_gi", "false"),
+    ("display.rt_gi_strength", "1.00"),
+    ("display.rt_reflections", "false"),
+    ("display.overlay_key", "off"),
     (ANISOTROPY, "16"),
+    (CLOTH, "medium"),
     (ui::draw::SmallFonts::SETTING, "auto"),
     (ui::draw::TextScale::SETTING, ui::draw::TextScale::DEFAULT),
     (ui::draw::MenuWidth::SETTING, "16x9"),
@@ -1024,10 +1254,14 @@ const DEFAULTS: [(&str, &str); 43] = [
     (ui::draw::CORNER_NOTICES, "true"),
     (ui::draw::TARGET_TOP, "true"),
     (AUTOSAVE, "true"),
+    (
+        ui::screens::options::CHEATS,
+        ui::screens::options::CHEATS_DEFAULT,
+    ),
     (COLLISION, "limited"),
     (DAMAGE_PARTY, ui::screens::options::DAMAGE_NORMAL),
     (DAMAGE_ENEMIES, ui::screens::options::DAMAGE_NORMAL),
-    (SABER_RULES, "ja"),
+    (SABER_RULES, "advanced"),
     (STANCE_SETS, "true"),
     (DUEL_BARS, "false"),
     (DUEL_WARNING, "false"),
@@ -1056,6 +1290,8 @@ const AMBIENT_OCCLUSION: &str = "display.ambient_occlusion";
 
 /// The key of Anisotropic Filtering (`scene::set_anisotropy`).
 const ANISOTROPY: &str = ui::screens::options::ANISOTROPY_KEY;
+/// The key of Cloth physics (`loose_parts::ClothPhysics`).
+const CLOTH: &str = "display.cloth";
 
 /// The key of Autosave (saving on each module entered, `sim_host::autosave`).
 pub(crate) const AUTOSAVE: &str = "game.autosave";
@@ -1234,6 +1470,20 @@ const RETIRED: [&str; 8] = [
     "lay_mine",
 ];
 
+/// The pages a reset of `page` resets. "options_graphics" names the
+/// graphics menu as one page, as it was before it had tabs, and resets all
+/// three of them.
+fn reset_pages(page: &str) -> Vec<&str> {
+    match page {
+        "options_graphics" => vec![
+            "options_graphics_display",
+            "options_graphics_quality",
+            "options_graphics_lighting",
+        ],
+        page => vec![page],
+    }
+}
+
 /// What a page's Default button puts back.
 fn page_keys(page: &str) -> &'static [&'static str] {
     match page {
@@ -1248,6 +1498,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             STANCE_SETS,
             DAMAGE_PARTY,
             DAMAGE_ENEMIES,
+            ui::screens::options::JOIN_TALKS,
         ],
         "options_mouse" => &["mouse.sensitivity"],
         "options_controller" => &[
@@ -1257,14 +1508,46 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             "pad.rumble",
         ],
         "options_sound" => &["sound.music", "sound.voice", "sound.effects", "sound.movie"],
-        "options_graphics" => &["display.gamma", "display.shadows", "display.grass"],
-        "options_graphics_advanced" => &[
+        // The graphics menu's tabs (`ui::screens::graphics`). The window's
+        // mode and size are kept, as the Display tab only applies them.
+        "options_graphics_display" => &[
             "display.vsync",
-            "display.msaa",
+            ui::screens::options::FRAME_LIMIT,
+            "display.gamma",
+            "display.overlay_key",
+        ],
+        "options_graphics_quality" => &[
+            "display.preset",
             "display.lighting",
-            EFFECTS,
+            "display.msaa",
+            ui::screens::options::SHARPENING,
+            "display.frame_gen",
+            "display.shadows",
             AMBIENT_OCCLUSION,
+            "display.ao_strength",
+            EFFECTS,
+            "display.grass",
             ANISOTROPY,
+            CLOTH,
+        ],
+        "options_graphics_lighting" => &[
+            "display.tonemap",
+            "display.bloom",
+            "display.exposure_bias",
+            "display.dark_room_light",
+            "display.pbr",
+            "display.pbr_specular",
+            "display.water",
+            "display.ssr",
+            "display.ssr_strength",
+            "display.contact_shadows",
+            "display.volumetrics",
+            "display.volumetrics_strength",
+            "display.soft_particles",
+            "display.rt_direct",
+            "display.rt_gi",
+            "display.rt_gi_strength",
+            "display.rt_reflections",
         ],
         "options_interface" => &[
             ui::draw::MenuWidth::SETTING,
@@ -1273,9 +1556,6 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             ui::draw::TextScale::SETTING,
             ui::draw::CORNER_NOTICES,
             ui::draw::TARGET_TOP,
-            ui::screens::options::FRAME_LIMIT,
-            ui::screens::options::SHARPENING,
-            ui::screens::options::JOIN_TALKS,
         ],
         // The window's mode and size alone: a start that did not get going
         // with them (`display::recover`), `kjk --reset-display`.
@@ -1331,6 +1611,61 @@ pub(crate) fn file() -> Option<PathBuf> {
         .or_else(|| folder().map(|folder| folder.join("settings.json")))
 }
 
+/// The key whose value, a JSON map of settings, sets each of them as it
+/// is, with no preset bundling or naming. Undo in the "Keep these
+/// settings?" box puts the settings back with it (`graphics_guard`).
+pub const RESTORE: &str = "restore";
+
+/// The key that holds, while the "Keep these settings?" box asks, each
+/// setting its Undo would put back, with the value to put back and the
+/// value the box asks about. A start that finds it puts back each setting
+/// that still holds the value asked about, so a game killed while the box
+/// asked does not keep a change the player never kept (`graphics_guard`).
+/// A setting changed since, by an older build that kept the note, stays.
+pub const UNDO_ON_START: &str = "display.undo_on_start";
+
+/// Graphics keys managed by `display.preset`; changing any of them manually
+/// flips `display.preset` to `"custom"`.
+const BUNDLED_GRAPHICS_KEYS: [&str; 17] = [
+    "display.msaa",
+    "display.lighting",
+    "display.bloom",
+    "display.pbr",
+    "display.shadows",
+    "display.contact_shadows",
+    AMBIENT_OCCLUSION,
+    "display.rt_direct",
+    "display.rt_gi",
+    "display.rt_reflections",
+    "display.water",
+    "display.ssr",
+    "display.volumetrics",
+    "display.soft_particles",
+    EFFECTS,
+    "display.grass",
+    ANISOTROPY,
+];
+
+/// Puts back in `read` the settings a "Keep these settings?" box left
+/// unanswered when the game stopped (`UNDO_ON_START`). Returns whether it
+/// changed `read`.
+fn undo_unkept(read: &mut BTreeMap<String, String>) -> bool {
+    let Some(values) = read.remove(UNDO_ON_START) else {
+        return false;
+    };
+    match serde_json::from_str::<BTreeMap<String, (String, String)>>(&values) {
+        Ok(note) => {
+            for (key, (back, asked)) in note {
+                if read.get(&key) == Some(&asked) {
+                    read.insert(key, back);
+                }
+            }
+        }
+        Err(error) => warn!("{UNDO_ON_START}: {error}"),
+    }
+    true
+}
+
 impl Settings {
     fn default_values() -> BTreeMap<String, String> {
         let mut values: BTreeMap<String, String> = DEFAULTS
@@ -1374,11 +1709,16 @@ impl Settings {
         {
             match serde_json::from_slice::<BTreeMap<String, String>>(&bytes) {
                 Ok(mut read) => {
-                    changed = relayout(&mut read)
+                    changed = undo_unkept(&mut read)
+                        | relayout(&mut read)
                         | retire_mda(&mut read, movie_duels_found() != vfs::MovieDuels::Absent)
                         | block_on_alt(&mut read);
-                    changed |= one_shadow_setting(&mut read) | retire_duel_stances(&mut read);
+                    changed |= one_shadow_setting(&mut read)
+                        | retire_duel_stances(&mut read)
+                        | migrate_ambient_occlusion(&mut read)
+                        | retire_v0_24_0_effects(&mut read);
                     settings.values.extend(read);
+                    changed |= settings.refresh_preset();
                 }
                 // The file is kept aside for the player, and the defaults
                 // are saved in its place below (they have no host id).
@@ -1441,10 +1781,207 @@ impl Settings {
         }
     }
 
+    /// Sets a saved Classic, Low, Medium or High preset's settings as this
+    /// version bundles them. v0.24.1 lowered Medium's and High's reflections
+    /// and volumetrics, and a file saved under v0.24.0 still held the old
+    /// values under the preset's name. The lighting and the anti-aliasing
+    /// stay as saved. Ultra is left alone: its bundle depends on the graphics
+    /// card, which is not known yet when the file loads. Whether a setting
+    /// changed.
+    fn refresh_preset(&mut self) -> bool {
+        let Some(preset) = self.value("display.preset").map(str::to_owned) else {
+            return false;
+        };
+        if !matches!(preset.as_str(), "classic" | "low" | "medium" | "high") {
+            return false;
+        }
+        let saved = self.values.clone();
+        self.apply_graphics_preset(&preset);
+        for key in ["display.lighting", "display.msaa"] {
+            if let Some(value) = saved.get(key) {
+                self.values.insert(key.into(), value.clone());
+            }
+        }
+        self.values != saved
+    }
+
+    /// Whether each of `keys` the preset bundles still holds the preset's
+    /// value. Custom holds whatever they hold.
+    fn preset_holds(&self, keys: &[&str]) -> bool {
+        let mut preset = Settings {
+            values: self.values.clone(),
+            path: None,
+            held_rules: None,
+        };
+        let named = self.value("display.preset").unwrap_or("custom");
+        !preset.apply_graphics_preset(named)
+            || (keys.iter())
+                .filter(|key| BUNDLED_GRAPHICS_KEYS.contains(key))
+                .all(|key| preset.value(key) == self.value(key))
+    }
+
+    /// Applies a curated graphics preset (`classic`, `low`, `medium`, `high`,
+    /// `ultra`); `"custom"` changes nothing else.
+    ///
+    /// Ultra traces rays only where the card can. On any other card it sets
+    /// Shadows to High and leaves the ray-traced effects off, as High does.
+    /// Medium, High and Ultra turn on ambient occlusion, which runs only under
+    /// a temporal anti-aliasing mode, so they set TAA unless the player has
+    /// already chosen a temporal mode. Classic and Low turn on nothing that
+    /// needs one, so they keep the player's anti-aliasing.
+    fn apply_graphics_preset(&mut self, preset: &str) -> bool {
+        let rays = crate::ray_structures::available();
+        let (ultra_shadows, ultra_rt_direct, ultra_rt) = if rays {
+            ("ultra", "auto", "true")
+        } else {
+            ("high", "off", "false")
+        };
+        let enhanced_lighting = if self.lightmaps_picked() || crate::lighting_bakes::next_area() {
+            crate::lighting_bakes::SETTING_VALUE
+        } else {
+            "enhanced"
+        };
+        let bundle: [(&str, &str); 16] = match preset {
+            "classic" => [
+                ("display.lighting", "classic"),
+                ("display.bloom", "1.00"),
+                ("display.pbr", "true"),
+                ("display.shadows", "high"),
+                ("display.contact_shadows", "true"),
+                (AMBIENT_OCCLUSION, "off"),
+                ("display.rt_direct", "off"),
+                ("display.rt_gi", "false"),
+                ("display.rt_reflections", "false"),
+                ("display.water", "classic"),
+                ("display.ssr", "off"),
+                ("display.volumetrics", "off"),
+                ("display.soft_particles", "true"),
+                (EFFECTS, "high"),
+                ("display.grass", "true"),
+                (ANISOTROPY, "16"),
+            ],
+            "low" => [
+                ("display.lighting", enhanced_lighting),
+                ("display.bloom", "1.00"),
+                ("display.pbr", "false"),
+                ("display.shadows", "low"),
+                ("display.contact_shadows", "false"),
+                (AMBIENT_OCCLUSION, "off"),
+                ("display.rt_direct", "off"),
+                ("display.rt_gi", "false"),
+                ("display.rt_reflections", "false"),
+                ("display.water", "classic"),
+                ("display.ssr", "off"),
+                ("display.volumetrics", "off"),
+                ("display.soft_particles", "false"),
+                (EFFECTS, "low"),
+                ("display.grass", "true"),
+                (ANISOTROPY, "8"),
+            ],
+            "medium" => [
+                ("display.lighting", enhanced_lighting),
+                ("display.bloom", "1.00"),
+                ("display.pbr", "true"),
+                ("display.shadows", "high"),
+                ("display.contact_shadows", "true"),
+                (AMBIENT_OCCLUSION, "medium"),
+                ("display.rt_direct", "off"),
+                ("display.rt_gi", "false"),
+                ("display.rt_reflections", "false"),
+                ("display.water", "enhanced"),
+                ("display.ssr", "off"),
+                ("display.volumetrics", "low"),
+                ("display.soft_particles", "true"),
+                (EFFECTS, "high"),
+                ("display.grass", "true"),
+                (ANISOTROPY, "16"),
+            ],
+            "high" => [
+                ("display.lighting", enhanced_lighting),
+                ("display.bloom", "1.00"),
+                ("display.pbr", "true"),
+                ("display.shadows", "high"),
+                ("display.contact_shadows", "true"),
+                (AMBIENT_OCCLUSION, "high"),
+                ("display.rt_direct", "off"),
+                ("display.rt_gi", "false"),
+                ("display.rt_reflections", "false"),
+                ("display.water", "enhanced"),
+                ("display.ssr", "half"),
+                ("display.volumetrics", "low"),
+                ("display.soft_particles", "true"),
+                (EFFECTS, "high"),
+                ("display.grass", "true"),
+                (ANISOTROPY, "16"),
+            ],
+            "ultra" => [
+                ("display.lighting", enhanced_lighting),
+                ("display.bloom", "1.00"),
+                ("display.pbr", "true"),
+                ("display.shadows", ultra_shadows),
+                ("display.contact_shadows", "true"),
+                (AMBIENT_OCCLUSION, "high"),
+                ("display.rt_direct", ultra_rt_direct),
+                ("display.rt_gi", ultra_rt),
+                ("display.rt_reflections", ultra_rt),
+                ("display.water", "enhanced"),
+                ("display.ssr", "full"),
+                ("display.volumetrics", "high"),
+                ("display.soft_particles", "true"),
+                (EFFECTS, "high"),
+                ("display.grass", "true"),
+                (ANISOTROPY, "16"),
+            ],
+            _ => return false,
+        };
+        for (name, val) in bundle {
+            self.values.insert(name.into(), val.into());
+        }
+        let antialias = crate::temporal::Antialias::named(self.value("display.msaa").unwrap_or(""));
+        if !matches!(preset, "classic" | "low") && !antialias.temporal() {
+            let taa = crate::temporal::Antialias::Taa.name();
+            self.values.insert("display.msaa".into(), taa.into());
+        }
+        true
+    }
+
     /// `key` set to `value`; `reset` puts a page's settings (or `keys`, or
     /// the pad's chords, `pad`) back. Keys must name a key a binding may
     /// use, chords a chord (or `none`).
     pub fn apply(&mut self, key: &str, value: &str) {
+        if key == UNDO_ON_START {
+            if value.is_empty() {
+                self.values.remove(key);
+            } else {
+                self.values.insert(key.into(), value.into());
+            }
+            self.save();
+            return;
+        }
+        if key == RESTORE {
+            match serde_json::from_str::<BTreeMap<String, String>>(value) {
+                Ok(values) => {
+                    let (graphics, other): (BTreeMap<_, _>, BTreeMap<_, _>) =
+                        values.into_iter().partition(|(key, _)| {
+                            ui::screens::graphics::keys().any(|known| known == key)
+                        });
+                    if !other.is_empty() {
+                        warn!("{RESTORE}: {:?} are not graphics settings", other.keys());
+                    }
+                    self.values.extend(graphics);
+                    self.save();
+                }
+                Err(error) => warn!("{RESTORE}: {error}"),
+            }
+            return;
+        }
+        if key == "display.preset" {
+            if self.apply_graphics_preset(value) || value == "custom" {
+                self.values.insert(key.into(), value.into());
+                self.save();
+            }
+            return;
+        }
         // A camera's preset sets its sliders (Custom, the cycle's last, and
         // the guns' Same as Melee move none); a slider moved names its
         // camera's preset again.
@@ -1470,8 +2007,11 @@ impl Settings {
                 {
                     self.values.insert(name.clone(), default.clone());
                 }
+                self.values
+                    .retain(|name, _| !name.starts_with(MODKEY_PREFIX));
             }
             ("reset", "pad") => {
+                self.values.remove(PAD_MODIFIER);
                 for (_, name, ..) in ACTIONS {
                     self.values.remove(&format!("pad.{name}"));
                 }
@@ -1492,19 +2032,40 @@ impl Settings {
                 }
             }
             ("reset", page) => {
-                if page_keys(page).contains(&SABER_RULES) {
+                let keys: Vec<&str> = reset_pages(page)
+                    .into_iter()
+                    .flat_map(|page| page_keys(page).iter().copied())
+                    .collect();
+                if keys.contains(&SABER_RULES) {
                     self.held_rules = None;
                 }
-                for name in page_keys(page) {
+                for name in &keys {
                     self.values
                         .insert(name.to_string(), defaults[*name].clone());
                 }
+                if !self.preset_holds(&keys) {
+                    self.values.insert("display.preset".into(), "custom".into());
+                }
             }
             (name, key)
-                if name.starts_with("key.") && key != UNBOUND && Binding::named(key).is_none() =>
+                if (name.starts_with("key.") || name.starts_with(MODKEY_PREFIX))
+                    && key != UNBOUND
+                    && Binding::named(key).is_none() =>
             {
                 warn!("{key}: not a key a binding may use");
                 return;
+            }
+            (name, button) if name == PAD_MODIFIER => {
+                let Some(new_mod) = modifier_named(button) else {
+                    warn!("{button}: not a button a pad modifier may use");
+                    return;
+                };
+                let old_mod = self.modifier_button();
+                if new_mod != old_mod {
+                    self.migrate_pad_modifier(old_mod, new_mod);
+                }
+                self.values
+                    .insert(PAD_MODIFIER.into(), crate::pad::button_name(new_mod));
             }
             (name, chord)
                 if pad_action(name).is_some()
@@ -1519,6 +2080,9 @@ impl Settings {
                     self.held_rules = None;
                 }
                 self.values.insert(name.to_string(), value.to_string());
+                if BUNDLED_GRAPHICS_KEYS.contains(&name) {
+                    self.values.insert("display.preset".into(), "custom".into());
+                }
             }
         }
         self.save();
@@ -1570,18 +2134,62 @@ impl Settings {
         }
     }
 
+    /// The configured controller chord modifier button (`LeftTrigger` / LB
+    /// by default).
+    pub(crate) fn modifier_button(&self) -> bevy::input::gamepad::GamepadButton {
+        self.values
+            .get(PAD_MODIFIER)
+            .and_then(|value| modifier_named(value))
+            .unwrap_or(crate::pad::DEFAULT_MODIFIER)
+    }
+
+    /// Swaps `old_mod` and `new_mod` in every action's chord, so the new
+    /// modifier takes over the old one's chords and the old one takes the
+    /// actions the new one had. With LT as the new modifier, `LB+South`
+    /// becomes `LT+South`, Solo's `LB+LT` becomes `LT+LB`, Block moves from
+    /// LB to LT, and the alternate attack and Aim move from LT to LB. Each
+    /// button changes places with one other button, so no two actions end up
+    /// on one chord that were not on one before.
+    fn migrate_pad_modifier(
+        &mut self,
+        old_mod: bevy::input::gamepad::GamepadButton,
+        new_mod: bevy::input::gamepad::GamepadButton,
+    ) {
+        let swap = |button| match button {
+            button if button == old_mod => new_mod,
+            button if button == new_mod => old_mod,
+            button => button,
+        };
+        let current = self.pads();
+        for (action, name, ..) in ACTIONS {
+            let Some(chord) = current.chord(action) else {
+                continue;
+            };
+            let moved = crate::pad::Chord {
+                modifier: chord.modifier.map(swap),
+                button: swap(chord.button),
+            };
+            if moved != chord {
+                self.values.insert(format!("pad.{name}"), moved.name());
+            }
+        }
+    }
+
     /// The pad's chords: the defaults, with a file's `pad.<action>` over
     /// them (a chord's name, `Chord::name`, or `none` to unbind it).
     pub fn pads(&self) -> crate::pad::PadMap {
-        crate::pad::PadMap::with(ACTIONS.iter().filter_map(|(action, name, ..)| {
-            let value = self.values.get(&format!("pad.{name}"))?;
-            let chord = crate::pad::Chord::named(value);
-            if chord.is_none() && value != UNBOUND {
-                warn!("pad.{name}: {value} names no chord; the default stands");
-                return None;
-            }
-            Some((*action, chord))
-        }))
+        crate::pad::PadMap::with_modifier(
+            self.modifier_button(),
+            ACTIONS.iter().filter_map(|(action, name, ..)| {
+                let value = self.values.get(&format!("pad.{name}"))?;
+                let chord = crate::pad::Chord::named(value);
+                if chord.is_none() && value != UNBOUND {
+                    warn!("pad.{name}: {value} names no chord; the default stands");
+                    return None;
+                }
+                Some((*action, chord))
+            }),
+        )
     }
 
     /// How the pad turns the view: 0.4 to 1.6 times the default rate, the
@@ -1609,14 +2217,14 @@ impl Settings {
     }
 
     /// The saber rules a session played here plays by: those held for the
-    /// run (`--saber-rules`), else the setting's: JA's when unset or not a
-    /// name.
+    /// run (`--saber-rules`), else the setting's: Advanced when unset or not
+    /// a name.
     pub fn saber_rules(&self) -> SaberRules {
         self.held_rules.unwrap_or_else(|| {
             self.values
                 .get(SABER_RULES)
                 .and_then(|name| SaberRules::named(name))
-                .unwrap_or(SaberRules::Ja)
+                .unwrap_or(SaberRules::DuelAdvanced)
         })
     }
 
@@ -1652,6 +2260,7 @@ impl Settings {
     /// run in the setting's place.
     pub fn values_shown(&self) -> BTreeMap<String, String> {
         let mut shown = self.values.clone();
+        shown.remove(UNDO_ON_START);
         if let Some(rules) = self.held_rules {
             shown.insert(SABER_RULES.into(), rules.name().into());
         }
@@ -1705,6 +2314,8 @@ impl Settings {
             sharpening: self.fraction(ui::screens::options::SHARPENING, crate::sharpen::MEDIUM),
             gamma: crate::display::gamma(self.fraction("display.gamma", 0.5)),
             grass: get("display.grass") != "false",
+            frame_gen: crate::frame_gen::env_override()
+                .unwrap_or_else(|| crate::frame_gen::FrameGenMode::named(get("display.frame_gen"))),
         }
     }
 
@@ -1737,18 +2348,28 @@ impl Settings {
     }
 
     /// The original game's lighting, or kjk's own with glow (the options'
-    /// Lighting). A run that started with Enhanced Lightmaps and a download
-    /// installed (`lighting_bakes::chosen`) keeps Enhanced Lightmaps until
-    /// kjk starts again, whatever the options say now. Its areas hold the
-    /// baked lightmaps, which Classic or plain Enhanced would show at the
-    /// wrong light. A run that started without them shows a change to
-    /// Enhanced Lightmaps as plain Enhanced until the next start.
+    /// Lighting), for the area drawn now (`lighting_bakes::chosen`).
     pub fn lighting(&self) -> crate::rolloff::LightingMode {
-        if crate::lighting_bakes::chosen() {
+        self.lighting_for(crate::lighting_bakes::chosen())
+    }
+
+    /// The lighting for an area that loaded with Enhanced Lightmaps when
+    /// `lightmaps`. Such an area keeps Enhanced Lightmaps until the next
+    /// area replaces it, whatever the options say now. It holds the baked
+    /// lightmaps, which Classic or plain Enhanced would show at the wrong
+    /// light. An area that loaded without them shows a change to Enhanced
+    /// Lightmaps as plain Enhanced until the next area loads.
+    fn lighting_for(&self, lightmaps: bool) -> crate::rolloff::LightingMode {
+        if lightmaps {
             return crate::rolloff::LightingMode::Baked;
         }
         let value = self.values.get("display.lighting");
         crate::rolloff::LightingMode::named(value.map_or("classic", String::as_str))
+    }
+
+    /// Whether the options' Lighting is at Enhanced Lightmaps.
+    fn lightmaps_picked(&self) -> bool {
+        self.value("display.lighting") == Some(crate::lighting_bakes::SETTING_VALUE)
     }
 
     /// Whether particles are drawn at the frame's size or half of it (the
@@ -1756,6 +2377,66 @@ impl Settings {
     pub fn effects(&self) -> crate::effects_quality::EffectsQuality {
         let value = self.values.get(EFFECTS);
         crate::effects_quality::EffectsQuality::named(value.map_or("high", String::as_str))
+    }
+
+    /// Live reactive visual settings built from the saved values without env overrides.
+    pub(crate) fn visual_settings_without_env(&self) -> crate::visual_settings::VisualSettings {
+        use crate::visual_settings::{
+            BLOOM_BASE, OverlayKey, SsrQuality, TonemapMode, VisualSettings, VolumetricsQuality,
+        };
+        let get = |key: &str| self.values.get(key).map(String::as_str);
+        let bool_or = |key: &str, default: bool| {
+            let Some(v) = get(key).map(|s| s.trim().to_ascii_lowercase()) else {
+                return default;
+            };
+            match v.as_str() {
+                "false" | "off" | "0" => false,
+                "true" | "on" | "1" => true,
+                _ => default,
+            }
+        };
+        let f32_or = |key: &str, default: f32, min: f32, max: f32| -> f32 {
+            get(key)
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .filter(|v| v.is_finite())
+                .map_or(default, |v| v.clamp(min, max))
+        };
+        let bloom_scale = f32_or("display.bloom", 1.0, 0.0, 2.5);
+        VisualSettings {
+            tonemap: get("display.tonemap").map_or(TonemapMode::AgX, TonemapMode::named),
+            bloom_strength: (BLOOM_BASE * bloom_scale).clamp(0.0, 0.30),
+            exposure_bias: f32_or("display.exposure_bias", 0.0, -1.0, 1.0),
+            dark_room_light: f32_or("display.dark_room_light", 0.0, 0.0, 2.0),
+            pbr: bool_or("display.pbr", true),
+            pbr_specular: f32_or("display.pbr_specular", 1.0, 0.25, 1.50),
+            ao_quality: self.ambient_occlusion(),
+            ao_strength: f32_or("display.ao_strength", 1.0, 0.25, 1.50),
+            contact_shadows: bool_or("display.contact_shadows", true),
+            modern_water: get("display.water").is_none_or(|v| {
+                let v = v.trim();
+                !v.eq_ignore_ascii_case("classic")
+                    && !v.eq_ignore_ascii_case("off")
+                    && !v.eq_ignore_ascii_case("false")
+                    && v != "0"
+            }),
+            ssr_quality: get("display.ssr").map_or(SsrQuality::Full, SsrQuality::named),
+            ssr_strength: f32_or("display.ssr_strength", 1.0, 0.25, 1.50),
+            volumetrics_quality: get("display.volumetrics")
+                .map_or(VolumetricsQuality::High, VolumetricsQuality::named),
+            volumetrics_strength: f32_or("display.volumetrics_strength", 1.0, 0.0, 2.0),
+            soft_particles: bool_or("display.soft_particles", true),
+            rt_direct: crate::material::rt_direct_mode_from(true, get("display.rt_direct")),
+            rt_gi: bool_or("display.rt_gi", true),
+            rt_gi_strength: f32_or("display.rt_gi_strength", 1.0, 0.0, 3.0),
+            rt_reflections: bool_or("display.rt_reflections", true),
+            overlay_key: get("display.overlay_key").map_or(OverlayKey::Off, OverlayKey::named),
+        }
+    }
+
+    /// Live reactive visual settings with startup `KJK_*` overrides applied.
+    pub fn visual_settings(&self) -> crate::visual_settings::VisualSettings {
+        self.visual_settings_without_env()
+            .with_env(crate::visual_settings::EnvOverrides::global())
     }
 
     /// Whether the room's light is darkened where something stands close to
@@ -1776,6 +2457,13 @@ impl Settings {
             .unwrap_or(16)
     }
 
+    /// Which robes and capes the robe solver moves (the options' Cloth
+    /// physics).
+    pub(crate) fn cloth(&self) -> crate::loose_parts::ClothPhysics {
+        let value = self.values.get(CLOTH);
+        crate::loose_parts::ClothPhysics::named(value.map_or("medium", String::as_str))
+    }
+
     /// The key rows the key mapping shows, each with its binding's name
     /// (empty where none is bound).
     pub fn rows(&self) -> Vec<KeyRow> {
@@ -1792,24 +2480,82 @@ impl Settings {
             .collect()
     }
 
-    /// The pad's rows the key mapping's controller tab shows: every action
-    /// but the stick's (moving, and walking by how far it is pushed), its
-    /// chord's name (`LB+South`; empty where none is bound).
+    /// The resolved bindings for each mod input in `inputs`, applying saved
+    /// `modkey.<mod>.<input>` overrides over each mod's `default_key`.
+    pub fn mod_keys(&self, inputs: &session::mod_hooks::ModInputs) -> ModKeyMap {
+        ModKeyMap {
+            entries: inputs
+                .entries
+                .iter()
+                .map(|entry| {
+                    let default = entry.default_key.as_deref().and_then(mod_key_binding);
+                    let binding = match self.values.get(&entry.setting_key) {
+                        Some(key) if key == UNBOUND => None,
+                        Some(key) => Binding::named(key).or(default),
+                        None => default,
+                    };
+                    (entry.clone(), binding)
+                })
+                .collect(),
+        }
+    }
+
+    /// As [`Self::rows`], appending each mod's keys under a section heading
+    /// carrying the mod's display name.
+    pub fn rows_with_mods(&self, inputs: &session::mod_hooks::ModInputs) -> Vec<KeyRow> {
+        let mut rows = self.rows();
+        let mod_keys = self.mod_keys(inputs);
+        let mut last_mod: Option<&str> = None;
+        for (entry, binding) in &mod_keys.entries {
+            if last_mod != Some(entry.mod_id.as_str()) {
+                last_mod = Some(entry.mod_id.as_str());
+                rows.push(KeyRow {
+                    action: String::new(),
+                    label: entry.mod_name.clone(),
+                    key: String::new(),
+                    movement: false,
+                    shares: Vec::new(),
+                });
+            }
+            rows.push(KeyRow {
+                action: entry.setting_key.clone(),
+                label: entry.name.clone(),
+                key: binding.map_or_else(String::new, Binding::name),
+                movement: false,
+                shares: Vec::new(),
+            });
+        }
+        rows
+    }
+
+    /// The pad's rows the key mapping's controller tab shows: the chord
+    /// modifier button first, then every action but the stick's (moving, and
+    /// walking by how far it is pushed), its chord's name (`LB+South`; empty
+    /// where none is bound).
     pub fn pad_rows(&self) -> Vec<KeyRow> {
         let map = self.pads();
-        ACTIONS
-            .iter()
-            .filter(|(action, ..)| !STICK.contains(action))
-            .map(|(action, name, label, _, movement)| KeyRow {
-                action: name.to_string(),
-                label: label.to_string(),
-                key: map
-                    .chord(*action)
-                    .map_or_else(String::new, crate::pad::Chord::name),
-                movement: *movement,
-                shares: shares(*action),
-            })
-            .collect()
+        std::iter::once(KeyRow {
+            action: ui::screens::key_mapping::PAD_MODIFIER.to_string(),
+            label: "Chord modifier".to_string(),
+            key: crate::pad::button_name(map.modifier()),
+            movement: false,
+            shares: Vec::new(),
+        })
+        .chain(
+            ACTIONS
+                .iter()
+                .filter(|(action, ..)| !STICK.contains(action))
+                .map(|(action, name, label, _, movement)| KeyRow {
+                    action: name.to_string(),
+                    label: label.to_string(),
+                    key: map
+                        .chord(*action)
+                        .map_or_else(String::new, crate::pad::Chord::name),
+                    movement: *movement,
+                    shares: shares(*action),
+                }),
+        )
+        .collect()
     }
 }
 
@@ -1860,6 +2606,18 @@ fn shares(action: Action) -> Vec<String> {
         .collect()
 }
 
+/// The setting holding the controller's chord modifier button.
+const PAD_MODIFIER: &str = "pad.modifier";
+
+/// The single pad button `name` names if it may serve as the chord modifier
+/// (any button in `BUTTONS` except `Start`, which cancels remapping and opens
+/// the pause menu).
+fn modifier_named(name: &str) -> Option<bevy::input::gamepad::GamepadButton> {
+    let chord = crate::pad::Chord::named(name)?;
+    (chord.modifier.is_none() && chord.button != bevy::input::gamepad::GamepadButton::Start)
+        .then_some(chord.button)
+}
+
 /// The action a `pad.<name>` setting binds, if it names one (not the pad's
 /// feel: `pad.sensitivity`, …).
 fn pad_action(setting: &str) -> Option<Action> {
@@ -1905,6 +2663,43 @@ fn one_shadow_setting(read: &mut BTreeMap<String, String>) -> bool {
     };
     read.insert("display.shadows".into(), now.into());
     true
+}
+
+/// Drops v0.24.0's defaults for reflections, volumetrics and the three
+/// ray-traced settings from a file saved before `GRAPHICS_REVISION`
+/// existed, so this version's lower defaults stand. It drops them only
+/// when the preset is Custom and all five still hold v0.24.0's defaults,
+/// which is how a file looks when the player chose none of them. True for
+/// every such file, so that it is saved with the revision and is not
+/// looked at again.
+fn retire_v0_24_0_effects(read: &mut BTreeMap<String, String>) -> bool {
+    if read.contains_key(GRAPHICS_REVISION) {
+        return false;
+    }
+    let custom = read
+        .get("display.preset")
+        .is_none_or(|preset| preset == "custom");
+    let untouched = V0_24_0_EFFECTS
+        .iter()
+        .all(|(key, value)| read.get(*key).map(String::as_str) == Some(*value));
+    if custom && untouched {
+        for (key, _) in V0_24_0_EFFECTS {
+            read.remove(key);
+        }
+    }
+    true
+}
+
+/// Migrates legacy binary `display.ambient_occlusion = "on"` to `"high"`.
+fn migrate_ambient_occlusion(read: &mut BTreeMap<String, String>) -> bool {
+    if read
+        .get(AMBIENT_OCCLUSION)
+        .is_some_and(|v| v.eq_ignore_ascii_case("on"))
+    {
+        read.insert(AMBIENT_OCCLUSION.into(), "high".into());
+        return true;
+    }
+    false
 }
 
 /// Drops a saved `game.duel_stances`. The stances come with MDA, so the
@@ -2173,7 +2968,14 @@ impl Plugin for SettingsPlugin {
             app.insert_resource(reset);
         }
         crate::scene::set_anisotropy(settings.anisotropy());
+        let initial_mods = app
+            .world()
+            .get_resource::<ActiveModInputs>()
+            .cloned()
+            .unwrap_or_else(ActiveModInputs::default);
+        let mod_keys = settings.mod_keys(&initial_mods.0);
         app.insert_resource(settings.keys())
+            .insert_resource(mod_keys)
             .insert_resource(settings.mouse())
             .insert_resource(settings.pads())
             .insert_resource(settings.pad())
@@ -2184,17 +2986,45 @@ impl Plugin for SettingsPlugin {
             .insert_resource(settings.lighting())
             .insert_resource(settings.effects())
             .insert_resource(settings.ambient_occlusion())
+            .insert_resource(settings.cloth())
+            .insert_resource(settings.visual_settings())
             .insert_resource(settings.camera())
             .insert_resource(settings)
             .add_systems(Startup, show)
-            .add_systems(Update, apply.after(crate::ui_view::Stepped));
+            .add_systems(
+                Update,
+                (
+                    apply.after(crate::ui_view::Stepped),
+                    sync_mod_inputs,
+                    follow_area,
+                ),
+            );
     }
 }
 
 /// The settings as the screens show them.
-fn show(settings: Res<Settings>, ui: Option<ResMut<Ui>>) {
+fn show(settings: Res<Settings>, mod_inputs: Option<Res<ActiveModInputs>>, ui: Option<ResMut<Ui>>) {
     if let Some(mut ui) = ui {
-        settings.shown(&mut ui);
+        let empty = session::mod_hooks::ModInputs::default();
+        let inputs = mod_inputs.as_deref().map_or(&empty, |m| &m.0);
+        settings.shown_with_mods(&mut ui, inputs);
+    }
+}
+
+/// Refreshes [`ModKeyMap`] and the controls screen whenever [`ActiveModInputs`]
+/// is inserted or updated (e.g. when a profiled session starts after startup).
+fn sync_mod_inputs(
+    settings: Res<Settings>,
+    mod_inputs: Option<Res<ActiveModInputs>>,
+    mut mod_keys: ResMut<ModKeyMap>,
+    ui: Option<ResMut<Ui>>,
+) {
+    let Some(mod_inputs) = mod_inputs.filter(|res| res.is_changed()) else {
+        return;
+    };
+    *mod_keys = settings.mod_keys(&mod_inputs.0);
+    if let Some(mut ui) = ui {
+        settings.shown_with_mods(&mut ui, &mod_inputs.0);
     }
 }
 
@@ -2202,6 +3032,10 @@ impl Settings {
     /// `ui`'s copy of the settings brought up to date. `ui` counts each
     /// time a setting in its copy changes (`Ui::settings_revision`).
     pub(crate) fn shown(&self, ui: &mut Ui) {
+        self.shown_with_mods(ui, &session::mod_hooks::ModInputs::default());
+    }
+
+    pub(crate) fn shown_with_mods(&self, ui: &mut Ui, mod_inputs: &session::mod_hooks::ModInputs) {
         let shown = self.values_shown();
         if ui.vm.settings != shown {
             ui.vm.settings = shown;
@@ -2210,16 +3044,21 @@ impl Settings {
         ui.vm.movie_duels = movie_duels();
         ui.vm.movie_duels_incomplete =
             matches!(movie_duels_found(), vfs::MovieDuels::Incomplete { .. });
-        ui.vm.keys = self.rows();
+        ui.vm.keys = self.rows_with_mods(mod_inputs);
         ui.vm.pad_keys = self.pad_rows();
     }
 }
 
 /// The screens' setting changes, applied, saved and shown back.
-fn apply(
-    mut intents: ResMut<UiIntents>,
+pub(crate) fn apply(
+    (mut intents, scene): (ResMut<UiIntents>, Option<Res<crate::scene::SceneContent>>),
     mut settings: ResMut<Settings>,
-    (mut keys, mut mouse): (ResMut<KeyMap>, ResMut<MouseFeel>),
+    (mut keys, mut mod_keys, mod_inputs, mut mouse): (
+        ResMut<KeyMap>,
+        ResMut<ModKeyMap>,
+        Option<Res<ActiveModInputs>>,
+        ResMut<MouseFeel>,
+    ),
     (mut pads, mut pad): (ResMut<crate::pad::PadMap>, ResMut<crate::pad::PadFeel>),
     (mut volumes, mut display, mut camera): (
         ResMut<Volumes>,
@@ -2232,8 +3071,10 @@ fn apply(
         ResMut<crate::effects_quality::EffectsQuality>,
         ResMut<DuelOptions>,
     ),
-    (mut occlusion, ui): (
+    (mut occlusion, mut cloth, mut visual, ui): (
         ResMut<crate::ambient_occlusion::AmbientOcclusion>,
+        ResMut<crate::loose_parts::ClothPhysics>,
+        ResMut<crate::visual_settings::VisualSettings>,
         Option<ResMut<Ui>>,
     ),
 ) {
@@ -2247,7 +3088,10 @@ fn apply(
         _ => true,
     });
     if changed {
+        let empty = session::mod_hooks::ModInputs::default();
+        let inputs = mod_inputs.as_deref().map_or(&empty, |m| &m.0);
         *keys = settings.keys();
+        *mod_keys = settings.mod_keys(inputs);
         *mouse = settings.mouse();
         pads.set_if_neq(settings.pads());
         pad.set_if_neq(settings.pad());
@@ -2255,15 +3099,43 @@ fn apply(
         display.set_if_neq(settings.display());
         shadows.set_if_neq(settings.shadows());
         duel.set_if_neq(settings.duel());
+        crate::lighting_bakes::note_picked(settings.lightmaps_picked(), scene.is_some());
         lighting.set_if_neq(settings.lighting());
         effects.set_if_neq(settings.effects());
         occlusion.set_if_neq(settings.ambient_occlusion());
+        visual.set_if_neq(settings.visual_settings());
         crate::scene::set_anisotropy(settings.anisotropy());
+        cloth.set_if_neq(settings.cloth());
         camera.set_if_neq(settings.camera());
         if let Some(mut ui) = ui {
-            settings.shown(&mut ui);
+            settings.shown_with_mods(&mut ui, inputs);
         }
     }
+}
+
+/// When a new area is drawn, makes the game's lighting the lighting that
+/// the area loaded with (`LoadedScene::lightmaps`). If that changes whether
+/// the shaders hold the fitted lights (`fitted_lights::in_shaders`), every
+/// material is prepared again, so that each one takes the shaders that
+/// match.
+fn follow_area(
+    scene: Option<Res<crate::scene::SceneContent>>,
+    settings: Res<Settings>,
+    mut lighting: ResMut<crate::rolloff::LightingMode>,
+    materials: Option<ResMut<Assets<crate::material::OdysseyMaterial>>>,
+) {
+    let Some(scene) = scene.filter(|scene| scene.is_changed()) else {
+        return;
+    };
+    let fitted = crate::fitted_lights::in_shaders();
+    crate::lighting_bakes::note_shown(scene.0.lightmaps);
+    if crate::fitted_lights::in_shaders() != fitted
+        && let Some(mut materials) = materials
+    {
+        // Each material borrowed for change is prepared again.
+        for _ in materials.iter_mut() {}
+    }
+    lighting.set_if_neq(settings.lighting());
 }
 
 #[cfg(feature = "probes")]
@@ -2275,7 +3147,269 @@ pub fn binding_probes() -> sim::probe::Checks {
 /// read is kept aside and the defaults are saved in its place.
 #[cfg(feature = "probes")]
 pub fn file_probes() -> sim::probe::Checks {
-    probes::file_checks()
+    let mut checks = probes::file_checks();
+    checks.push(("graphics presets and reset", graphics_preset_probe()));
+    checks.push((
+        "graphics change undone",
+        crate::graphics_guard::undo_probe(),
+    ));
+    checks.push((
+        "graphics change undone when the game stops",
+        crate::graphics_guard::undo_at_exit_probe(),
+    ));
+    checks.extend(crate::graphics_guard::flow_probes());
+    checks.push((
+        "anti-aliasing values the graphics menu knows",
+        antialias_values_probe(),
+    ));
+    checks.push(("lighting choice follows the areas", lighting_choice_probe()));
+    checks.push(("v0.24.0's saved effects", stale_effects_probe()));
+    checks
+}
+
+/// The graphics menu splits every value of `display.msaa` into a method
+/// and a tier (`ui::screens::graphics`). It knows exactly the values the
+/// game has (`temporal::choices`).
+#[cfg(feature = "probes")]
+fn antialias_values_probe() -> Result<String, String> {
+    let game: Vec<&str> = crate::temporal::choices().map(|(_, value)| value).collect();
+    let mut menu = ui::antialias::VALUES.to_vec();
+    let mut sorted = game.clone();
+    sorted.sort_unstable();
+    menu.sort_unstable();
+    if sorted == menu {
+        Ok(format!("{} values", game.len()))
+    } else {
+        Err(format!(
+            "the game has {game:?}, and the menu knows {menu:?}"
+        ))
+    }
+}
+
+/// What a file saved under v0.24.0 holds once this version has read it:
+/// the file's preset and the keys it changes from v0.24.0's defaults, then
+/// the reflections and the ray-traced light expected afterwards.
+#[cfg(feature = "probes")]
+fn stale_effects_probe() -> Result<String, String> {
+    /// A file's preset, its changes, and the reflections and ray-traced
+    /// light expected.
+    type Case = (
+        &'static str,
+        &'static [(&'static str, &'static str)],
+        &'static str,
+        &'static str,
+    );
+    let cases: [Case; 5] = [
+        ("custom", &[], "off", "false"),
+        ("custom", &[("display.ssr", "half")], "half", "true"),
+        ("custom", &[(GRAPHICS_REVISION, "1")], "full", "true"),
+        ("medium", &[("display.ssr", "half")], "off", "false"),
+        ("ultra", &[], "full", "true"),
+    ];
+    for (preset, changes, ssr, rt_gi) in cases {
+        let mut read: BTreeMap<String, String> = V0_24_0_EFFECTS
+            .iter()
+            .chain([("display.preset", preset), ("display.lighting", "baked")].iter())
+            .chain(changes)
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect();
+        retire_v0_24_0_effects(&mut read);
+        let mut settings = Settings::defaults();
+        settings.values.extend(read);
+        settings.refresh_preset();
+        let got = (
+            settings.value("display.ssr"),
+            settings.value("display.rt_gi"),
+            settings.value("display.lighting"),
+        );
+        if got != (Some(ssr), Some(rt_gi), Some("baked")) {
+            return Err(format!("{preset} with {changes:?}: {got:?}"));
+        }
+    }
+    Ok(format!("{} files", cases.len()))
+}
+
+#[cfg(feature = "probes")]
+fn graphics_preset_probe() -> Result<String, String> {
+    let mut s = Settings::defaults();
+    s.apply("display.preset", "low");
+    // A preset keeps Enhanced Lightmaps on a machine whose saved settings
+    // chose them, so the lighting Low sets depends on the machine.
+    let low_lighting = if crate::lighting_bakes::chosen() {
+        crate::lighting_bakes::SETTING_VALUE
+    } else {
+        "enhanced"
+    };
+    let low_ok = s.value("display.preset") == Some("low")
+        && s.value("display.lighting") == Some(low_lighting)
+        && s.value("display.pbr") == Some("false")
+        && s.value("display.ssr") == Some("off")
+        && s.value("display.volumetrics") == Some("off")
+        && s.value(AMBIENT_OCCLUSION) == Some("off")
+        && s.value("display.contact_shadows") == Some("false")
+        && s.value("display.soft_particles") == Some("false")
+        && s.value("display.shadows") == Some("low")
+        && s.value("display.msaa") == Some("4");
+
+    // Ultra traces rays only where the card can, and turns on TAA in place
+    // of 4x anti-aliasing.
+    s.apply("display.preset", "ultra");
+    let (shadows, rt_direct, rt) = if crate::ray_structures::available() {
+        ("ultra", "auto", "true")
+    } else {
+        ("high", "off", "false")
+    };
+    let ultra_ok = s.value("display.preset") == Some("ultra")
+        && s.value("display.shadows") == Some(shadows)
+        && s.value("display.rt_direct") == Some(rt_direct)
+        && s.value("display.rt_gi") == Some(rt)
+        && s.value("display.rt_reflections") == Some(rt)
+        && s.value("display.msaa") == Some("taa");
+
+    // Anti-aliasing chosen by hand names Custom. A preset chosen after it
+    // leaves the anti-aliasing as it is in three cases. The High preset
+    // leaves a temporal mode, the Classic preset leaves any mode, and the
+    // Medium preset leaves FSR.
+    s.apply("display.msaa", "dlaa");
+    let antialias_flip = s.value("display.preset") == Some("custom");
+    s.apply("display.preset", "high");
+    let temporal_kept = s.value("display.msaa") == Some("dlaa");
+    s.apply("display.msaa", "2");
+    s.apply("display.preset", "classic");
+    let classic_kept = s.value("display.msaa") == Some("2");
+    s.apply("display.msaa", "fsr_balanced");
+    s.apply("display.preset", "medium");
+    let fsr_kept = s.value("display.msaa") == Some("fsr_balanced");
+    let antialias_ok = antialias_flip && temporal_kept && classic_kept && fsr_kept;
+
+    // Respects baked lighting when active.
+    s.apply("display.lighting", crate::lighting_bakes::SETTING_VALUE);
+    let custom_flip_ok = s.value("display.preset") == Some("custom");
+    s.apply("display.preset", "high");
+    let baked_kept = s.value("display.lighting") == Some(crate::lighting_bakes::SETTING_VALUE)
+        && s.value("display.ssr") == Some("half")
+        && s.value(AMBIENT_OCCLUSION) == Some("high");
+
+    // "custom" changes nothing else.
+    s.apply("display.preset", "custom");
+    let custom_noop = s.value("display.preset") == Some("custom")
+        && s.value("display.ssr") == Some("half")
+        && s.value(AMBIENT_OCCLUSION) == Some("high");
+
+    // Choosing a tonemapper keeps the preset name and survives preset changes.
+    s.apply("display.preset", "high");
+    s.apply("display.tonemap", "off");
+    let tonemap_no_flip = s.value("display.preset") == Some("high");
+    s.apply("display.preset", "ultra");
+    let tonemap_kept = tonemap_no_flip && s.value("display.tonemap") == Some("off");
+
+    // Resetting the graphics menu's tabs restores defaults without touching
+    // display.mode/size.
+    s.apply("display.mode", "borderless");
+    s.apply("display.size", "1920x1080");
+    for tab in ["display", "quality", "lighting"] {
+        s.apply("reset", &format!("options_graphics_{tab}"));
+    }
+    let reset_ok = s.value("display.preset") == Some("custom")
+        && s.value("display.lighting") == Some("classic")
+        && s.value("display.tonemap") == Some("agx")
+        && s.value("display.mode") == Some("borderless")
+        && s.value("display.size") == Some("1920x1080");
+
+    // "options_graphics", the menu before it had tabs, resets all three.
+    s.apply("display.preset", "ultra");
+    s.apply("display.tonemap", "off");
+    s.apply("display.gamma", "0.60");
+    s.apply("reset", "options_graphics");
+    let whole_reset_ok = s.value("display.lighting") == Some("classic")
+        && s.value("display.tonemap") == Some("agx")
+        && s.value("display.gamma") == Settings::defaults().value("display.gamma")
+        && s.value("display.size") == Some("1920x1080");
+
+    sim::probe::check(
+        low_ok
+            && ultra_ok
+            && antialias_ok
+            && custom_flip_ok
+            && baked_kept
+            && custom_noop
+            && tonemap_kept
+            && reset_ok
+            && whole_reset_ok,
+        format!(
+            "low={low_ok} ultra={ultra_ok} antialias={antialias_ok} custom_flip={custom_flip_ok} baked={baked_kept} custom_noop={custom_noop} tonemap_kept={tonemap_kept} reset={reset_ok} whole_reset={whole_reset_ok}"
+        ),
+    )
+}
+
+/// A change to or from Enhanced Lightmaps on the main menu applies at
+/// once. During play, the area drawn keeps the lighting it loaded with, and
+/// the next area to load takes the change. Without a download installed,
+/// no area loads with the lightmaps. No game files are read.
+#[cfg(feature = "probes")]
+fn lighting_choice_probe() -> Result<String, String> {
+    use crate::lighting_bakes::{Choice, SETTING_VALUE};
+    use crate::rolloff::LightingMode::{Baked, Classic};
+    /// One step the player takes: the Lighting option set to a value with
+    /// or without an area drawn, or the next area loaded and drawn.
+    enum Step {
+        Set(&'static str, bool),
+        NextArea,
+    }
+    use Step::{NextArea, Set};
+    /// Each step, whether the area drawn has the lightmaps after it, and
+    /// the lighting after it.
+    type Steps = &'static [(Step, bool, crate::rolloff::LightingMode)];
+    // Each run is whether a download is installed, then its steps.
+    let runs: [(bool, Steps); 2] = [
+        (
+            true,
+            &[
+                (Set(SETTING_VALUE, false), true, Baked),
+                (NextArea, true, Baked),
+                (Set("classic", true), true, Baked),
+                (NextArea, false, Classic),
+                (Set(SETTING_VALUE, true), false, Baked),
+                (NextArea, true, Baked),
+                (Set("classic", true), true, Baked),
+                (Set(SETTING_VALUE, true), true, Baked),
+                (NextArea, true, Baked),
+            ],
+        ),
+        (
+            false,
+            &[
+                (Set(SETTING_VALUE, false), false, Baked),
+                (NextArea, false, Baked),
+                (Set("classic", false), false, Classic),
+            ],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (installed, steps) in runs {
+        let mut settings = Settings::defaults();
+        let mut choice = Choice {
+            wanted: false,
+            drawn: false,
+        };
+        for (number, (step, drawn, lighting)) in steps.iter().enumerate() {
+            choice = match step {
+                Set(value, area_drawn) => {
+                    settings.apply("display.lighting", value);
+                    choice.picked(settings.lightmaps_picked(), installed, *area_drawn)
+                }
+                NextArea => choice.shown(choice.wanted),
+            };
+            let now = settings.lighting_for(choice.drawn);
+            if choice.drawn != *drawn || now != *lighting {
+                wrong.push(format!(
+                    "installed {installed}, step {number}: lightmaps {} and {now:?}",
+                    choice.drawn
+                ));
+            }
+        }
+    }
+    sim::probe::check(wrong.is_empty(), format!("wrong steps: {wrong:?}"))
 }
 
 #[cfg(feature = "probes")]

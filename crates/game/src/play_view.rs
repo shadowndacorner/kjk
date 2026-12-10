@@ -141,9 +141,11 @@ pub struct PlayViewSetup {
 /// Its systems; a session comes in with `install`.
 pub struct PlayViewPlugin;
 
-/// JA's third-person camera (units, degrees): the aim point and the place
-/// it chases, and where the camera is shown, moved aside from that place
-/// by the shoulder as it eases to the options' (`side`).
+/// JA's third-person camera (units, degrees). It keeps the aim point it
+/// chases and the place it chases (`location`). The camera is shown at that
+/// place moved over the shoulder (`shown`), which eases toward the distance
+/// the options ask for (`side`). The camera looks from the shown place along
+/// the line from `location` to the aim point.
 #[derive(Default, Clone, Copy)]
 struct ThirdPerson {
     target: [f32; 3],
@@ -156,6 +158,15 @@ struct ThirdPerson {
     framing: crate::camera_tune::Framing,
     last_yaw: f32,
     started: bool,
+    /// How far above the aim point's height the place may stand this frame
+    /// (units). It follows the ceiling over the camera (`ceiling_rise`).
+    rise: f32,
+    /// Whether a ceiling held the rise under what the framing asked for
+    /// last frame.
+    held: bool,
+    /// What the last search for the ceiling found (`ceiling_rise`) and
+    /// where it was made.
+    searched: Option<CeilingSearch>,
 }
 
 impl ThirdPerson {
@@ -182,6 +193,43 @@ const GUN_OUT_MS: f32 = 1200.0;
 const SIDE_EASE: f32 = 0.07;
 /// Nearer than this (units) to the shoulder asked for, the camera is there.
 const SIDE_DONE: f32 = 0.05;
+
+/// The camera keeps this far (units) under a ceiling, besides its own box.
+const CEILING_MARGIN: f32 = 4.0;
+/// How far past its wanted rise (units) the camera looks for a ceiling.
+const CEILING_REACH: f32 = 40.0;
+/// How far round the camera (units, in five rings of eight points) it looks
+/// for a ceiling, so it has come down by the time a lower ceiling is over
+/// it, whichever way the player sets off.
+const CEILING_RINGS: [f32; 5] = [30.0, 60.0, 100.0, 150.0, 210.0];
+/// How much a ceiling's height is raised (units) for each unit of its
+/// distance from the camera's spot, so a low ceiling pulls the camera down
+/// the more, the nearer it is.
+const CEILING_SLOPE: f32 = 0.12;
+/// A look up from a point that gets no higher than this (units) than it
+/// starts is a point inside a wall, which says nothing of the ceiling.
+const CEILING_INSIDE: f32 = 0.01;
+/// A point round the camera stops this far (units) short of a wall, so the
+/// look up does not graze it.
+const CEILING_OFF_WALL: f32 = 6.0;
+/// The search for the ceiling is made again once the aim point or the
+/// place has moved this far (units), or the reach has changed by this much.
+const CEILING_RESEARCH: f32 = 10.0;
+/// How fast (units a second) the camera's rise comes down under a lower
+/// ceiling and goes back up from under a higher one.
+const RISE_DOWN: f32 = 24.0;
+const RISE_UP: f32 = 28.0;
+
+/// The ceiling `ceiling_rise` found where the camera stood: the aim point,
+/// the place and how far up it looked, and how far over the aim point the
+/// place may stand there.
+#[derive(Clone, Copy)]
+struct CeilingSearch {
+    base: [f32; 3],
+    place: [f32; 3],
+    reach: f32,
+    allowed: f32,
+}
 
 /// Where the crosshair looks this frame (the third-person camera's ray,
 /// metres), none while a conversation or a fixed camera has the view
@@ -408,7 +456,7 @@ fn wielders(view: Res<View>, mut wielders: ResMut<crate::blade_fx::Wielders>) {
 }
 
 #[derive(Resource)]
-struct View {
+pub(crate) struct View {
     cast: Cast,
     level: sim::Level,
     camera_mode: CameraMode,
@@ -462,10 +510,16 @@ struct View {
     /// the sides it chose for its conversation's pairs (`Sides::side`).
     dialog_shot: std::sync::Mutex<Option<DialogShot>>,
     sides: std::sync::Mutex<Sides>,
+    /// Per-character filtered vertical head drop for dialog framing
+    /// (`(held_drop, target_drop, last_ms)`), suppressing breathing jitter
+    /// while still lowering for crouched/combat stances.
+    head_drops: std::sync::Mutex<std::collections::HashMap<SimId, (f32, f32, f64)>>,
     /// Cutscene stunt clips taken out of their models, by model and clip.
     stunt_clips: std::sync::Mutex<StuntClips>,
     /// How far each participant's stunt clip was heard (`stage_stunts`).
     stunts_heard: StuntsHeard,
+    /// The staged line shown last frame (`staged_line`).
+    staged: Option<(String, u32, u64)>,
     /// The module's creatures gone from the world, their bodies hidden.
     departed: BTreeSet<u32>,
 }
@@ -601,6 +655,7 @@ const TRACED: [&str; 11] = [
 
 impl Plugin for PlayViewPlugin {
     fn build(&self, app: &mut App) {
+        app.add_plugins(crate::loose_parts::LoosePartsPlugin);
         // Empty until a session is installed; the sounds read them meanwhile.
         app.init_resource::<Guns>()
             .init_resource::<crate::headgear::TalkHides>()
@@ -791,9 +846,11 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             keyed: Vec::new(),
             stunt_clips: std::sync::Mutex::default(),
             stunts_heard: StuntsHeard::default(),
+            staged: None,
             departed: BTreeSet::new(),
             dialog_shot: std::sync::Mutex::default(),
             sides: std::sync::Mutex::default(),
+            head_drops: std::sync::Mutex::default(),
         });
         crate::minigame_view::install(app, setup.made.installer.clone());
         crate::script_fx::install(app, setup.made.installer.clone());
@@ -880,17 +937,9 @@ fn watched_framing(
         .aimed(crate::aim_pose::eased(raised))
 }
 
-/// The shoulder moves the camera across its own line after the chase
-/// (`follow_camera`), easing toward `shoulder` (units, left below 0) over
-/// `frame_ms`. The move is traced from the aim point, so a wall beside the
-/// camera stops it short. What the camera looks along stays as the chase
-/// left it.
-fn to_shoulder(
-    camera: &mut ThirdPerson,
-    shoulder: f32,
-    frame_ms: f32,
-    trace: &dyn Fn([f32; 3], [f32; 3]) -> [f32; 3],
-) {
+/// The shoulder eases toward `shoulder` (units, left below 0) over
+/// `frame_ms`.
+fn ease_side(camera: &mut ThirdPerson, shoulder: f32, frame_ms: f32) {
     let ease = 1.0 - (-frame_ms / 1000.0 / SIDE_EASE).exp();
     let left = shoulder - camera.side;
     // The last of the way taken at once: the side reaches what was asked.
@@ -899,25 +948,130 @@ fn to_shoulder(
     } else {
         camera.side + left * ease
     };
-    let (t, l) = (camera.target, camera.location);
-    camera.shown = if camera.side == 0.0 {
-        l
-    } else {
-        let (_, right, _) = sim::math::angle_vectors(camera.looking());
-        let aside = std::array::from_fn(|i| l[i] + camera.side * right[i]);
-        trace(t, aside)
+}
+
+/// The search of `ceiling_rise`: how far over `base` the place may stand
+/// under the ceiling found over the spots and round them, at most `reach`.
+/// Round the spot without the shoulder it looks only over the spot itself,
+/// since the rings round the place cover the ground beside it. Each spot is
+/// reached by a level trace from `base`, so a wall or a slope between them
+/// stops the search on the player's side of it.
+fn search_ceiling(
+    (base, place, without_shoulder): ([f32; 3], [f32; 3], [f32; 3]),
+    reach: f32,
+    trace: &dyn Fn([f32; 3], [f32; 3]) -> [f32; 3],
+) -> f32 {
+    let mut allowed = reach;
+    let mut look_up = |from: [f32; 3], away: f32| {
+        let hit = trace(from, [from[0], from[1], base[2] + reach]);
+        if hit[2] > base[2] + CEILING_INSIDE {
+            let limit = hit[2] - base[2] - CEILING_MARGIN + CEILING_SLOPE * away;
+            allowed = allowed.min(limit);
+        }
     };
+    for (spot, rings) in [(place, true), (without_shoulder, false), (base, true)] {
+        let start = trace(base, [spot[0], spot[1], base[2]]);
+        look_up(start, 0.0);
+        for radius in CEILING_RINGS.into_iter().filter(|_| rings) {
+            for point in 0..8 {
+                let turn = std::f32::consts::FRAC_PI_4 * point as f32;
+                let on_ring = [
+                    start[0] + radius * turn.cos(),
+                    start[1] + radius * turn.sin(),
+                    base[2],
+                ];
+                let end = trace(start, on_ring);
+                let walked = sim::math::flat_distance(start, end);
+                if walked > CEILING_OFF_WALL {
+                    let stop = (walked - CEILING_OFF_WALL) / walked;
+                    look_up(
+                        [
+                            start[0] + (end[0] - start[0]) * stop,
+                            start[1] + (end[1] - start[1]) * stop,
+                            base[2],
+                        ],
+                        walked - CEILING_OFF_WALL,
+                    );
+                }
+            }
+        }
+    }
+    allowed.max(0.0)
+}
+
+/// How far over `base` (units) the camera's place may stand this frame.
+/// Where there is no ceiling nearby, it may rise as high as the framing
+/// asks. Where there is one, it may rise to `CEILING_MARGIN` under it. The
+/// ceiling is looked for over the place, over where it stands without the
+/// shoulder and over the base, and over the points round each of them
+/// (`CEILING_RINGS`) that a wall does not shut off. A ceiling far from a
+/// spot counts for less (`CEILING_SLOPE`). The rise follows what it finds
+/// at `RISE_DOWN` and `RISE_UP`, so the camera does not ride the ceiling's
+/// unevenness. A camera that no ceiling held down last frame takes a higher
+/// limit at once, so it does not lag a change of pitch. One that a ceiling
+/// held down goes back up at `RISE_UP`.
+fn ceiling_rise(
+    camera: &mut ThirdPerson,
+    (base, place, without_shoulder): ([f32; 3], [f32; 3], [f32; 3]),
+    frame_ms: f32,
+    trace: &dyn Fn([f32; 3], [f32; 3]) -> [f32; 3],
+) -> f32 {
+    let wanted = (place[2] - base[2]).max(0.0);
+    let reach = wanted + CEILING_REACH;
+    let moved = |a: [f32; 3], b: [f32; 3]| {
+        let apart: [f32; 3] = std::array::from_fn(|i| a[i] - b[i]);
+        sim::math::length(apart)
+    };
+    let allowed = match camera.searched {
+        Some(found)
+            if moved(found.base, base) < CEILING_RESEARCH
+                && moved(found.place, place) < CEILING_RESEARCH
+                && (found.reach - reach).abs() < CEILING_RESEARCH =>
+        {
+            found.allowed
+        }
+        _ => {
+            let allowed = search_ceiling((base, place, without_shoulder), reach, trace);
+            camera.searched = Some(CeilingSearch {
+                base,
+                place,
+                reach,
+                allowed,
+            });
+            allowed
+        }
+    };
+    let seconds = frame_ms.max(0.0) / 1000.0;
+    camera.rise = if !camera.started || frame_ms <= 0.0 {
+        allowed
+    } else if allowed < camera.rise {
+        allowed.max(camera.rise - RISE_DOWN * seconds)
+    } else if !camera.held && allowed >= wanted {
+        allowed
+    } else {
+        allowed.min(camera.rise + RISE_UP * seconds)
+    };
+    camera.held = camera.rise < wanted;
+    camera.rise
 }
 
 /// One frame of JA's third-person camera on the player `at`, `frame_ms`
 /// after the last. The camera keeps an aim point a little above the eye
 /// and a place backed off behind it along the view; each chases where it
 /// should be, closing a share of the distance every 50 ms, the place the
-/// more stiffly the steeper the view and the faster it turns. `trace`
-/// stops a move of the camera's box short of the level. With `quirks` the
-/// camera keeps JA's own faults: it backs off from the aim point as if no
-/// ceiling were in the way (Q-0016), traces straight to its place, and
-/// lags sideways as well.
+/// more stiffly the steeper the view and the faster it turns. The chase
+/// works on the place without the shoulder, from the camera's `location`,
+/// which the view looks along. The shown place is that place moved over the
+/// shoulder, which eases toward `shoulder` (units, left below 0) over
+/// `frame_ms`. It is traced from the aim point on its own and does not feed
+/// back into the chase, so a wall beside the camera does not shorten the
+/// camera's distance behind the player more each frame. A low ceiling also limits how high the place may rise
+/// (`ceiling_rise`), so the camera does not ride along an uneven ceiling.
+/// `trace` stops a move of the camera's box short of the level. With
+/// `quirks` the shoulder is added after the chase and traced on its own
+/// (`shoulder_aside`), and the camera keeps JA's own faults: it backs off
+/// from the aim point as if no ceiling were in the way (Q-0016), traces
+/// straight to its place, and lags sideways as well.
 fn follow_camera(
     camera: &mut ThirdPerson,
     (at, framing, damps, orbit): (
@@ -926,10 +1080,12 @@ fn follow_camera(
         (f32, f32),
         [f32; 2],
     ),
+    shoulder: f32,
     quirks: bool,
     frame_ms: f32,
     trace: &dyn Fn([f32; 3], [f32; 3]) -> [f32; 3],
 ) {
+    ease_side(camera, shoulder, frame_ms);
     let pitch = (at.view[0] + orbit[1]).clamp(-STEEPEST, STEEPEST);
     let yaw = at.view[1] + orbit[0];
     let (ahead, _, _) = sim::math::angle_vectors([pitch, yaw, at.view[2]]);
@@ -937,7 +1093,16 @@ fn follow_camera(
     let focus = [x, y, z + at.state.eye_height];
     let aim = [focus[0], focus[1], focus[2] + framing.height];
     let backed_from = if quirks { aim } else { trace(focus, aim) };
-    let place: [f32; 3] = std::array::from_fn(|i| backed_from[i] - framing.range * ahead[i]);
+    let (_, right, _) = sim::math::angle_vectors([0.0, yaw, 0.0]);
+    let mut free: [f32; 3] = std::array::from_fn(|i| backed_from[i] - framing.range * ahead[i]);
+    if !quirks {
+        let over = std::array::from_fn(|i| free[i] + camera.side * right[i]);
+        let rise = ceiling_rise(camera, (backed_from, over, free), frame_ms, trace);
+        free[2] = backed_from[2] + (free[2] - backed_from[2]).min(rise);
+    }
+    let side = if quirks { 0.0 } else { camera.side };
+    let aside = |spot: [f32; 3]| -> [f32; 3] { std::array::from_fn(|i| spot[i] + side * right[i]) };
+    let place = aside(free);
     let (aim_damp, place_damp) = damps;
     // From an aim point out to a place: straight, as JA traces it; or
     // level first and then up or down, so a ceiling stops the rise but not
@@ -960,7 +1125,11 @@ fn follow_camera(
 
     if !camera.started || frame_ms <= 0.0 {
         camera.target = trace(focus, aim);
-        camera.location = put(camera.target, place);
+        camera.location = put(camera.target, free);
+        camera.shown = put(camera.target, place);
+        if quirks {
+            camera.shown = shoulder_aside(camera, trace);
+        }
         camera.last_yaw = yaw;
         camera.started = true;
         return;
@@ -982,7 +1151,6 @@ fn follow_camera(
     camera.last_yaw = yaw;
 
     let intervals = frame_ms / DAMP_INTERVAL_MS;
-    let (_, right, _) = sim::math::angle_vectors([0.0, yaw, 0.0]);
     let straighten = |d: [f32; 3], ideal: [f32; 3]| {
         if quirks {
             d
@@ -1000,12 +1168,36 @@ fn follow_camera(
     if stiffness > 0.0 {
         damp += (1.0 - damp) * stiffness;
     }
-    let location = if damp >= 1.0 {
-        place
+    let chased = if damp >= 1.0 {
+        free
     } else {
-        chase(place, camera.location, (1.0 - damp).powf(intervals))
+        chase(free, camera.location, (1.0 - damp).powf(intervals))
     };
-    camera.location = put(camera.target, straighten(location, place));
+    let wanted = straighten(chased, free);
+    camera.location = put(camera.target, wanted);
+    camera.shown = if quirks {
+        camera.location
+    } else {
+        put(camera.target, aside(wanted))
+    };
+    if quirks {
+        camera.shown = shoulder_aside(camera, trace);
+    }
+}
+
+/// With the quirks, where the shoulder puts the camera: across the line it
+/// looks along from `location`, traced from the aim point, as JA's camera
+/// does it after its chase.
+fn shoulder_aside(
+    camera: &ThirdPerson,
+    trace: &dyn Fn([f32; 3], [f32; 3]) -> [f32; 3],
+) -> [f32; 3] {
+    if camera.side == 0.0 {
+        return camera.location;
+    }
+    let (_, right, _) = sim::math::angle_vectors(camera.looking());
+    let aside = std::array::from_fn(|i| camera.location[i] + camera.side * right[i]);
+    trace(camera.target, aside)
 }
 
 impl View {
@@ -1104,20 +1296,20 @@ impl View {
         let framing = watched_framing(&self.tune, *blend, at.fighter.as_ref());
         let damps = self.tune.tracking.damps();
         self.camera.framing = framing;
-        follow_camera(
-            &mut self.camera,
-            (&at, &framing, damps, self.orbit),
-            self.cast.rig.quirks,
-            frame_ms,
-            &trace,
-        );
         // The swap key puts the shoulder on the other side.
         let shoulder = if self.swapped {
             -framing.shoulder
         } else {
             framing.shoulder
         };
-        to_shoulder(&mut self.camera, shoulder, frame_ms, &trace);
+        follow_camera(
+            &mut self.camera,
+            (&at, &framing, damps, self.orbit),
+            shoulder,
+            self.cast.rig.quirks,
+            frame_ms,
+            &trace,
+        );
     }
 
     /// The seat's remote droid: from its own predictions while they come
@@ -1194,6 +1386,11 @@ impl View {
         if !self.fixed && own_camera {
             self.third_person(self.render_ms, frame_ms);
         }
+    }
+
+    /// Whether a `camera` command or walk mode holds the camera (`fixed`).
+    pub(crate) fn is_fixed(&self) -> bool {
+        self.fixed
     }
 
     /// Starts over in a new world, in a new scene or the same one: the
@@ -1536,15 +1733,31 @@ fn draw(
         (ResMut<ShotTaken>, Option<Res<crate::photo_mode::PhotoMode>>),
     ),
     mut cameras: Query<(Entity, &mut Projection), SceneCamera>,
-    (mut facts, dump_due, mut cues, mut cuts, mut hooks, mut body_clips, mut steps, doors): (
+    (
+        mut facts,
+        dump_due,
+        mut cues,
+        mut cuts,
+        mut hooks,
+        (mut body_clips, mut staged_models, mut posed_feet, mut clip_step_walkers),
+        mut steps,
+        doors,
+        mut loose,
+    ): (
         ResMut<DumpFacts>,
         Res<DumpDue>,
         ResMut<Cues>,
         ResMut<crate::severing::Cuts>,
         Option<ResMut<crate::script_fx::HookVisuals>>,
-        Option<ResMut<crate::own_fx::BodyClips>>,
+        (
+            Option<ResMut<crate::own_fx::BodyClips>>,
+            Option<ResMut<crate::own_fx::StagedModels>>,
+            Option<ResMut<crate::ambience::PosedFeet>>,
+            Option<ResMut<crate::ambience::ClipStepWalkers>>,
+        ),
         ResMut<crate::ambience::ClipSteps>,
         Res<crate::sim_host::PresentedDoors>,
+        ResMut<crate::loose_parts::Solving>,
     ),
     mut commands: Commands,
 ) {
@@ -1659,7 +1872,9 @@ fn draw(
         let ir = &scene.0.models[redress.body].ir;
         let rig = cast::BodyRig::new(ir, &view.cast.rig, redress.hold)
             .walking(redress.gait)
-            .with_acted(redress.acted);
+            .with_acted(redress.acted)
+            .wearing(redress.loose)
+            .with_head_arc_v(redress.head_arc_v);
         let rig = Arc::new(rig);
         let id = newest.own(seat).map(|entity| entity.id);
         retired.0.extend(
@@ -1822,15 +2037,8 @@ fn draw(
     }
     let own = view.own.at(view.me);
     // Where the sim's blades are, for the hands that grip them to reach.
-    let reach = view
-        .close
-        .iter()
-        .map(|&id| {
-            let blades = sim_blades::in_hands(&view.level, (&view.history, ms), id, own.as_ref());
-            (id, blades)
-        })
-        .filter(|(_, blades)| !blades.is_empty())
-        .collect();
+    let reach =
+        sim_blades::in_hands_of(&view.level, (&view.history, ms), &view.close, own.as_ref());
     // The own gun held up before the eyes the player looked through last
     // frame (`first_person`).
     view.cast.eye = view.first.shown();
@@ -1845,6 +2053,7 @@ fn draw(
         &mut transforms,
         &mut Props {
             visibility: &mut visibility,
+            parents: &parents,
             lives: &mut lives,
             commands: &mut commands,
             root: root.iter().next(),
@@ -1854,7 +2063,39 @@ fn draw(
     if let Some(body_clips) = &mut body_clips {
         body_clips.0 = std::mem::take(&mut view.cast.body_clips);
     }
-    let staged = stage_stunts(view, ms, &scene.0, &mut transforms);
+    if let Some(posed_feet) = &mut posed_feet {
+        posed_feet.0 = std::mem::take(&mut view.cast.posed_feet);
+    }
+    if let Some(clip_step_walkers) = &mut clip_step_walkers {
+        clip_step_walkers.0 = std::mem::take(&mut view.cast.clip_step_walkers);
+    }
+    if let Some(staged_models) = &mut staged_models {
+        staged_models.0.clear();
+    }
+    let staged = stage_stunts(
+        view,
+        ms,
+        &scene.0,
+        &mut transforms,
+        staged_models.as_deref_mut(),
+    );
+    // The hilts on the belts hang from the bodies as posed, a cutscene's
+    // stunts too.
+    view.cast
+        .hang_hilts(ms, &mut transforms, &globals, root.iter().next());
+    // A cutscene's next staged line is a cut, which puts every robe back on
+    // its target.
+    let line = staged_line(view);
+    loose.posed(
+        (
+            std::mem::take(&mut view.cast.worn),
+            &view.history,
+            own.as_ref(),
+        ),
+        line != view.staged,
+        camera.map(|_| crate::loose_parts::Seen { eye, sees }),
+    );
+    view.staged = line;
     // What KOTOR's clips' own events bring as drawn (`clip_events`): the
     // scripts' and rounds' clips, and a cutscene's stunts.
     let mut heard = view.cast.heard();
@@ -1917,11 +2158,22 @@ fn draw(
 
     let soles = cast::soles(at.origin);
     taken_shot.soles = soles;
+    let camera_soles = side_camera_on_foe(&view.history, ms, (view.me, at.origin)).unwrap_or(soles);
+    // The pose is made from where the body is drawn, lowered for its feet
+    // (`foot_plant`).
+    let drawn_soles = soles - Vec3::Z * view.me.map_or(0.0, |me| view.cast.lowered_by(me));
     if let (Some((file, traced)), Some(posed), Some(rig)) =
         (&mut view.trace, &posed, view.cast.player_rig())
     {
         let correction = Vec3::from_array(view.own.correction).length();
-        write_trace(file, traced, rig, posed, (soles, ms, correction), &at.state);
+        write_trace(
+            file,
+            traced,
+            rig,
+            posed,
+            (drawn_soles, ms, correction),
+            &at.state,
+        );
     }
     if let (Some(audit), Some(posed), Some(rig), Some(id)) = (
         audit.as_deref_mut(),
@@ -1929,7 +2181,7 @@ fn draw(
         view.cast.player_rig(),
         view.me,
     ) {
-        let world = posed_world(rig, posed, soles);
+        let world = posed_world(rig, posed, drawn_soles);
         let drawn: Vec<(&str, Transform)> = anim_audit_log::audited_nodes(&rig.node_names())
             .into_iter()
             .filter_map(|(name, node)| Some((name, *world.get(node)?)))
@@ -2071,7 +2323,7 @@ fn draw(
     let (shot, aimed) = place_camera(
         view,
         (photo, talk, first),
-        (soles, fov, shaken),
+        (camera_soles, fov, shaken),
         &mut transforms,
         &mut cameras,
     );
@@ -2255,6 +2507,373 @@ pub fn kick_probes() -> sim::probe::Checks {
     ]
 }
 
+/// The probes of the over-the-shoulder camera under an uneven ceiling
+/// (`kjk sim probes --only "shoulder camera"`). The camera looks down and
+/// the player walks along under a ceiling that steps down and up, and the
+/// camera it shows must not jump from one frame to the next, nor leave the
+/// level's ceiling. Under no ceiling it stands where the framing puts it.
+#[cfg(feature = "probes")]
+pub fn shoulder_probes() -> sim::probe::Checks {
+    vec![
+        ("shoulder_camera_under_ceiling", shoulder_under_ceiling()),
+        ("shoulder_camera_in_the_open", shoulder_in_the_open()),
+        (
+            "shoulder_camera_leaving_a_ceiling",
+            shoulder_leaving_ceiling(),
+        ),
+        ("shoulder_camera_beside_a_wall", shoulder_beside_wall()),
+        (
+            "shoulder_camera_pitch_in_the_open",
+            shoulder_pitch_in_the_open(),
+        ),
+        (
+            "shoulder_ceiling_search_ignores_walls_behind",
+            ceiling_search_ignores_walls_and_slopes_behind(),
+        ),
+    ]
+}
+
+/// One frame of the shoulder walk (ms), as a 60 Hz view takes it.
+#[cfg(feature = "probes")]
+const SHOULDER_FRAME_MS: f32 = 16.0;
+
+/// How far (units) the player walks in a frame of the shoulder walk.
+#[cfg(feature = "probes")]
+const SHOULDER_STRIDE: f32 = 2.0;
+
+/// The most (units) the shown camera may move up or down in one frame of
+/// the shoulder walk.
+#[cfg(feature = "probes")]
+const SHOULDER_JUMP_MOST: f32 = 1.0;
+
+/// The framing of the "shoulder" preset, which the reporter of
+/// https://github.com/kjk-engine/kjk/issues/868 used.
+#[cfg(feature = "probes")]
+const SHOULDER_FRAMING: crate::camera_tune::Framing = crate::camera_tune::Framing {
+    range: 73.0,
+    height: 10.0,
+    shoulder: 22.4,
+    fov: 80.0,
+};
+
+/// Where the first ceiling patch starts, and how long each is (metres).
+#[cfg(feature = "probes")]
+const CEILING_START: f32 = -3.0;
+#[cfg(feature = "probes")]
+const CEILING_PATCH: f32 = 1.5;
+
+/// A level of the probes made of `world`, with the stand-in animations.
+#[cfg(feature = "probes")]
+fn probe_level(
+    name: &str,
+    world: impl collision::CollisionWorld + Send + Sync + 'static,
+) -> sim::Level {
+    sim::Level::new(
+        name,
+        std::sync::Arc::new(world),
+        std::sync::Arc::new(sim::motion::AnimTable::stand_in()),
+    )
+}
+
+/// A level with a floor and a ceiling made of patches 1.5 m long along x,
+/// alternately `high` and `low` (metres) over the floor, wide enough that
+/// the ceiling over the camera depends on x alone. With no ceiling it is
+/// the floor alone.
+#[cfg(feature = "probes")]
+fn ceiling_level(ceiling: Option<(f32, f32)>) -> sim::Level {
+    use collision::{BoxWorld, Solid};
+    let mut world = BoxWorld::floor(60.0, 0.0, 1.0);
+    if let Some((high, low)) = ceiling {
+        for i in 0..80 {
+            let under = if i % 2 == 0 { high } else { low };
+            let x = CEILING_PATCH * i as f32 + CEILING_START;
+            world = world.with(Solid::level(
+                [x, -30.0, under],
+                [x + CEILING_PATCH, 30.0, under + 1.0],
+            ));
+        }
+    }
+    probe_level("ceiling", world)
+}
+
+/// The height of the walking player's aim point (units).
+#[cfg(feature = "probes")]
+fn shoulder_aim() -> Result<f32, String> {
+    let (at, _) = arena_body()?;
+    Ok(at.state.eye_height + SHOULDER_FRAMING.height)
+}
+
+/// The shown camera at each frame of the shoulder walk on `level`: the
+/// player looks down 55°, stands a second, and walks 4 s along x.
+#[cfg(feature = "probes")]
+fn shoulder_walk(level: &sim::Level) -> Result<Vec<[f32; 3]>, String> {
+    let (mut at, _) = arena_body()?;
+    let walls = (level, None);
+    let trace = |from, to| stop_short(walls, from, to);
+    let damps = crate::camera_tune::Tracking::Tight.damps();
+    at.origin = [0.0; 3];
+    at.view = [55.0, 0.0, 0.0];
+    let mut camera = ThirdPerson::default();
+    let mut shown = Vec::new();
+    let stand = (1000.0 / SHOULDER_FRAME_MS) as u32;
+    let walk = (4000.0 / SHOULDER_FRAME_MS) as u32;
+    for step in 0..stand + walk {
+        if step >= stand {
+            at.origin[0] += SHOULDER_STRIDE;
+        }
+        follow_camera(
+            &mut camera,
+            (&at, &SHOULDER_FRAMING, damps, [0.0; 2]),
+            SHOULDER_FRAMING.shoulder,
+            false,
+            SHOULDER_FRAME_MS,
+            &trace,
+        );
+        shown.push(camera.shown);
+    }
+    Ok(shown)
+}
+
+/// Patches alternately 90 and 30 units over the player's aim point: the
+/// camera, which wants to stand 60 units over it, has to come down 30 units
+/// every time the walk goes under a low patch. The height of the camera it
+/// shows moves at most `SHOULDER_JUMP_MOST` in any frame, and it never
+/// stands higher than the ceiling over it allows.
+#[cfg(feature = "probes")]
+fn shoulder_under_ceiling() -> Result<String, String> {
+    let aim = shoulder_aim()?;
+    let patch = |over: f32| (aim + over) * UNIT;
+    let level = ceiling_level(Some((patch(90.0), patch(30.0))));
+    let shown = shoulder_walk(&level)?;
+    let jumps: Vec<f32> = shown
+        .windows(2)
+        .map(|w| (w[1][2] - w[0][2]).abs())
+        .collect();
+    let most = jumps.iter().copied().fold(0.0, f32::max);
+    let over = jumps
+        .iter()
+        .filter(|&&jump| jump > SHOULDER_JUMP_MOST)
+        .count();
+    let (low, high) = shown.iter().fold((f32::MAX, f32::MIN), |(low, high), p| {
+        (low.min(p[2]), high.max(p[2]))
+    });
+    let ceiling_over = |x: f32| {
+        let i = ((x * UNIT - CEILING_START) / CEILING_PATCH).floor() as i32;
+        if i % 2 == 0 { aim + 90.0 } else { aim + 30.0 }
+    };
+    let inside = shown
+        .iter()
+        .filter(|p| p[2] + CAMERA_BOX > ceiling_over(p[0]) + 0.01)
+        .count();
+    sim::probe::check(
+        most <= SHOULDER_JUMP_MOST && inside == 0,
+        format!(
+            "over {} frames the shown camera stands {low:.1} to {high:.1} units up, the largest frame moves it {most:.2} units (at most {SHOULDER_JUMP_MOST}), {over} frames move it more, and {inside} frames have it in the ceiling",
+            shown.len()
+        ),
+    )
+}
+
+/// With no ceiling, the camera stands where the framing puts it: the aim
+/// point's height plus the range times the sine of the 55° pitch, a second
+/// into the walk and at its end.
+#[cfg(feature = "probes")]
+fn shoulder_in_the_open() -> Result<String, String> {
+    let shown = shoulder_walk(&ceiling_level(None))?;
+    let aim = shoulder_aim()?;
+    let wanted = aim + SHOULDER_FRAMING.range * 55f32.to_radians().sin();
+    let worst = shown
+        .iter()
+        .map(|p| (p[2] - wanted).abs())
+        .fold(0.0, f32::max);
+    sim::probe::check(
+        worst < 0.01,
+        format!("the camera stands {wanted:.2} units up, at most {worst:.3} off"),
+    )
+}
+
+/// A level with a floor and one low ceiling, `low` metres over the floor,
+/// that ends 3 m along x: past it the room is open.
+#[cfg(feature = "probes")]
+fn ceiling_edge_level(low: f32) -> sim::Level {
+    use collision::{BoxWorld, Solid};
+    let world = BoxWorld::floor(60.0, 0.0, 1.0)
+        .with(Solid::level([-60.0, -30.0, low], [3.0, 30.0, low + 1.0]));
+    probe_level("ceiling edge", world)
+}
+
+/// The player walks out from under a ceiling 30 units over the aim point
+/// into an open room. The camera has to come up the way it comes up after
+/// any low ceiling: the largest frame moves the shown camera at most
+/// `SHOULDER_JUMP_MOST` units up, and it takes at least five frames to
+/// reach the height the framing asks for.
+#[cfg(feature = "probes")]
+fn shoulder_leaving_ceiling() -> Result<String, String> {
+    let aim = shoulder_aim()?;
+    let shown = shoulder_walk(&ceiling_edge_level((aim + 30.0) * UNIT))?;
+    let climbs: Vec<f32> = shown.windows(2).map(|w| w[1][2] - w[0][2]).collect();
+    let most = climbs.iter().copied().fold(0.0, f32::max);
+    let moving = climbs.iter().filter(|&&climb| climb > 0.05).count();
+    sim::probe::check(
+        most <= SHOULDER_JUMP_MOST && moving >= 5,
+        format!(
+            "leaving the ceiling, the largest frame moves the camera {most:.2} units up (at most {SHOULDER_JUMP_MOST}) and it climbs over {moving} frames (at least 5)"
+        ),
+    )
+}
+
+/// The shown camera's distance behind the player (units) after `seconds`
+/// of standing 10 units from a wall on the camera's side, with the view
+/// level and the camera on the "Ja" tracking, one frame every `frame_ms`.
+/// The first number is the distance on the very first frame, which does
+/// not chase anything.
+#[cfg(feature = "probes")]
+fn behind_beside_wall(frame_ms: f32, seconds: f32) -> Result<(f32, f32), String> {
+    use collision::{BoxWorld, Solid};
+    let (mut at, _) = arena_body()?;
+    at.origin = [0.0; 3];
+    at.view = [0.0; 3];
+    let (ahead, right, _) = sim::math::angle_vectors(at.view);
+    let apart = 10.0 * UNIT;
+    let wall = |sign: f32| {
+        let near = apart * sign;
+        let (low, high) = if sign > 0.0 {
+            (near, near + 0.01)
+        } else {
+            (near - 0.01, near)
+        };
+        Solid::level([-30.0, low, 0.0], [30.0, high, 10.0])
+    };
+    let level = probe_level(
+        "side wall",
+        BoxWorld::floor(60.0, 0.0, 1.0).with(wall(right[1].signum())),
+    );
+    let trace = |from, to| stop_short((&level, None), from, to);
+    let damps = crate::camera_tune::Tracking::Ja.damps();
+    let mut camera = ThirdPerson {
+        side: SHOULDER_FRAMING.shoulder,
+        ..ThirdPerson::default()
+    };
+    let behind = |camera: &ThirdPerson| {
+        let from_player: [f32; 3] = std::array::from_fn(|i| at.origin[i] / UNIT - camera.shown[i]);
+        (0..2).map(|i| from_player[i] * ahead[i]).sum::<f32>()
+    };
+    let mut first = 0.0;
+    for step in 0..(seconds * 1000.0 / frame_ms) as u32 {
+        follow_camera(
+            &mut camera,
+            (&at, &SHOULDER_FRAMING, damps, [0.0; 2]),
+            SHOULDER_FRAMING.shoulder,
+            false,
+            frame_ms,
+            &trace,
+        );
+        if step == 0 {
+            first = behind(&camera);
+        }
+    }
+    Ok((first, behind(&camera)))
+}
+
+/// Standing 10 units from a wall on the shoulder's side, the camera backs
+/// off as far as the wall lets it and stays there. After three seconds it
+/// stands as far behind the player as on the first frame, at 60 Hz and at
+/// 120 Hz.
+#[cfg(feature = "probes")]
+fn shoulder_beside_wall() -> Result<String, String> {
+    let (first, at_60) = behind_beside_wall(1000.0 / 60.0, 3.0)?;
+    let (_, at_120) = behind_beside_wall(1000.0 / 120.0, 3.0)?;
+    let off = (at_60 - first).abs().max((at_120 - first).abs());
+    sim::probe::check(
+        off < 0.5,
+        format!(
+            "beside the wall the camera stands {first:.1} units behind the player on the first frame, {at_60:.1} after 3 s at 60 Hz and {at_120:.1} at 120 Hz (at most 0.5 off)"
+        ),
+    )
+}
+
+/// With no ceiling anywhere, the player looks level for a second and then
+/// down 60° in a single frame. The camera's rise reaches the height the
+/// new pitch asks for on that frame, so it does not lag the pitch.
+#[cfg(feature = "probes")]
+fn shoulder_pitch_in_the_open() -> Result<String, String> {
+    let (mut at, _) = arena_body()?;
+    let level = ceiling_level(None);
+    let trace = |from, to| stop_short((&level, None), from, to);
+    let damps = crate::camera_tune::Tracking::Tight.damps();
+    at.origin = [0.0; 3];
+    at.view = [0.0; 3];
+    let mut camera = ThirdPerson::default();
+    let mut frame = |at: &cast::Blended| {
+        follow_camera(
+            &mut camera,
+            (at, &SHOULDER_FRAMING, damps, [0.0; 2]),
+            SHOULDER_FRAMING.shoulder,
+            false,
+            SHOULDER_FRAME_MS,
+            &trace,
+        );
+        (camera.rise, camera.held)
+    };
+    for _ in 0..(1000.0 / SHOULDER_FRAME_MS) as u32 {
+        frame(&at);
+    }
+    at.view = [60.0, 0.0, 0.0];
+    let (rise, held) = frame(&at);
+    let wanted = SHOULDER_FRAMING.range * 60f32.to_radians().sin();
+    sim::probe::check(
+        rise >= wanted - 0.01 && !held,
+        format!(
+            "a frame after the pitch goes to 60° the camera may rise {rise:.1} units, and the framing asks for {wanted:.1}"
+        ),
+    )
+}
+
+/// The ceiling `search_ceiling` finds from the player's aim point, in a
+/// level with no ceiling over the player. The camera would stand one range
+/// behind the player. In the first level a wall stands behind the player,
+/// with a low ceiling in the room beyond it. In the second a slope rises
+/// behind the player. Both are thin shells, as the level's collision is.
+/// The ideal place lies beyond the wall and under the slope, where the
+/// search would read the room's ceiling or the underside of the slope.
+/// Neither may count as a ceiling over the player.
+#[cfg(feature = "probes")]
+fn ceiling_search_ignores_walls_and_slopes_behind() -> Result<String, String> {
+    use collision::{BoxWorld, Brush, BrushWorld, Solid};
+    let aim = shoulder_aim()?;
+    let base = [0.0, 0.0, aim];
+    let place = [-SHOULDER_FRAMING.range, 0.0, aim];
+    let reach = SHOULDER_FRAMING.range + 40.0;
+    // A look up that reaches the end finds no ceiling but still takes the margin off.
+    let open = reach - CEILING_MARGIN;
+    let wall_world = BoxWorld::floor(60.0, 0.0, 1.0)
+        .with(Solid::level([-1.2, -30.0, 0.0], [-1.19, 30.0, 10.0]))
+        .with(Solid::level(
+            [-30.0, -30.0, (aim + 30.0) * UNIT],
+            [-1.2, 30.0, (aim + 31.0) * UNIT],
+        ));
+    // A slab 2 cm thick rising along -x from the floor to 4 m high.
+    let mut slab = Brush::ramp([-2.5, -30.0, 0.0], [-0.5, 30.0, 4.0], 0, true);
+    let plane = slab.planes.last().copied().ok_or("the ramp has no slope")?;
+    slab.planes.push(collision::Plane {
+        normal: plane.normal.map(|n| -n),
+        dist: -plane.dist + 0.02,
+    });
+    let ramp_world = BrushWorld::new().with(slab);
+    let found = |level: sim::Level| {
+        let trace = |from, to| stop_short((&level, None), from, to);
+        search_ceiling((base, place, place), reach, &trace)
+    };
+    let behind_wall = found(probe_level("wall behind", wall_world));
+    let ramp_foot = found(probe_level("slope behind", ramp_world));
+    sim::probe::check(
+        behind_wall >= open - 0.01 && ramp_foot >= open - 0.01,
+        format!(
+            "with a wall behind the player the camera may rise {behind_wall:.1} units and with a slope behind {ramp_foot:.1} (both {open:.1} with no ceiling)"
+        ),
+    )
+}
+
 /// The probes of the camera while the watched character aims (run with
 /// the aim pose's, `kjk sim probes --only "aim pose"`). The aimed framing
 /// comes in closer, moves out over the shoulder and narrows the field of
@@ -2376,11 +2995,11 @@ fn aim_frames() -> Result<Vec<(crate::camera_tune::Framing, ThirdPerson)>, Strin
         follow_camera(
             &mut camera,
             (&at, &framing, damps, [0.0; 2]),
+            framing.shoulder,
             false,
             frame_ms,
             &open,
         );
-        to_shoulder(&mut camera, framing.shoulder, frame_ms, &open);
         // As `View::third_person` keeps it, for the field of view's lookup.
         camera.framing = framing;
         if step + 1 >= settle {
@@ -2551,6 +3170,11 @@ fn publish_fire(view: &mut View, fire: &mut OwnFire) {
     if let Some(is) = is {
         let ms = view.render_ms;
         fire.bodies = bodies_as_drawn(&view.level, (&view.history, ms), is, |_| true);
+        if let Some(current) = view.history.last() {
+            let objects = Instances::in_snapshot(&view.level, current);
+            fire.bodies
+                .extend(current.shootable_mines((&view.level, &objects)));
+        }
     }
 }
 
@@ -2822,12 +3446,56 @@ impl LineShots {
     }
 }
 
+/// Stabilizes a character's vertical `head_drop` (metres) for the dialog
+/// camera: small standing offsets (< 0.03 m) snap to 0, breathing fluctuations
+/// within a 0.06 m deadband leave the held target unchanged, larger posture
+/// transitions (such as kneeling or a 0.24 m lightsaber stance) ease smoothly
+/// toward the live drop (`tau = 0.08 s`), and gaps longer than 250 ms re-seed
+/// from the live drop.
+fn settle_head_drop(state: Option<(f32, f32, f64)>, live: f32, ms: f64) -> (f32, f32, f64) {
+    const SNAP_M: f32 = 0.03;
+    const DEADBAND_M: f32 = 0.06;
+    const TAU_S: f32 = 0.08;
+    const GAP_MS: f64 = 250.0;
+
+    let live = live.max(0.0);
+    let snap = |d: f32| if d < SNAP_M { 0.0 } else { d };
+    let Some((held, target, last_ms)) = state else {
+        let seeded = snap(live);
+        return (seeded, seeded, ms);
+    };
+    let dt_ms = ms - last_ms;
+    if dt_ms < 0.0 || dt_ms > GAP_MS {
+        let seeded = snap(live);
+        return (seeded, seeded, ms);
+    }
+    let next_target = if (live - target).abs() > DEADBAND_M {
+        snap(live)
+    } else {
+        target
+    };
+    let dt = (dt_ms / 1000.0) as f32;
+    let next_held = if dt <= 0.0 {
+        held
+    } else if (held - next_target).abs() < 1e-5 {
+        next_target
+    } else {
+        let eased = next_target + (held - next_target) * (-dt / TAU_S).exp();
+        if next_target == 0.0 && eased < 1e-4 {
+            0.0
+        } else {
+            eased
+        }
+    };
+    (next_held, next_target, ms)
+}
+
 /// Where `id`'s head is for the dialog camera (game space, metres): its
-/// `camerahook` as last drawn (`Cast::camera_node`), else its soles raised
-/// by its model's height (`Cast::model_height`, the top of its meshes at
-/// rest; KOTOR raises the body's position by 0.1 m and a height of the
-/// model's own [verify]), else by a human's (`cast::HEAD_M`). The own body
-/// stands at `soles`, as predicted.
+/// stabilized `camerahook` anchor (`Cast::camera_anchor`), lowered by a
+/// filtered vertical head drop (`settle_head_drop`) so crouched/combat stances
+/// frame lower without breathing or talking head-bob shaking the camera; else
+/// its soles raised by its model's height (`Cast::model_height`), else by a
+/// human's (`cast::HEAD_M`). The own body stands at `soles`, as predicted.
 fn head_point(
     view: &View,
     id: SimId,
@@ -2842,7 +3510,17 @@ fn head_point(
             None => Vec3::from_array(cast::entity(view.history.last()?, id)?.position),
         }
     };
-    let hook = view.cast.camera_node(id).and_then(drawn);
+    let hook = view.cast.camera_anchor(id, feet, drawn).map(|anchor| {
+        let live_drop = view.cast.head_drop(id, drawn).unwrap_or(0.0);
+        let filtered = if let Ok(mut drops) = view.head_drops.lock() {
+            let next = settle_head_drop(drops.get(&id).copied(), live_drop, ms);
+            drops.insert(id, next);
+            next.0
+        } else {
+            settle_head_drop(None, live_drop, ms).0
+        };
+        anchor - Vec3::Z * filtered
+    });
     let height = view.cast.model_height(id).unwrap_or(cast::HEAD_M);
     Some(
         hook.filter(|hook| hook.distance(feet) <= HOOK_REACH)
@@ -3579,6 +4257,7 @@ fn stage_stunts(
     ms: f64,
     scene: &crate::viewer::LoadedScene,
     transforms: &mut Query<&mut Transform>,
+    mut staged_models: Option<&mut crate::own_fx::StagedModels>,
 ) -> Vec<(SimId, crate::clip_events::Heard)> {
     let mut heard = Vec::new();
     let Some(latest) = view.history.last() else {
@@ -3618,12 +4297,34 @@ fn stage_stunts(
                 .or_insert_with(|| model.animation(&name).cloned().map(Arc::new))
                 .clone()
         };
+        let stunt_name = stunt.to_ascii_lowercase();
+        let own_index = if stunt_name.is_empty() {
+            id.and_then(|id| view.cast.drawn_body(id)?.kotor.map(|(index, _)| index))
+                .or_else(|| {
+                    objects
+                        .placements()
+                        .find(|(_, o)| o.tag.eq_ignore_ascii_case(tag))
+                        .and_then(|(number, _)| scene.instance_models.get(&number).copied())
+                })
+        } else {
+            None
+        };
+        let resolved: Option<(String, &ModelIr)> = if stunt_name.is_empty() {
+            own_index
+                .and_then(|index| scene.models.get(index))
+                .map(|placed| (placed.ir.name.to_ascii_lowercase(), &placed.ir))
+        } else {
+            scene
+                .cutscene_models
+                .get(&stunt_name)
+                .map(|model| (stunt_name, model.as_ref()))
+        };
         let Some(StuntMark {
             clip,
             at_clip,
             place,
             turn,
-        }) = stunt_mark(&scene.cutscene_models, line, (tag, stunt), clip_of, seconds)
+        }) = resolved.and_then(|(key, model)| stunt_mark(&key, model, line, tag, clip_of, seconds))
         else {
             continue;
         };
@@ -3650,13 +4351,16 @@ fn stage_stunts(
                 .and_then(|(number, _)| scene.instance_models.get(&number))
                 .and_then(|&index| {
                     let (root, nodes) = view.models.get(index)?.as_ref()?;
-                    Some((scene.models.get(index)?, *root, nodes.as_slice()))
+                    Some((index, scene.models.get(index)?, *root, nodes.as_slice()))
                 });
-            if let Some((placed, root, nodes)) = placeable
-                && !on_mark((placed, root, nodes), mark, transforms)
-                && let Ok(mut t) = transforms.get_mut(root)
-            {
-                *t = Transform::from_translation(place).with_rotation(turn);
+            if let Some((index, placed, root, nodes)) = placeable {
+                if on_mark((placed, root, nodes), mark, transforms) {
+                    if let Some(staged_models) = &mut staged_models {
+                        staged_models.0.insert(index);
+                    }
+                } else if let Ok(mut t) = transforms.get_mut(root) {
+                    *t = Transform::from_translation(place).with_rotation(turn);
+                }
             }
             continue;
         };
@@ -3689,6 +4393,15 @@ fn stage_stunts(
     heard
 }
 
+/// The staged line `seat`'s screen shows (`stage_stunts`): its
+/// conversation, its entry and when it showed.
+fn staged_line(view: &View) -> Option<(String, u32, u64)> {
+    let talk = talk_shown(view, view.cast.seat)?;
+    let dlg = view.level.scripts()?.dialogue(&talk.dialog)?;
+    dlg.staged()
+        .then(|| (talk.dialog.clone(), talk.entry, talk.shown_ms))
+}
+
 /// Where a staged line's stunt stands: its clip, the time into it, and its
 /// `cutscenedummy`'s place and turn.
 struct StuntMark {
@@ -3698,14 +4411,15 @@ struct StuntMark {
     turn: Quat,
 }
 
-/// The mark of participant `tag`'s stunt (`stunt`, a model of `models`) for
-/// `line`, `seconds` after it showed: its line's clip (its `AnimList` entry,
-/// else the camera's, by `clip_of`: the stunt's name, the clip's, its
-/// model), held at its end, played at scale 1 as reone plays stunts.
+/// The mark of participant `tag`'s stunt (`stunt`, `model`) for `line`,
+/// `seconds` after it showed: its line's clip (its `AnimList` entry, else the
+/// camera's, by `clip_of`: the stunt's name, the clip's, its model), held at
+/// its end, played at scale 1 as reone plays stunts.
 fn stunt_mark(
-    models: &BTreeMap<String, Arc<ModelIr>>,
+    stunt: &str,
+    model: &ModelIr,
     line: &fmt_odyssey::dlg::Node,
-    (tag, stunt): (&str, &str),
+    tag: &str,
     clip_of: impl FnOnce(String, String, &ModelIr) -> Option<Arc<AnimationIr>>,
     seconds: f32,
 ) -> Option<StuntMark> {
@@ -3713,10 +4427,8 @@ fn stunt_mark(
         let clip = fmt_odyssey::dlg::cut_clip(*animation)?;
         fmt_odyssey::dlg::same_participant(who, tag).then_some(clip.0)
     });
-    let stunt = stunt.to_ascii_lowercase();
-    let model = models.get(&stunt)?;
     let name = own.or_else(|| sim::script::camera_clip_name(line.camera_animation))?;
-    let clip = clip_of(stunt, name, model)?;
+    let clip = clip_of(stunt.to_string(), name, model)?;
     let dummy = model.node_index(hooks::CUTSCENE_DUMMY)?;
     let at_clip = seconds.min(clip.length);
     let (_, turn, place) =
@@ -3731,13 +4443,15 @@ fn stunt_mark(
 
 /// Where the view draws the participants of `talk`'s staged line at `ms`
 /// (`stage_stunts`): each one the scene names, by its stunt model of
-/// `models`, on its mark (game space, metres; its soles). None where the
-/// line is not staged.
+/// `models` (or `own` when the stunt entry leaves its model empty, meaning the
+/// participant's own model), on its mark (game space, metres; its soles).
+/// None where the line is not staged.
 pub fn staged_places(
     level: &sim::Level,
     snapshot: &Snapshot,
     talk: &sim::script::dialogue::Conversation,
     models: &BTreeMap<String, Arc<ModelIr>>,
+    mut own: impl FnMut(SimId) -> Option<Arc<ModelIr>>,
     ms: f64,
 ) -> Vec<(SimId, Vec3)> {
     let Some(dlg) = level
@@ -3764,7 +4478,15 @@ pub fn staged_places(
                 (SimId(talk.owner.0), SimId(talk.pc.0)),
                 |tag| cast::tagged(snapshot, &objects, tag),
             )?;
-            let mark = stunt_mark(models, line, (tag, stunt), clip_of, seconds)?;
+            let stunt_name = stunt.to_ascii_lowercase();
+            let owned;
+            let model = if stunt_name.is_empty() {
+                owned = own(id)?;
+                owned.as_ref()
+            } else {
+                models.get(&stunt_name)?.as_ref()
+            };
+            let mark = stunt_mark(&stunt_name, model, line, tag, clip_of, seconds)?;
             Some((id, mark.place))
         })
         .collect()
@@ -3940,6 +4662,49 @@ fn framed_fov(camera: &ThirdPerson, tune: &crate::camera_tune::CameraTune) -> f3
     framing.vertical_fov(FOV_DEGREES)
 }
 
+/// Where `--camera side` stands, from `KJK_SIDE_CAM="yaw,distance,height,
+/// pitch,fov"`: the yaw in degrees around the player from the side, the
+/// distance and the height above the player's soles in metres, the pitch
+/// and the field of view in degrees. The camera still follows the player.
+/// It is a recording aid, so that a robe can be watched from behind.
+fn side_camera() -> Option<[f32; 5]> {
+    static SIDE: std::sync::OnceLock<Option<[f32; 5]>> = std::sync::OnceLock::new();
+    *SIDE.get_or_init(|| {
+        let given: Vec<f32> = std::env::var("KJK_SIDE_CAM")
+            .ok()?
+            .split(',')
+            .filter_map(|word| word.trim().parse().ok())
+            .collect();
+        given.try_into().ok()
+    })
+}
+
+/// With `KJK_SIDE_CAM_FOE` set, the soles of the living character nearest
+/// the watched one (`me` at `origin`), a foe or a party member, whom the
+/// fixed cameras (side, arc and flank) then follow instead. It is a
+/// recording aid, so that a foe's robe can be watched close while the main
+/// character casts at it.
+fn side_camera_on_foe(
+    history: &[Arc<Snapshot>],
+    ms: f64,
+    (me, origin): (Option<SimId>, [f32; 3]),
+) -> Option<Vec3> {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("KJK_SIDE_CAM_FOE").is_some()) {
+        return None;
+    }
+    let newest = history.last()?;
+    let apart = |at: [f32; 3]| {
+        let d: [f32; 3] = std::array::from_fn(|i| at[i] - origin[i]);
+        sim::math::dot(d, d)
+    };
+    let foe = (newest.entities.iter())
+        .filter(|e| e.fighter.is_some() && Some(e.id) != me)
+        .filter_map(|e| cast::blended(history, e.id, ms).filter(|b| b.alive))
+        .min_by(|a, b| apart(a.origin).total_cmp(&apart(b.origin)))?;
+    Some(cast::soles(foe.origin))
+}
+
 /// Where the camera stands, how it is turned and how wide it sees (degrees
 /// up and down, `fov` unless a conversation's shot says otherwise), and the
 /// line the player aims along from it. The `photo` camera's shot comes
@@ -3979,11 +4744,25 @@ fn camera_shot(
             }
             (from, camera.looking(), fov)
         }
-        (None, None, CameraMode::Side(distance)) => (
-            [soles.x + distance, soles.y, soles.z + 1.5],
-            [14.0, 180.0, 0.0],
-            fov,
-        ),
+        (None, None, CameraMode::Side(distance)) => match side_camera() {
+            Some([yaw, away, height, pitch, fov]) => {
+                let turn = yaw.to_radians();
+                (
+                    [
+                        soles.x + away * turn.cos(),
+                        soles.y + away * turn.sin(),
+                        soles.z + height,
+                    ],
+                    [pitch, yaw + 180.0, 0.0],
+                    fov,
+                )
+            }
+            None => (
+                [soles.x + distance, soles.y, soles.z + 1.5],
+                [14.0, 180.0, 0.0],
+                fov,
+            ),
+        },
         (None, None, CameraMode::Arc(distance)) => {
             ([soles.x + distance, soles.y, 1.1], [4.0, 180.0, 0.0], fov)
         }

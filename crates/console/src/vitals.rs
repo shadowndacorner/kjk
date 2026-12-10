@@ -109,8 +109,13 @@ pub(crate) fn graph_ended(render: Res<RenderTimes>) {
     }
 }
 
-pub(crate) fn render_started(render: Res<RenderTimes>) {
-    if let Ok(mut samples) = render.0.lock() {
+/// Takes the whole world, although it only reads `RenderTimes`. Bevy 0.20
+/// keeps the render sets in turn only for systems whose data conflict, and
+/// an exclusive system conflicts with every other system. So this system
+/// runs before every system of the later render sets, and the render time
+/// covers the whole schedule. The same holds for `render_ended`.
+pub(crate) fn render_started(world: &mut World) {
+    if let Ok(mut samples) = world.resource::<RenderTimes>().0.lock() {
         samples.started = Some(Instant::now());
     }
 }
@@ -177,7 +182,7 @@ pub(crate) fn count_gpu_objects(
         return;
     }
     samples.since_gpu_objects = 0;
-    let Some(report) = instance.and_then(|instance| instance.0.generate_report()) else {
+    let Some(report) = instance.and_then(|instance| instance.generate_report()) else {
         return;
     };
     let hub = &report.hub;
@@ -204,8 +209,11 @@ pub(crate) fn count_gpu_objects(
     samples.gpu_objects = Some(serde_json::Value::Object(counts));
 }
 
-pub(crate) fn render_ended(render: Res<RenderTimes>) {
-    if let Ok(mut samples) = render.0.lock()
+/// Exclusive for the reason given at `render_started`. It runs after
+/// every system of the earlier render sets, including `graph_ended`,
+/// `render_views` and `count_gpu_objects`, whose samples it keeps.
+pub(crate) fn render_ended(world: &mut World) {
+    if let Ok(mut samples) = world.resource::<RenderTimes>().0.lock()
         && let Some(started) = samples.started.take()
     {
         let ms = started.elapsed().as_secs_f32() * 1000.0;
@@ -287,17 +295,92 @@ pub(crate) fn census(world: &mut World) {
     );
 }
 
-/// Mean, p50, p95, p99 and max of `values`.
-fn spread(mut values: Vec<f32>) -> serde_json::Value {
-    if values.is_empty() {
-        return json!(null);
+/// The mean, the median, the 95th and 99th percentiles and the largest of
+/// some values, and how many values there were.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spread {
+    pub mean: f32,
+    pub p50: f32,
+    pub p95: f32,
+    pub p99: f32,
+    pub max: f32,
+    pub n: usize,
+}
+
+impl Spread {
+    /// The spread of `values`, or none when there are no values.
+    pub fn of(mut values: Vec<f32>) -> Option<Spread> {
+        if values.is_empty() {
+            return None;
+        }
+        values.sort_by(f32::total_cmp);
+        let at = |q: f32| values[((values.len() as f32 - 1.0) * q).round() as usize];
+        Some(Spread {
+            mean: values.iter().sum::<f32>() / values.len() as f32,
+            p50: at(0.5),
+            p95: at(0.95),
+            p99: at(0.99),
+            max: values[values.len() - 1],
+            n: values.len(),
+        })
     }
-    values.sort_by(f32::total_cmp);
-    let at = |q: f32| values[((values.len() as f32 - 1.0) * q).round() as usize];
-    let mean = values.iter().sum::<f32>() / values.len() as f32;
-    json!({
-        "mean": mean, "p50": at(0.5), "p95": at(0.95), "p99": at(0.99),
-        "max": values[values.len() - 1], "n": values.len(),
+}
+
+/// Mean, p50, p95, p99 and max of `values`.
+fn spread(values: Vec<f32>) -> serde_json::Value {
+    Spread::of(values).map_or(json!(null), |spread| {
+        json!({
+            "mean": spread.mean, "p50": spread.p50, "p95": spread.p95,
+            "p99": spread.p99, "max": spread.max, "n": spread.n,
+        })
+    })
+}
+
+/// The frames of about the last few seconds, as the vitals keep them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RecentFrames {
+    /// How many seconds the frames took together.
+    pub seconds: f32,
+    /// Each frame's whole time (ms), from one frame's start to the next.
+    pub frame_ms: Spread,
+    /// The CPU time (ms) of each frame's main schedules.
+    pub main_ms: Option<Spread>,
+    /// The time (ms) of each frame's render schedule on the render thread.
+    pub render_ms: Option<Spread>,
+}
+
+/// How many of the newest `frames` (times in ms, oldest first) it takes to
+/// span `seconds`, or all of them when they span less.
+pub fn frames_spanning(frames: impl DoubleEndedIterator<Item = f32>, seconds: f32) -> usize {
+    let mut spanned = 0.0;
+    let mut count = 0;
+    for ms in frames.rev() {
+        if spanned >= seconds * 1000.0 {
+            break;
+        }
+        spanned += ms;
+        count += 1;
+    }
+    count
+}
+
+/// The frames of about the last `seconds`, read without taking them from
+/// the next dump. None before the first frame is kept.
+pub fn recent_frames(world: &World, seconds: f32) -> Option<RecentFrames> {
+    let frames = &world.get_resource::<FrameTimes>()?.0;
+    let count = frames_spanning(frames.iter().copied(), seconds);
+    let newest = |values: &VecDeque<f32>| values.iter().rev().take(count).copied().collect();
+    let frame_times: Vec<f32> = newest(frames);
+    let render_ms = world
+        .get_resource::<RenderTimes>()
+        .and_then(|render| Spread::of(newest(&render.0.lock().ok()?.times)));
+    Some(RecentFrames {
+        seconds: frame_times.iter().sum::<f32>() / 1000.0,
+        frame_ms: Spread::of(frame_times)?,
+        main_ms: world
+            .get_resource::<MainTimes>()
+            .and_then(|main| Spread::of(newest(&main.times))),
+        render_ms,
     })
 }
 

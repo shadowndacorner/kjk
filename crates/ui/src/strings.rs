@@ -74,19 +74,25 @@ pub const GUN_CAMERA_OPTIONS: &str = "Guns Camera Options";
 pub const GUN_CAMERA_HELP: &str = "The camera while a ranged weapon is ready.";
 pub const BODY_FADE_ON: &str = "Body Fade Up Close: On";
 pub const BODY_FADE_OFF: &str = "Body Fade Up Close: Off";
-pub const ANTI_ALIASING_OFF: &str = "Anti-Aliasing: Off";
-pub const ANTI_ALIASING_2X: &str = "Anti-Aliasing: 2x";
-pub const ANTI_ALIASING_4X: &str = "Anti-Aliasing: 4x";
-pub const ANTI_ALIASING_TAA: &str = "Anti-Aliasing: TAA";
-pub const ANTI_ALIASING_TAA_QUALITY: &str = "TAA: Quality";
-pub const ANTI_ALIASING_TAA_BALANCED: &str = "TAA: Balanced";
-pub const ANTI_ALIASING_TAA_PERFORMANCE: &str = "TAA: Performance";
-pub const ANTI_ALIASING_TAA_ULTRA_PERFORMANCE: &str = "TAA: Ultra Performance";
-pub const ANTI_ALIASING_DLAA: &str = "Anti-Aliasing: DLAA";
-pub const ANTI_ALIASING_DLSS_QUALITY: &str = "DLSS: Quality";
-pub const ANTI_ALIASING_DLSS_BALANCED: &str = "DLSS: Balanced";
-pub const ANTI_ALIASING_DLSS_PERFORMANCE: &str = "DLSS: Performance";
-pub const ANTI_ALIASING_DLSS_ULTRA_PERFORMANCE: &str = "DLSS: Ultra Performance";
+pub const ANTI_ALIASING: &str = "Anti-Aliasing";
+pub const ANTI_ALIASING_OFF: &str = "Off";
+pub const ANTI_ALIASING_2X: &str = "2x";
+pub const ANTI_ALIASING_4X: &str = "4x";
+pub const ANTI_ALIASING_TAA: &str = "TAA";
+pub const ANTI_ALIASING_TAA_QUALITY: &str = "TAA Quality";
+pub const ANTI_ALIASING_TAA_BALANCED: &str = "TAA Balanced";
+pub const ANTI_ALIASING_TAA_PERFORMANCE: &str = "TAA Performance";
+pub const ANTI_ALIASING_TAA_ULTRA_PERFORMANCE: &str = "TAA Ultra Performance";
+pub const ANTI_ALIASING_DLAA: &str = "DLAA";
+pub const ANTI_ALIASING_DLSS_QUALITY: &str = "DLSS Quality";
+pub const ANTI_ALIASING_DLSS_BALANCED: &str = "DLSS Balanced";
+pub const ANTI_ALIASING_DLSS_PERFORMANCE: &str = "DLSS Performance";
+pub const ANTI_ALIASING_DLSS_ULTRA_PERFORMANCE: &str = "DLSS Ultra Performance";
+pub const ANTI_ALIASING_FSR_NATIVE: &str = "FSR Native";
+pub const ANTI_ALIASING_FSR_QUALITY: &str = "FSR Quality";
+pub const ANTI_ALIASING_FSR_BALANCED: &str = "FSR Balanced";
+pub const ANTI_ALIASING_FSR_PERFORMANCE: &str = "FSR Performance";
+pub const ANTI_ALIASING_FSR_ULTRA_PERFORMANCE: &str = "FSR Ultra Performance";
 /// kjk's combat page, which KOTOR 2's options do not have. These are the
 /// gameplay page's button that opens it, its title, the names of its rows
 /// and the words of their values. A stepped row shows its name and its
@@ -129,21 +135,45 @@ pub const STANCE_NEEDS: &str =
 /// (whose own come from its talk table).
 pub const INVERT_CAMERA_HELP: &str = "Inverts vertical mouse look.";
 pub const AUTOSAVE_HELP: &str = "Saves the game automatically when you enter a new area.";
+/// The console's own title (`screens::console`).
+pub const CONSOLE_TITLE: &str = "CONSOLE";
+pub const CHEATS: &str = "Cheats";
+pub const CHEATS_OFF: &str = "Off";
+pub const CHEATS_HOST: &str = "Host only";
+pub const CHEATS_ALL: &str = "All players";
+pub const CHEATS_HELP: &str = "Who can use cheat commands in the console: Off (no one), Host only, or All players. Players can only edit their own character and unclaimed companions.";
+/// A save made after a console command changed the game, on the save
+/// screens.
+pub const CHEATS_USED: &str = "Cheats used";
 pub const COLLISION_RESTRICTED: &str = "Collision: Restricted";
 pub const COLLISION_LIMITED: &str = "Collision: Limited";
 pub const COLLISION_HELP: &str = "Restricted: Characters collide with the world as in the original game. A jump cannot land on furniture or containers.\n\nLimited: A jump can land on tables, crates, containers and other objects.\n\nA change applies when you next start or load a game. In co-op, the host's collision applies.";
 pub const CONTROLLER_HELP: &str = "Controller settings.";
 pub const LOOK_SPEED_HELP: &str = "How fast the right stick looks around.";
 pub const DEAD_ZONE_HELP: &str = "How far a stick must move before it registers.\n\nA worn stick that drifts on its own needs a larger dead zone.";
-pub const ANTI_ALIASING_HELP: &str = "Smooths jagged edges.\n\nQuality, Balanced, Performance and Ultra Performance draw the game smaller and enlarge it to fit the screen. The game runs faster, and looks softer.";
-pub const ADVANCED_GRAPHICS_HELP: &str =
-    "Anti-aliasing, Ambient Occlusion, Lighting, V-Sync and Effects Quality.";
+pub const GRAPHICS: &str = "Graphics";
+pub const GAMMA: &str = "Gamma";
+pub const GAMMA_HELP: &str =
+    "Adjusts overall display brightness from 50% to 150%. 100% is the default.";
+pub const GRAPHICS_PRESET: &str = "Graphics Preset";
+pub const GRAPHICS_PRESET_HELP: &str = "Applies a curated bundle of lighting, shadow, material, and post-processing settings. Changing any bundled setting switches the preset to Custom.\n\nMedium, High and Ultra set anti-aliasing to TAA, unless it is already set to TAA, FSR, DLAA or DLSS. Ultra uses ray tracing only on a graphics card that supports it.";
+pub const PRESET_CLASSIC: &str = "Classic";
+pub const PRESET_LOW: &str = "Low";
+pub const PRESET_MEDIUM: &str = "Medium";
+pub const PRESET_HIGH: &str = "High";
+pub const PRESET_ULTRA: &str = "Ultra";
+pub const PRESET_CUSTOM: &str = "Custom";
+pub const ANTI_ALIASING_HELP: &str = "Smooths jagged edges.\n\nFSR is an upscaler made by AMD that works on every graphics card.\n\nQuality, Balanced, Performance and Ultra Performance draw the game smaller and enlarge it to fit the screen. The game runs faster, and looks softer.";
+pub const ANTI_ALIASING_AO_ACTIVE_NOTE: &str = "Ambient Occlusion is active with this Anti-Aliasing mode. On slower graphics cards, set Ambient Occlusion to Off if upscaling does not improve frame rate.";
 pub const V_SYNC: &str = "V-Sync";
-pub const SHADOWS_OFF: &str = "Shadows: Off";
-pub const SHADOWS_LOW: &str = "Shadows: Low";
-pub const SHADOWS_HIGH: &str = "Shadows: High";
-pub const SHADOWS_ULTRA: &str = "Shadows: Ultra";
-pub const SHADOWS_HELP: &str = "Shadows cast by characters and objects.\n\nLow draws only the nearest characters' shadows, with hard edges.\n\nUltra shows the full shape of every character and object in its shadow. Ultra needs a graphics card with ray tracing, and TAA or DLSS anti-aliasing. With other anti-aliasing, Ultra looks the same as High.";
+pub const V_SYNC_HELP: &str =
+    "Synchronizes frames with your display refresh rate to prevent tearing.";
+pub const SHADOWS: &str = "Shadows";
+pub const SHADOWS_OFF: &str = "Off";
+pub const SHADOWS_LOW: &str = "Low";
+pub const SHADOWS_HIGH: &str = "High";
+pub const SHADOWS_ULTRA: &str = "Ultra (RT)";
+pub const SHADOWS_HELP: &str = "Shadows cast by characters and objects.\n\nLow draws only the nearest characters' shadows, with hard edges.\n\nUltra (RT) shows the full shape of every character and object in its shadow. Ultra needs a graphics card with ray tracing, and TAA or DLSS anti-aliasing. With other anti-aliasing, Ultra looks the same as High.";
 pub const DAMAGE_PARTY_HELP: &str = "The damage you, your companions and other players take, as a percentage of the normal damage.\n\nA change applies when you next start or load a game. In co-op, the host's setting applies.";
 pub const DAMAGE_ENEMIES_HELP: &str = "The damage enemies and other characters outside your party take, as a percentage of the normal damage.\n\nA change applies when you next start or load a game. In co-op, the host's setting applies.";
 /// The combat page's descriptions. `{block}` and `{attack}` are the keys
@@ -151,7 +181,7 @@ pub const DAMAGE_ENEMIES_HELP: &str = "The damage enemies and other characters o
 pub const SABERS_HELP: &str =
     "Combat rules, Stamina bars, lightsaber hilts and damage multipliers.";
 pub const SABER_RULES_HELP: &str = "Jedi Academy: Lightsabers block attacks and blaster bolts automatically.\n\nAdvanced: Hold {block} to block with a melee weapon, such as a lightsaber, a sword, a vibroblade or a staff. A blaster, a stun baton and bare fists cannot block. While blocking, press {attack} just before an attack lands for a perfect block. Every character has Stamina. Blocking, attacking and special moves use it.\n\nA game keeps the combat rules it started with. In co-op, the host's combat rules apply.";
-pub const DUEL_BARS_HELP: &str = "Shows a health bar and a Stamina bar above each enemy that is fighting you or your party, or that you have targeted. Companions and characters who are not fighting never show bars. You always see your own Stamina bar next to your portrait, whether or not this option is on. Advanced rules only.";
+pub const DUEL_BARS_HELP: &str = "Shows a health bar above each enemy that is fighting you or your party, or that you have targeted, with a Stamina bar below it for enemies that use Stamina. Companions and characters who are not fighting never show bars. You always see your own Stamina bar next to your portrait, whether or not this option is on. Advanced rules only.";
 pub const DUEL_WARNING_HELP: &str =
     "Highlights attacks that only a perfect block can stop in red. Advanced rules only.";
 pub const DUEL_SLOW_MOTION_HELP: &str =
@@ -172,36 +202,189 @@ pub const MOVIE_DUELS_INCOMPLETE: &str =
 pub const STANCE_SETS_HELP: &str = "Characters use Movie Duels stances and guards. In co-op, every player needs Movie Duels when this is on.";
 pub const HILT_HELP: &str = "The hilt model for single-bladed lightsabers.";
 pub const STAFF_HELP: &str = "The hilt model for double-bladed lightsabers.";
-pub const LIGHTING_CLASSIC: &str = "Lighting: Classic";
-pub const LIGHTING_ENHANCED: &str = "Lighting: Enhanced";
-pub const LIGHTING_HELP: &str = "Classic uses the original game's lighting.\n\nEnhanced adds glow to lightsabers, blaster bolts and muzzle flashes.";
-pub const LIGHTING_BAKED: &str = "Lighting: Enhanced Lightmaps";
+pub const LIGHTING: &str = "Lighting";
+pub const LIGHTING_CLASSIC: &str = "Classic";
+pub const LIGHTING_ENHANCED: &str = "Enhanced";
+pub const LIGHTING_HELP: &str = "Classic uses the original game's lighting.\n\nEnhanced adds linear HDR lighting, bloom, tonemapping, and glow to lightsabers, blaster bolts and muzzle flashes.";
+pub const LIGHTING_BAKED: &str = "Enhanced Lightmaps";
 /// The Lighting help where Enhanced Lightmaps is offered: a lighting
 /// download is installed for the game being played.
 pub const LIGHTING_BAKED_HELP: &str = "Classic uses the original game's lighting.\n\nEnhanced adds glow to lightsabers, blaster bolts and muzzle flashes.\n\nEnhanced Lightmaps adds kjk's new lightmaps, made from each room's own lamps, to Enhanced lighting. It needs the lighting download for this game.
 
-A change to or from Enhanced Lightmaps takes effect the next time kjk starts.";
-pub const EFFECTS_LOW: &str = "Effects Quality: Low";
-pub const EFFECTS_HIGH: &str = "Effects Quality: High";
-pub const EFFECTS_HELP: &str = "Low draws smoke and mist at half resolution, which raises the frame rate on slower graphics cards.";
-pub const AMBIENT_OCCLUSION_OFF: &str = "Ambient Occlusion: Off";
-pub const AMBIENT_OCCLUSION_ON: &str = "Ambient Occlusion: On";
-pub const AMBIENT_OCCLUSION_HELP: &str = "Adds soft shade in corners, and where characters and objects stand close to each other, to walls or to the floor.
-
-Ambient Occlusion needs Enhanced lighting, and TAA or DLSS anti-aliasing. With other settings it has no effect.";
-pub const ANISOTROPY_OFF: &str = "Anisotropic Filtering: Off";
-pub const ANISOTROPY_2X: &str = "Anisotropic Filtering: 2x";
-pub const ANISOTROPY_4X: &str = "Anisotropic Filtering: 4x";
-pub const ANISOTROPY_8X: &str = "Anisotropic Filtering: 8x";
-pub const ANISOTROPY_16X: &str = "Anisotropic Filtering: 16x";
+A change to or from Enhanced Lightmaps applies when you next start or load a game, or when you enter a new area.";
+pub const TONEMAP: &str = "Tonemapper";
+pub const TONEMAP_AGX: &str = "AgX";
+pub const TONEMAP_AGX_PUNCHY: &str = "AgX Punchy";
+pub const TONEMAP_ACES: &str = "ACES";
+pub const TONEMAP_ROLLOFF: &str = "Classic Roll-Off";
+pub const TONEMAP_OFF: &str = "Original (Off)";
+pub const TONEMAP_HELP: &str = "Tone curve used under Enhanced lighting.\n\nOriginal (Off) keeps the original game's un-tonemapped color curve while keeping all Enhanced graphical effects enabled.\n\nClassic Roll-Off matches the original curve up to 90% brightness and softly rolls off bright HDR highlights.";
+pub const BLOOM: &str = "Bloom Strength";
+pub const BLOOM_OFF: &str = "Off";
+pub const BLOOM_HELP: &str = "Intensity of linear HDR bloom around bright lights, lasers, and sabers under Enhanced lighting.";
+pub const EXPOSURE_BIAS: &str = "Exposure Bias";
+pub const EXPOSURE_BIAS_HELP: &str =
+    "Adjusts scene exposure under Enhanced lighting in EV stops (-1.0 EV to +1.0 EV).";
+pub const DARK_ROOM_LIGHT: &str = "Dark Room Light";
+pub const DARK_ROOM_LIGHT_HELP: &str =
+    "Adds extra light to dark and unlit rooms under Enhanced lighting.";
+pub const PBR: &str = "PBR & Normal Maps";
+pub const PBR_HELP: &str =
+    "Enables physically-based specular response and normal mapping under Enhanced lighting.";
+pub const PBR_SPECULAR: &str = "PBR Specular";
+pub const PBR_SPECULAR_HELP: &str = "Scales specular reflection intensity on PBR materials.";
+pub const CONTACT_SHADOWS: &str = "Contact Shadows";
+pub const CONTACT_SHADOWS_HELP: &str = "Adds fine screen-space contact shadowing where geometry meets surfaces under Enhanced lighting.";
+pub const EFFECTS: &str = "Effects Quality";
+pub const EFFECTS_LOW: &str = "Low";
+pub const EFFECTS_HIGH: &str = "High";
+pub const EFFECTS_HELP: &str = "Low draws smoke and mist at half resolution on Classic lighting or MSAA, which raises the frame rate on slower graphics cards.\n\nUnder Enhanced lighting with TAA, FSR, DLAA, DLSS or AA Off, particles already composite at full resolution with soft depth blending.";
+pub const AMBIENT_OCCLUSION: &str = "Ambient Occlusion";
+pub const AMBIENT_OCCLUSION_OFF: &str = "Off";
+pub const AMBIENT_OCCLUSION_LOW: &str = "Low";
+pub const AMBIENT_OCCLUSION_MEDIUM: &str = "Medium";
+pub const AMBIENT_OCCLUSION_HIGH: &str = "High";
+pub const AMBIENT_OCCLUSION_HELP: &str = "Adds soft shade in corners, and where characters and objects stand close to each other, to walls or to the floor.\n\nAmbient Occlusion needs Enhanced lighting, and anti-aliasing set to TAA, FSR, DLAA or DLSS.";
+pub const AO_STRENGTH: &str = "AO Strength";
+pub const AO_STRENGTH_HELP: &str = "Scales the darkening intensity of Ambient Occlusion. It has an effect only while Ambient Occlusion is on.";
+pub const RT_DIRECT: &str = "RT Direct Lighting";
+pub const RT_DIRECT_OFF: &str = "Off";
+pub const RT_DIRECT_AUTO: &str = "Auto (Unbaked)";
+pub const RT_DIRECT_ALL: &str = "All Areas";
+pub const RT_DIRECT_HELP: &str = "Ray-traced direct lighting (ReSTIR DI).\n\nNeeds a graphics card that supports ray tracing, Enhanced lighting, Shadows set to Ultra, and anti-aliasing set to TAA, FSR, DLAA or DLSS.";
+pub const RT_GI: &str = "RT Global Illumination";
+pub const RT_GI_HELP: &str = "Ray-traced dynamic bounce global illumination (DDGI).\n\nNeeds a graphics card that supports ray tracing, Enhanced lighting, Shadows set to Ultra, and anti-aliasing set to TAA, FSR, DLAA or DLSS.";
+pub const RT_GI_STRENGTH: &str = "RT GI Strength";
+pub const RT_GI_STRENGTH_HELP: &str = "Scales the intensity of ray-traced bounce lighting. It has an effect only while RT Global Illumination is on and can run.";
+pub const RT_REFLECTIONS: &str = "RT Reflections";
+pub const RT_REFLECTIONS_HELP: &str = "Traces a ray for a reflection where Screen-Space Reflections find nothing.\n\nNeeds a graphics card that supports ray tracing, Enhanced lighting, Shadows set to Ultra, anti-aliasing set to TAA, FSR, DLAA or DLSS, and Screen-Space Reflections turned on.";
+pub const MODERN_WATER: &str = "Modern Water";
+pub const WATER_CLASSIC: &str = "Classic";
+pub const WATER_ENHANCED: &str = "Enhanced";
+pub const MODERN_WATER_HELP: &str = "Enhanced renders animated water ripples, Fresnel reflections, and depth tinting under Enhanced lighting.";
+pub const SSR: &str = "Screen-Space Reflections";
+pub const SSR_OFF: &str = "Off";
+pub const SSR_HALF: &str = "Half-Res";
+pub const SSR_FULL: &str = "Full-Res";
+pub const SSR_HELP: &str = "Screen-space reflections on glossy floors and water.\n\nNeeds Enhanced lighting, and anti-aliasing set to Off, TAA, FSR, DLAA or DLSS. Anti-aliasing at 2x or 4x turns Screen-Space Reflections off.";
+pub const SSR_STRENGTH: &str = "SSR Intensity";
+pub const SSR_STRENGTH_HELP: &str = "Scales the brightness of Screen-Space Reflections. It has an effect only while Screen-Space Reflections are on and can run.";
+pub const VOLUMETRICS: &str = "Volumetrics";
+pub const VOLUMETRICS_OFF: &str = "Off";
+pub const VOLUMETRICS_LOW: &str = "Low";
+pub const VOLUMETRICS_HIGH: &str = "High";
+pub const VOLUMETRICS_HELP: &str = "Volumetric light shafts and fog scattering.\n\nNeeds Enhanced lighting, and anti-aliasing set to Off, TAA, FSR, DLAA or DLSS. Anti-aliasing at 2x or 4x turns Volumetrics off.";
+pub const VOLUMETRICS_STRENGTH: &str = "Volumetric Strength";
+pub const VOLUMETRICS_STRENGTH_HELP: &str = "Scales the intensity of volumetric light shafts. It has an effect only while Volumetrics are on and can run.";
+pub const SOFT_PARTICLES: &str = "Soft Particles";
+pub const SOFT_PARTICLES_HELP: &str = "Fades particles smoothly where they intersect solid geometry under Enhanced lighting. Depth fading requires anti-aliasing set to Off, TAA, FSR, DLAA or DLSS.";
+pub const GRASS: &str = "Grass";
+pub const GRASS_HELP: &str = "Draws grass tufts in outdoor areas.";
+pub const ANISOTROPY: &str = "Anisotropic Filtering";
+pub const ANISOTROPY_OFF: &str = "Off";
+pub const ANISOTROPY_2X: &str = "2x";
+pub const ANISOTROPY_4X: &str = "4x";
+pub const ANISOTROPY_8X: &str = "8x";
+pub const ANISOTROPY_16X: &str = "16x";
 pub const ANISOTROPY_HELP: &str = "Keeps floors and walls sharp when the camera sees them at a shallow angle. Higher values are sharper. Lower values can raise the frame rate on slower graphics cards.
 
 A change applies when the next area loads.";
+pub const CLOTH: &str = "Cloth Physics";
+pub const CLOTH_OFF: &str = "Off";
+pub const CLOTH_LOW: &str = "Low";
+pub const CLOTH_MEDIUM: &str = "Medium";
+pub const CLOTH_HIGH: &str = "High";
+pub const CLOTH_HELP: &str = "Sets which characters' robes and capes swing and fly with physics. Physics also keeps a character's legs inside their robe.
+
+Off: robes and capes move as in the original game.
+Low: only your own character's robe or cape moves with physics. In co-op, each player's character does.
+Medium: your own character, and characters within 12 metres of the camera, move with physics. Characters from 12 to 25 metres away move with physics at half the rate. Characters farther away or out of view move as in the original game.
+High: every character moves with physics. This costs the most on the processor.";
+pub const OVERLAY_KEY: &str = "External Overlay Key";
+pub const OVERLAY_OFF: &str = "Off";
+pub const OVERLAY_INSERT: &str = "Insert";
+pub const OVERLAY_HOME: &str = "Home";
+pub const OVERLAY_F11: &str = "F11";
+pub const OVERLAY_KEY_HELP: &str =
+    "Key that manually releases the cursor for external overlays such as OptiScaler.";
+/// The graphics menu's tabs, its rows of kjk's own, and its buttons.
+pub const TAB_DISPLAY: &str = "Display";
+pub const TAB_QUALITY: &str = "Quality";
+pub const TAB_LIGHTING: &str = "Lighting and Effects";
+pub const WINDOW_MODE: &str = "Window Mode";
+pub const WINDOW_MODE_HELP: &str = "Windowed, borderless or exclusive full screen. In exclusive full screen, the game alone drives the screen. Choose the mode and the resolution, then press Apply.";
+pub const WINDOWED: &str = "Windowed";
+pub const BORDERLESS: &str = "Borderless";
+pub const FULL_SCREEN: &str = "Exclusive";
+pub const RESOLUTION: &str = "Resolution";
+pub const RESOLUTION_HELP: &str = "The size of the picture, in pixels. A borderless window always has the screen's own size. Choose the mode and the resolution, then press Apply.";
+pub const UPSCALING: &str = "Upscaling Quality";
+pub const UPSCALING_HELP: &str = "Native draws the game at the screen's own size.\n\nQuality, Balanced, Performance and Ultra Performance draw the game smaller and enlarge it to fit the screen. The game runs faster, and looks softer. Quality draws it the largest and Ultra Performance the smallest.\n\nFSR is an upscaler made by AMD that works on every graphics card.";
+pub const UPSCALING_NATIVE: &str = "Native";
+pub const UPSCALING_QUALITY: &str = "Quality";
+pub const UPSCALING_BALANCED: &str = "Balanced";
+pub const UPSCALING_PERFORMANCE: &str = "Performance";
+pub const UPSCALING_ULTRA_PERFORMANCE: &str = "Ultra Performance";
+pub const ANTI_ALIASING_DLSS: &str = "DLSS";
+pub const ANTI_ALIASING_FSR: &str = "FSR";
+/// The Anti-Aliasing row's value for FSR after FSR failed in this run.
+pub const ANTI_ALIASING_FSR_FAILED: &str = "FSR (failed)";
+pub const ON: &str = "On";
+pub const OFF: &str = "Off";
+pub const DEFAULTS: &str = "Defaults";
+pub const APPLY: &str = "Apply";
+/// The button that shows the graphics menu on a page of its own, and the
+/// one that brings back the datapad over the game.
+pub const FULLSCREEN: &str = "Fullscreen";
+pub const VIEW_IN_GAME: &str = "View in Game";
+/// The graphics menu's datapad buttons that go back to the options page,
+/// and that close every menu for play.
+pub const BACK_TO_MENU: &str = "Back to Menu";
+pub const QUIT: &str = "Quit";
+/// After the name of a row that cannot be changed now.
+pub const LOCKED: &str = "(locked)";
+/// Why a row of the graphics menu cannot be changed now.
+pub const NEEDS_ENHANCED: &str = "Needs Enhanced lighting.";
+pub const NEEDS_TEMPORAL: &str = "Needs TAA, FSR, DLAA or DLSS anti-aliasing.";
+pub const NEEDS_UPSCALER: &str = "Needs TAA, FSR or DLSS anti-aliasing.";
+pub const NEEDS_AO_RUN: &str = "Needs Enhanced lighting, and TAA, FSR, DLAA or DLSS anti-aliasing.";
+pub const NEEDS_AO_ON: &str = "Needs Ambient Occlusion turned on.";
+pub const NEEDS_PBR_ON: &str = "Needs PBR & Normal Maps turned on.";
+pub const NEEDS_SCREEN_SPACE: &str =
+    "Needs Enhanced lighting, and anti-aliasing set to Off, TAA, FSR, DLAA or DLSS.";
+pub const NEEDS_SSR_ON: &str = "Needs Screen-Space Reflections turned on.";
+pub const NEEDS_VOLUMETRICS_ON: &str = "Needs Volumetrics turned on.";
+pub const NEEDS_RAYS: &str =
+    "Needs Enhanced lighting, Ultra (RT) shadows, and TAA, FSR, DLAA or DLSS anti-aliasing.";
+pub const NEEDS_RT_GI_ON: &str = "Needs RT Global Illumination turned on.";
+pub const EFFECTS_FULL_SIZE: &str = "Has no effect with Enhanced lighting and anti-aliasing set to Off, TAA, FSR, DLAA or DLSS. Effects are then always drawn at full size.";
+/// What the graphics menu says of what the area being played has.
+pub const NO_WATER: &str = "There is no water in this area. Changes show in areas with water.";
+pub const NO_GRASS: &str = "There is no grass in this area. Changes show in areas with grass.";
+pub const VOLUMETRICS_SHOWN: &str = "Changes show where light falls through fog, smoke or dust.";
+pub const EFFECTS_SHOWN: &str = "Changes show on smoke, mist, sparks and other particle effects.";
+pub const SOFT_PARTICLES_SHOWN: &str =
+    "Changes show where smoke, sparks and flames meet walls, floors and characters.";
+/// What the graphics menu says of a setting judged by eye, opened from the
+/// main menu.
+pub const SEEN_IN_PLAY: &str = "Open this menu during play to see changes as you make them.";
+/// The box that asks whether to keep a graphics change that slowed the
+/// game down, its buttons, and the graphics menu's note once the change
+/// went back.
+pub const KEEP_SETTINGS_ASK: &str = "Keep these settings? The game has run at less than half its frame rate since the last change. Without an answer, the settings go back to how they were in 15 seconds.";
+pub const KEEP: &str = "Keep";
+pub const UNDO: &str = "Undo";
+pub const GRAPHICS_REVERTED: &str =
+    "The last change went back, because the game ran at less than half its frame rate with it.";
+/// The box that asks whether to keep a new window mode or resolution, and
+/// the graphics menu's note once it went back.
+pub const KEEP_DISPLAY_ASK: &str = "Keep these display settings? Without an answer, the window goes back to how it was in 15 seconds.";
+pub const DISPLAY_REVERTED: &str =
+    "The last window mode or resolution went back, because it was not kept.";
 /// kjk's Interface page, which KOTOR 2's options do not have. These are
 /// its title, the names of its stepped rows and the words of their values,
 /// the names of its check boxes, and its descriptions.
 pub const INTERFACE: &str = "Interface";
-pub const INTERFACE_HELP: &str = "Sets how wide the menus are drawn, whether their pictures keep their shape and how large their text is. It also turns on kjk's own changes to the original game's notifications and target block, and sets a frame rate limit and the sharpening.";
 pub const MENU_WIDTH: &str = "Menu width";
 pub const MENU_WIDTH_FILL: &str = "Fill the screen";
 pub const MENU_WIDTH_16X9: &str = "Up to 16:9";
@@ -226,14 +409,21 @@ pub const SHOW_REPLIES: &str = "Show chosen replies";
 pub const SHOW_REPLIES_ON: &str = "Show chosen replies: On";
 pub const SHOW_REPLIES_OFF: &str = "Show chosen replies: Off";
 pub const SHOW_REPLIES_HELP: &str = "On: When more than one player is in a conversation, the reply a player chooses is shown to everyone in it for a few seconds before the conversation goes on. Any player can skip it.\n\nOff: A reply runs as soon as it is chosen.";
-pub const FRAME_LIMIT: &str = "Frame rate limit";
+pub const FRAME_LIMIT: &str = "Frame Rate Limit";
 pub const FRAME_LIMIT_OFF: &str = "Off";
 pub const SHARPENING: &str = "Sharpening";
 pub const SHARPENING_OFF: &str = "Off";
 pub const SHARPENING_LOW: &str = "Low";
 pub const SHARPENING_MEDIUM: &str = "Medium";
 pub const SHARPENING_HIGH: &str = "High";
-pub const SHARPENING_HELP: &str = "Sharpens the picture when TAA, DLAA or DLSS anti-aliasing is on. Sharpening has no effect with other anti-aliasing.";
+pub const SHARPENING_HELP: &str = "Sharpens the picture when TAA, FSR, DLAA or DLSS anti-aliasing is on. Sharpening has no effect with other anti-aliasing.";
+pub const FRAME_GEN: &str = "Frame Generation";
+pub const FRAME_GEN_OFF: &str = "Off";
+pub const FRAME_GEN_FSR3: &str = "FSR 3.1";
+pub const FRAME_GEN_HELP: &str = "Generates intermediate frames between rendered ones to raise the frame rate. Frame generation works best when the game runs at 60 frames per second or more without it. It adds about one frame of input delay.";
+pub const NEEDS_SINGLE_SAMPLE_AA: &str =
+    "Needs Off, TAA, FSR, DLAA or DLSS anti-aliasing (not 2x or 4x).";
+pub const NEEDS_FRAME_GEN_SUPPORT: &str = "Not supported on this graphics card or build.";
 pub const FRAME_LIMIT_HELP: &str = "Limits the frames per second the game draws. A lower limit keeps the graphics card cooler and quieter. With V-Sync off, Off still stops at 240.";
 pub const TAKE_ALL: &str = "Take all (A)";
 /// The same while a pad plays: its hint bar names its button.
@@ -270,6 +460,9 @@ pub const LOAD: &str = "Load";
 pub const RESTORE: &str = "Restore";
 pub const DELETE: &str = "Delete";
 pub const NO_SAVES: &str = "No saved games";
+/// The loading screen's hint line while a new area waits for its shaders to
+/// compile for more than a second.
+pub const PREPARING_SHADERS: &str = "Preparing shaders. This takes longer the first time.";
 /// Why the host's answer to a join request waits: a ready check is up, the
 /// host is down, the party fights, or the host's own conversation is locked.
 pub const ANSWER_AFTER_READY: &str = "Answer after the ready check";
@@ -293,6 +486,40 @@ pub fn percent(value: &str) -> String {
 /// A frame rate as an option's row shows it: "60 FPS".
 pub fn fps(value: &str) -> String {
     format!("{value} FPS")
+}
+
+/// An FSR choice as the anti-aliasing row shows it after FSR failed in
+/// this run: "FSR Quality (failed, using TAA Quality)".
+pub fn fsr_failed_choice(choice: &str, fallback: &str) -> String {
+    format!("{choice} (failed, using {fallback})")
+}
+
+/// The graphics menu's description of the anti-aliasing rows after FSR
+/// failed in this run: what draws instead, and how to try FSR again.
+pub fn fsr_failed_help(choice: &str, fallback: &str) -> String {
+    format!(
+        "{choice} failed, so the game draws with {fallback} instead. To try FSR again, choose another method and then FSR."
+    )
+}
+
+/// What the game tells the player when FSR fails. `at_start` is true when
+/// FSR failed before it drew a frame, and false when it worked at first and
+/// then stopped.
+pub fn fsr_failed_notice(at_start: bool, fallback: &str) -> String {
+    if at_start {
+        format!("FSR could not start on this graphics card, so the game uses {fallback} instead.")
+    } else {
+        format!("FSR stopped working on this graphics card, so the game uses {fallback} instead.")
+    }
+}
+
+/// What the game tells the player when FSR 3.1 frame generation fails.
+pub fn frame_gen_failed_notice(at_start: bool) -> String {
+    if at_start {
+        "FSR 3.1 frame generation could not start on this graphics card, so the game uses normal presentation instead.".to_string()
+    } else {
+        "FSR 3.1 frame generation stopped working on this graphics card, so the game uses normal presentation instead.".to_string()
+    }
 }
 
 /// The co-op lobby's words (`screens::lobby`).
@@ -322,7 +549,7 @@ pub const LOBBY_START: &str = "Start Game";
 pub const LOBBY_LOADING_HOST: &str = "The host is loading the game.";
 pub const LOBBY_CLOSED: &str = "The host closed the lobby.";
 pub const LOBBY_SETTINGS_GUEST: &str =
-    "The host chooses the saber rules, the collision and whether chosen replies are shown.";
+    "The host controls combat rules, collision, shown replies, and cheat permissions.";
 pub const LOBBY_OTHER_GAME: &str =
     "Choose a save of the same game. To host the other game, leave the lobby and host again.";
 /// The word before a character's level in a lobby slot ("Soldier, level 4").

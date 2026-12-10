@@ -6,13 +6,18 @@
 //! (`seen`).
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use bevy::prelude::Resource;
 
 /// The panic's report in a run's folder.
 pub const CRASH: &str = "crash.txt";
+/// Persisted breadcrumbs snapshot for runs killed without triggering the panic hook.
+pub const BREADCRUMBS: &str = "breadcrumbs.txt";
+/// Main-thread stall report written by the hang watchdog when updates stop.
+pub const HANG: &str = "hang.txt";
 /// Written when a run ends through the app's exit.
 pub const ENDED: &str = "ended";
 /// Written once the player was told about the run's end.
@@ -111,10 +116,32 @@ pub fn set_adapter(adapter: &str) {
     }
 }
 
+/// What the run learned on its way that a crash and a report carry, a line
+/// each (`note_fact`).
+static LEARNED: Mutex<String> = Mutex::new(String::new());
+
+/// Adds a line to the facts a crash and a bug report carry, such as a
+/// graphics feature that failed and why.
+pub fn note_fact(line: &str) {
+    if let Ok(mut learned) = LEARNED.lock() {
+        learned.push_str(line);
+        learned.push('\n');
+    }
+    if let Ok(mut hooked) = HOOKED.lock()
+        && let Some((_, facts)) = hooked.as_mut()
+    {
+        facts.push_str(line);
+        facts.push('\n');
+    }
+}
+
 /// The facts of this build and machine a crash and a report carry.
 pub fn facts() -> String {
+    let learned = LEARNED
+        .lock()
+        .map_or_else(|_| String::new(), |learned| learned.clone());
     format!(
-        "kjk {} ({})\nos {} {}\n",
+        "kjk {} ({})\nos {} {}\n{learned}",
         env!("KJK_VERSION"),
         env!("KJK_GIT_SHA"),
         std::env::consts::OS,
@@ -139,14 +166,19 @@ pub fn install_hook(folder: PathBuf, facts: String) {
     native::install();
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        if CAUGHT.with(|caught| caught.borrow().is_some()) {
+            let said = format!(
+                "{} at {}",
+                panic_text(info.payload()),
+                info.location()
+                    .map_or_else(|| "an unknown place".into(), ToString::to_string)
+            );
+            CAUGHT.with(|caught| *caught.borrow_mut() = Some(Some(said)));
+            return;
+        }
         let hooked = HOOKED.try_lock().ok().and_then(|hooked| hooked.clone());
         if let Some((folder, facts)) = hooked {
-            let message = info
-                .payload()
-                .downcast_ref::<&str>()
-                .map(|text| (*text).to_owned())
-                .or_else(|| info.payload().downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "a panic with no message".into());
+            let message = panic_text(info.payload());
             let location = info
                 .location()
                 .map_or_else(|| "unknown".into(), ToString::to_string);
@@ -184,6 +216,33 @@ pub fn install_hook(folder: PathBuf, facts: String) {
         }
         default(info);
     }));
+}
+
+thread_local! {
+    /// Set while `catch_panic` runs work on this thread. The inner value is
+    /// the caught panic's message and place, once the hook has seen it.
+    static CAUGHT: std::cell::RefCell<Option<Option<String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// A panic's message, or a note that it has none.
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic with no message".into())
+}
+
+/// Runs `work` and turns a panic inside it into an error. The error holds
+/// the panic's message and the place in the source where it happened. A
+/// caught panic writes no `crash.txt`, because the game goes on without the
+/// work. The caller logs the error.
+pub fn catch_panic<R>(work: impl FnOnce() -> R) -> Result<R, String> {
+    CAUGHT.with(|caught| *caught.borrow_mut() = Some(None));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+    let said = CAUGHT.with(|caught| caught.borrow_mut().take().flatten());
+    result.map_err(|payload| said.unwrap_or_else(|| panic_text(&*payload)))
 }
 
 /// Ends the process at once, once the render device is lost. The other
@@ -236,8 +295,111 @@ pub fn lost_device_in(folder: &Path) -> bool {
 /// ends the process before anything calls the driver again.
 pub struct DeviceLostPlugin;
 
+/// How long the main thread must fail to tick before the hang watchdog writes
+/// `hang.txt` into the run folder.
+const HANG_THRESHOLD: Duration = Duration::from_secs(15);
+const WATCHDOG_POLL: Duration = Duration::from_secs(2);
+
+static WATCHDOG_EPOCH: OnceLock<Instant> = OnceLock::new();
+/// Monotonic ms of the last main-thread `Update` tick, or `0` before the first
+/// `Update` has run (so slow cold startup never triggers a false hang report).
+static LAST_HEARTBEAT_MS: AtomicU64 = AtomicU64::new(0);
+static WATCHDOG_STOP: AtomicBool = AtomicBool::new(false);
+static WATCHDOG_STARTED: AtomicBool = AtomicBool::new(false);
+
+fn now_epoch_ms() -> u64 {
+    let epoch = WATCHDOG_EPOCH.get_or_init(Instant::now);
+    epoch.elapsed().as_millis().min(u64::MAX as u128) as u64
+}
+
+/// Records that the main thread is alive on this frame (`>= 1` so `0` stays
+/// reserved for "not yet armed").
+pub fn heartbeat() {
+    LAST_HEARTBEAT_MS.store(now_epoch_ms().max(1), Ordering::Relaxed);
+}
+
+/// Starts a lightweight background watchdog thread for interactive player runs
+/// that periodically persists `breadcrumbs.txt` off the main thread and writes
+/// `hang.txt` (with breadcrumbs and render facts) if the main thread stops
+/// ticking for `HANG_THRESHOLD` after the first `Update` has run.
+pub fn start_watchdog(folder: PathBuf) {
+    WATCHDOG_STOP.store(false, Ordering::Relaxed);
+    LAST_HEARTBEAT_MS.store(0, Ordering::Relaxed);
+    if WATCHDOG_STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("kjk-hang-watchdog".into())
+        .spawn(move || {
+            let mut stalled_since_beat: Option<u64> = None;
+            let mut last_crumbs = String::new();
+            while !WATCHDOG_STOP.load(Ordering::Relaxed) {
+                std::thread::sleep(WATCHDOG_POLL);
+                if WATCHDOG_STOP.load(Ordering::Relaxed) {
+                    break;
+                }
+                if let Some(current) = crumbs() {
+                    let text = current.to_string();
+                    if text != last_crumbs {
+                        // Update `last_crumbs` unconditionally so a read-only
+                        // or full disk never causes a retry storm.
+                        let _ = store::write_atomically(&folder.join(BREADCRUMBS), text.as_bytes());
+                        last_crumbs = text;
+                    }
+                }
+                let beat = LAST_HEARTBEAT_MS.load(Ordering::Relaxed);
+                if beat == 0 {
+                    // Still in cold startup before the first `Update` frame.
+                    continue;
+                }
+                let elapsed_ms = now_epoch_ms().saturating_sub(beat);
+                if elapsed_ms >= HANG_THRESHOLD.as_millis() as u64 {
+                    if stalled_since_beat != Some(beat) {
+                        stalled_since_beat = Some(beat);
+                        let secs = elapsed_ms as f64 / 1000.0;
+                        bevy::log::warn!(
+                            target: "hang",
+                            stalled_secs = secs,
+                            "main thread unresponsive for {secs:.1} s; writing {HANG}"
+                        );
+                        let crumbs = crumbs()
+                            .map_or_else(|| "breadcrumbs: unavailable\n".into(), |c| c.to_string());
+                        let text = format!(
+                            "main thread stalled for {secs:.1} s\n\n{}\n{crumbs}",
+                            with_render_facts(&facts()),
+                        );
+                        let _ = store::write_atomically(&folder.join(HANG), text.as_bytes());
+                    }
+                } else if let Some(prev_beat) = stalled_since_beat.take() {
+                    let secs = beat.saturating_sub(prev_beat) as f64 / 1000.0;
+                    bevy::log::warn!(
+                        target: "hang",
+                        stalled_secs = secs,
+                        "main thread recovered after {secs:.1} s stall"
+                    );
+                }
+            }
+            WATCHDOG_STARTED.store(false, Ordering::Release);
+        });
+    if spawned.is_err() {
+        WATCHDOG_STARTED.store(false, Ordering::Release);
+    }
+}
+
+/// Stops the hang watchdog during normal shutdown.
+pub fn stop_watchdog() {
+    WATCHDOG_STOP.store(true, Ordering::Relaxed);
+}
+
+/// Updates the main-thread heartbeat every frame (zero disk I/O).
+fn heartbeat_system() {
+    heartbeat();
+}
+
 impl bevy::app::Plugin for DeviceLostPlugin {
-    fn build(&self, _app: &mut bevy::app::App) {}
+    fn build(&self, app: &mut bevy::app::App) {
+        app.add_systems(bevy::app::Update, heartbeat_system);
+    }
 
     fn finish(&self, app: &mut bevy::app::App) {
         if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
@@ -290,7 +452,7 @@ fn hold_queue(
     device: bevy::prelude::Res<bevy::render::renderer::RenderDevice>,
     queue: bevy::prelude::Res<bevy::render::renderer::RenderQueue>,
 ) {
-    let held = (device.wgpu_device().clone(), (**queue.0).clone());
+    let held = (device.wgpu_device().clone(), (**queue).clone());
     commands.insert_resource(QueueAtExit(Some(held)));
 }
 
@@ -452,6 +614,29 @@ pub fn unexpected_end(runs: &Path, current: &Path) -> Option<PathBuf> {
             && !folder.join(SEEN).exists()
             && (folder.join(CRASH).exists() || !folder.join(ENDED).exists())
     })
+}
+
+/// The immediately preceding player's run in `runs` strictly older than
+/// `before` that crashed or never ended and was not yet `SEEN`. Stops as soon
+/// as a cleanly ended player run is encountered so an unrelated crash from
+/// earlier sessions is never attached.
+pub fn earlier_unexpected_end(runs: &Path, before: &Path) -> Option<PathBuf> {
+    let mut folders = run_folders(runs);
+    folders.sort();
+    for folder in folders.into_iter().rev() {
+        if folder.as_path() >= before || !folder.join(PLAYER).exists() {
+            continue;
+        }
+        let crashed_or_killed = folder.join(CRASH).exists() || !folder.join(ENDED).exists();
+        if !crashed_or_killed {
+            // A clean exit separates `before` from any older failures.
+            return None;
+        }
+        if !folder.join(SEEN).exists() {
+            return Some(folder);
+        }
+    }
+    None
 }
 
 /// What the main menu says once after a player's run that crashed or was

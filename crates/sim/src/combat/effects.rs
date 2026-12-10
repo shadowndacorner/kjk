@@ -41,13 +41,15 @@
 //! (`regenerate`), a faction modifier, the vitality regeneration modifier.
 
 use crate::combat::Fighter;
-use crate::combat::force::{ForceState, Power, of_row};
+use crate::combat::force::{ForceState, Power, Shapes};
 use crate::combat::items;
 use crate::combat::sheet::{Ability, Sheet, type_rows};
 use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
 
 pub const SPEED_DEFENCE: [i8; 3] = rules::force_effects::speed::DEFENCE;
 pub const SPEED_ATTACKS: [i32; 3] = rules::force_effects::speed::ATTACKS;
+/// What each extra attack a round adds to a weapon hit (percent of it).
+pub const EXTRA_ATTACK_PERCENT: i32 = rules::force_effects::speed::EXTRA_ATTACK_PERCENT;
 pub const PROTECT_BONUS: [i8; 3] = rules::force_effects::protect::BONUS;
 pub const VALOR_BONUS: [u8; 3] = rules::force_effects::valor::BONUS;
 pub const VALOR_MS: u64 = rules::force_effects::valor::LENGTH_MS;
@@ -182,6 +184,9 @@ pub enum Modifies {
     /// these effects' second integer, which only an item's property sets;
     /// the routine sets the first, so it changes no deflection.
     BlasterDeflection,
+    /// `EffectAssuredDeflection`: deflects every blockable blaster bolt;
+    /// when positive (`amount > 0`), reflects them back at the shooter.
+    AssuredDeflection,
 }
 
 /// `INVISIBILITY_TYPE_NORMAL`: the invisibility its bearer's attacks end.
@@ -192,7 +197,7 @@ pub const INVISIBLE_NORMAL: i16 = 1;
 pub const POISON_ID: u32 = u32::MAX - 1;
 
 impl Modifies {
-    const ALL: [Modifies; 38] = [
+    const ALL: [Modifies; 39] = [
         Modifies::Ability,
         Modifies::Defence,
         Modifies::Save,
@@ -231,6 +236,7 @@ impl Modifies {
         Modifies::DamageReduction,
         Modifies::DamageShield,
         Modifies::BlasterDeflection,
+        Modifies::AssuredDeflection,
     ];
 
     pub fn index(self) -> u8 {
@@ -467,7 +473,12 @@ pub const FORCE_BODY_LEAST_HP: i32 = rules::force_effects::force_body::LEAST_HP_
 /// unit: that share of it, rounded down, from Force points and as much
 /// again from hit points.
 pub fn force_body_share(cost: i32, level: u8) -> i32 {
-    cost * FORCE_BODY_SHARE[usize::from(level.min(2))] / 100
+    force_body_share_with_rules(cost, level, &rules::DEFAULTS)
+}
+
+/// [`force_body_share`] reading a live [`rules::RuleBook`].
+pub fn force_body_share_with_rules(cost: i32, level: u8, book: &rules::RuleBook) -> i32 {
+    cost * book.force_effects.force_body.share[usize::from(level.min(2))] / 100
 }
 
 /// What a power costing `cost` (hundredths) takes from one with `lasting`
@@ -478,6 +489,16 @@ pub fn force_body_share(cost: i32, level: u8) -> i32 {
 /// power's cost for one step is a fraction of a point, and its share is
 /// kept in hundredths, so the caster keeps paying while it holds the power.
 pub fn power_cost(lasting: &[Option<Lasting>], cost: i32, now: u64) -> (i32, i32) {
+    power_cost_with_rules(lasting, cost, now, &rules::DEFAULTS)
+}
+
+/// [`power_cost`] reading a live [`rules::RuleBook`].
+pub fn power_cost_with_rules(
+    lasting: &[Option<Lasting>],
+    cost: i32,
+    now: u64,
+    book: &rules::RuleBook,
+) -> (i32, i32) {
     let level = lasting
         .iter()
         .flatten()
@@ -485,11 +506,11 @@ pub fn power_cost(lasting: &[Option<Lasting>], cost: i32, now: u64) -> (i32, i32
         .map(|l| l.of);
     match level {
         Some(level) if cost % 100 == 0 => {
-            let share = force_body_share(cost / 100, level) * 100;
+            let share = force_body_share_with_rules(cost / 100, level, book) * 100;
             (share, share)
         }
         Some(level) => {
-            let share = force_body_share(cost, level).max(1);
+            let share = force_body_share_with_rules(cost, level, book).max(1);
             (share, share)
         }
         None => (cost, 0),
@@ -501,21 +522,39 @@ pub fn power_cost(lasting: &[Option<Lasting>], cost: i32, now: u64) -> (i32, i32
 /// points hold what it takes from them (`power_cost`), and what it takes
 /// from its hit points leaves more than `FORCE_BODY_LEAST_HP`.
 pub fn can_pay(lasting: &[Option<Lasting>], (fp, hp): (i32, i32), cost: i32, now: u64) -> bool {
-    let (from_fp, from_hp) = power_cost(lasting, cost, now);
-    from_fp <= fp && (from_hp == 0 || hp / 100 - from_hp / 100 > FORCE_BODY_LEAST_HP)
+    can_pay_with_rules(lasting, (fp, hp), cost, now, &rules::DEFAULTS)
+}
+
+/// [`can_pay`] reading a live [`rules::RuleBook`].
+pub fn can_pay_with_rules(
+    lasting: &[Option<Lasting>],
+    (fp, hp): (i32, i32),
+    cost: i32,
+    now: u64,
+    book: &rules::RuleBook,
+) -> bool {
+    let (from_fp, from_hp) = power_cost_with_rules(lasting, cost, now, book);
+    from_fp <= fp
+        && (from_hp == 0 || hp / 100 - from_hp / 100 > book.force_effects.force_body.least_hp_left)
 }
 
 /// Pays a power's `cost` (hundredths) from `fighter` at `now` if it may
 /// (`can_pay`; `charge`). Whether it paid.
 pub fn pay(fighter: &mut Fighter, cost: i32, now: u64) -> bool {
-    let payable = can_pay(
+    pay_with_rules(fighter, cost, now, &rules::DEFAULTS)
+}
+
+/// [`pay`] reading a live [`rules::RuleBook`].
+pub fn pay_with_rules(fighter: &mut Fighter, cost: i32, now: u64, book: &rules::RuleBook) -> bool {
+    let payable = can_pay_with_rules(
         &fighter.effects.lasting,
         (fighter.fp, fighter.hp),
         cost,
         now,
+        book,
     );
     if payable {
-        charge(fighter, cost, now);
+        charge_with_rules(fighter, cost, now, book);
     }
     payable
 }
@@ -525,7 +564,12 @@ pub fn pay(fighter: &mut Fighter, cost: i32, now: u64) -> bool {
 /// temporary ones first, each floored at 0 and the shortfall forgiven, as
 /// TSL's executable takes them when a cast lands.
 pub fn charge(fighter: &mut Fighter, cost: i32, now: u64) {
-    let (from_fp, from_hp) = power_cost(&fighter.effects.lasting, cost, now);
+    charge_with_rules(fighter, cost, now, &rules::DEFAULTS);
+}
+
+/// [`charge`] reading a live [`rules::RuleBook`].
+pub fn charge_with_rules(fighter: &mut Fighter, cost: i32, now: u64, book: &rules::RuleBook) {
+    let (from_fp, from_hp) = power_cost_with_rules(&fighter.effects.lasting, cost, now, book);
     fighter.fp = (fighter.fp - from_fp).max(0);
     let temporary = from_hp.min(fighter.pack.vitality.max(0));
     fighter.pack.vitality -= temporary;
@@ -742,6 +786,15 @@ impl Effects {
             .map(|l| l.amount as u16)
     }
 
+    /// Running `EffectAssuredDeflection` (`Some(reflect)` when active,
+    /// taking the highest `amount` so any positive return flag reflects).
+    pub fn assured_deflection(&self, now: u64) -> Option<i16> {
+        self.running(now)
+            .filter(|l| l.modifies == Modifies::AssuredDeflection)
+            .map(|l| l.amount)
+            .max()
+    }
+
     /// The running lasting effects that count: of the bonuses (and of the
     /// penalties) one spell gives to the same thing, only the strongest
     /// (the first of equals), so a recast or a script linking the same
@@ -809,20 +862,32 @@ impl Effects {
     /// (their percents summed, held to `SPEED_LEAST`..`SPEED_MOST`); with
     /// `own_speed` false, the speed powers' own effects left out.
     pub fn speed_factor(&self, now: u64, own_speed: bool) -> f32 {
+        self.speed_factor_with_rules(now, own_speed, &rules::DEFAULTS)
+    }
+
+    /// [`Effects::speed_factor`] reading a live [`rules::RuleBook`].
+    pub fn speed_factor_with_rules(
+        &self,
+        now: u64,
+        own_speed: bool,
+        book: &rules::RuleBook,
+    ) -> f32 {
         let percent: i32 = self
             .counted(now)
             .filter(|l| l.modifies == Modifies::Speed)
-            .filter(|l| own_speed || !of_row(l.spell).is_some_and(|(of, _)| of == Power::Speed))
+            .filter(|l| own_speed || !toggled(l.spell).is_some_and(|(of, _)| of == Power::Speed))
             .map(|l| i32::from(l.amount))
             .sum();
-        (100 + percent).clamp(SPEED_LEAST, SPEED_MOST) as f32 / 100.0
+        let lasting = &book.force_effects.lasting;
+        (100 + percent).clamp(lasting.speed_least, lasting.speed_most) as f32 / 100.0
     }
 
-    /// Whether an effect of `power`'s own script runs: its native
-    /// stand-in (speed's and protect's defence, ...) then gives way.
+    /// Whether an effect of the script of `power`, a toggled power (speed,
+    /// protect or absorb), runs: its native stand-in (speed's and protect's
+    /// defence, ...) then gives way.
     pub fn scripted(&self, power: Power, now: u64) -> bool {
         self.running(now)
-            .any(|l| of_row(l.spell).is_some_and(|(of, _)| of == power))
+            .any(|l| toggled(l.spell).is_some_and(|(of, _)| of == power))
     }
 
     /// Whether poison takes it: not under Knight or Master Valor or
@@ -842,13 +907,19 @@ impl Effects {
     /// Saps a point now and then while Affliction or Plague runs; the
     /// points come back when it ends.
     pub fn sap(&mut self, now: u64) {
+        self.sap_with_rules(now, &rules::DEFAULTS);
+    }
+
+    /// [`Effects::sap`] reading a live [`rules::RuleBook`].
+    pub fn sap_with_rules(&mut self, now: u64, book: &rules::RuleBook) {
         let level = self.slow(now);
         if level < 2 {
             self.sapped = (0, 0);
             return;
         }
         let at = usize::from(level - 2);
-        let (most, every) = (SAP_MOST[at], SAP_EVERY_MS[at]);
+        let slow = &book.force_effects.slow;
+        let (most, every) = (slow.sap_most[at], slow.sap_every_ms[at]);
         let (lost, next) = &mut self.sapped;
         while *next <= now && *lost < most {
             *lost += 1;
@@ -958,8 +1029,25 @@ pub fn follow_maxima(fighter: &mut Fighter, added: (i16, i16)) {
 /// every `REGENERATE_EVERY_MS` since the last it gave (hit points, and
 /// Force points up to `pool`), in combat too.
 pub fn worn(fighter: &mut Fighter, sheet: &Sheet, pool: u16, (now, tick): (u64, u64)) {
+    worn_with_rules(fighter, sheet, pool, (now, tick), &rules::DEFAULTS);
+}
+
+/// [`worn`] reading a live [`rules::RuleBook`].
+pub fn worn_with_rules(
+    fighter: &mut Fighter,
+    sheet: &Sheet,
+    pool: u16,
+    (now, tick): (u64, u64),
+    book: &rules::RuleBook,
+) {
     let gear = &sheet.gear;
-    fighter.effects.worn_immune = gear.immune;
+    let immune = gear.immune
+        | if sheet.mastery_poison_immune_with_rules(book) {
+            1 << crate::combat::force::crowd::immunity::POISON
+        } else {
+            0
+        };
+    fighter.effects.worn_immune = immune;
     // A Constitution lost takes the hit points over the maximum with it.
     fighter.hp = fighter.hp.min(i32::from(sheet.max_hp) * 100);
     let light = super::gear::traits::LIGHT;
@@ -979,7 +1067,7 @@ pub fn worn(fighter: &mut Fighter, sheet: &Sheet, pool: u16, (now, tick): (u64, 
     let hp_short = fighter.hp < i32::from(sheet.max_hp) * 100;
     let fp_short = fighter.fp < i32::from(pool) * 100;
     let gives = gear.regenerate > 0 && hp_short || gear.regenerate_fp > 0 && fp_short;
-    if !gives || now < fighter.effects.regenerated_at + super::gear::REGENERATE_EVERY_MS {
+    if !gives || now < fighter.effects.regenerated_at + book.items.properties.regenerate_ms {
         return;
     }
     fighter.effects.regenerated_at = now;
@@ -1000,11 +1088,22 @@ pub fn worn(fighter: &mut Fighter, sheet: &Sheet, pool: u16, (now, tick): (u64, 
 /// `pool`, temporary ones kept) at each of its combat rounds' ends, the
 /// rounds counted from when it took hold [verify: the bearer's own round].
 pub fn regenerate(fighter: &mut Fighter, (max_hp, pool): (u16, u16), (now, msec): (u64, u32)) {
+    regenerate_with_rules(fighter, (max_hp, pool), (now, msec), &rules::DEFAULTS);
+}
+
+/// [`regenerate`] reading a live [`rules::RuleBook`].
+pub fn regenerate_with_rules(
+    fighter: &mut Fighter,
+    (max_hp, pool): (u16, u16),
+    (now, msec): (u64, u32),
+    book: &rules::RuleBook,
+) {
     if !fighter.alive() {
         return;
     }
     let max = i32::from(max_hp) * 100;
     let in_combat = fighter.combat_until > now;
+    let round_ms = book.combat.timing.round_ms;
     for l in fighter.effects.lasting.iter_mut().flatten() {
         if l.until <= now {
             continue;
@@ -1017,7 +1116,7 @@ pub fn regenerate(fighter: &mut Fighter, (max_hp, pool): (u16, u16), (now, msec)
                     .max(fighter.hp);
             }
             Modifies::BodyFuel
-                if in_combat && now > l.at && (now - l.at) % super::ROUND_MS < u64::from(msec) =>
+                if in_combat && now > l.at && (now - l.at) % round_ms < u64::from(msec) =>
             {
                 fighter.fp = fighter.fp.max(i32::from(pool) * 100);
             }
@@ -1026,12 +1125,38 @@ pub fn regenerate(fighter: &mut Fighter, (max_hp, pool): (u16, u16), (now, msec)
     }
 }
 
+/// The power and level of `spell` (a `spells.2da` row) where it is one of
+/// the toggled powers whose script effects this module matches to the
+/// toggle: speed, protect and absorb. A mod's row cannot take these shapes
+/// (`force::refusal`), so the first-party shapes are the only ones.
+pub(crate) fn toggled(spell: u16) -> Option<(Power, u8)> {
+    Shapes::none()
+        .of_row(spell)
+        .filter(|(power, _)| matches!(power, Power::Speed | Power::Protect | Power::Absorb))
+}
+
+/// Adds the temporary Force points or vitality points that a lasting effect
+/// grants, in whole points (`amount`). Any other kind leaves `fighter`
+/// unchanged.
+pub(crate) fn add_temporary_points(fighter: &mut Fighter, modifies: Modifies, amount: i16) {
+    match modifies {
+        Modifies::ForcePoints => {
+            fighter.fp = fighter.fp.saturating_add(i32::from(amount) * 100);
+        }
+        Modifies::Vitality => {
+            let more = i32::from(amount) * 100;
+            fighter.pack.vitality = fighter.pack.vitality.saturating_add(more).max(0);
+        }
+        _ => {}
+    }
+}
+
 /// The toggle slot that `spell` (a `spells.2da` row) belongs to (`until`,
 /// `running_level`, and `spell`'s own level), for the powers JA toggles and
 /// KOTOR's scripts buff with (speed, protect, absorb); `None` for the
 /// others.
 fn toggle_slot(force: &mut ForceState, spell: u16) -> Option<(&mut u64, &mut u8, u8)> {
-    let (power, level) = of_row(spell)?;
+    let (power, level) = toggled(spell)?;
     match power {
         Power::Speed => Some((&mut force.speed_until, &mut force.speed_level, level)),
         Power::Protect => Some((&mut force.protect_until, &mut force.protect_level, level)),
@@ -1154,10 +1279,13 @@ fn remove_poison(fighter: &mut Fighter) {
 }
 
 /// Ends the effects of `power`'s scripts on `fighter` (its toggle turned
-/// off).
-pub fn end_power(fighter: &mut Fighter, power: Power, now: u64) {
+/// off). `shapes` says which power each row casts as.
+pub fn end_power(fighter: &mut Fighter, power: Power, now: u64, shapes: &Shapes) {
     for lasting in fighter.effects.lasting.iter_mut().flatten() {
-        if of_row(lasting.spell).is_some_and(|(of, _)| of == power) {
+        if shapes
+            .of_row(lasting.spell)
+            .is_some_and(|(of, _)| of == power)
+        {
             lasting.until = lasting.until.min(now);
         }
     }
@@ -1180,6 +1308,16 @@ fn running(until: u64, level: u8, now: u64) -> usize {
 /// them no further than `gear::Caps`. What the pipeline, the saves and the
 /// powers read.
 pub fn sheet_now(sheet: Sheet, fighter: &Fighter, now: u64) -> Sheet {
+    sheet_now_with_rules(sheet, fighter, now, &rules::DEFAULTS)
+}
+
+/// [`sheet_now`] reading a live [`rules::RuleBook`].
+pub fn sheet_now_with_rules(
+    sheet: Sheet,
+    fighter: &Fighter,
+    now: u64,
+    book: &rules::RuleBook,
+) -> Sheet {
     let worn = sheet;
     let mut sheet = items::affected(sheet, &fighter.pack, now);
     wear(&mut sheet);
@@ -1191,17 +1329,18 @@ pub fn sheet_now(sheet: Sheet, fighter: &Fighter, now: u64) -> Sheet {
     if let protect @ 1.. = running(force.protect_until, force.protect_level, now)
         && !effects.scripted(Power::Protect, now)
     {
-        defence += PROTECT_BONUS[protect - 1];
-        saves += PROTECT_BONUS[protect - 1];
+        let bonus = book.force_effects.protect.bonus[protect - 1];
+        defence += bonus;
+        saves += bonus;
     }
     if let speed @ 1.. = running(force.speed_until, force.speed_level, now)
         && !effects.scripted(Power::Speed, now)
     {
-        defence += SPEED_DEFENCE[speed - 1];
+        defence += book.force_effects.speed.defence[speed - 1];
     }
     let valor = effects.valor(now);
     if valor > 0 {
-        let bonus = VALOR_BONUS[usize::from(valor.min(3)) - 1];
+        let bonus = book.force_effects.valor.bonus[usize::from(valor.min(3)) - 1];
         saves += bonus as i8;
         for ability in [Ability::Strength, Ability::Dexterity, Ability::Constitution] {
             let score = &mut sheet.abilities[ability as usize];
@@ -1214,13 +1353,15 @@ pub fn sheet_now(sheet: Sheet, fighter: &Fighter, now: u64) -> Sheet {
         *score = score.saturating_sub(sapped).max(1);
     }
     if effects.slow(now) == 1 {
-        defence -= SLOW_PENALTY;
-        sheet.saves[1] = sheet.saves[1].saturating_sub(SLOW_PENALTY);
-        sheet.attack = sheet.attack.saturating_sub(SLOW_PENALTY);
+        let penalty = book.force_effects.slow.penalty;
+        defence -= penalty;
+        sheet.saves[1] = sheet.saves[1].saturating_sub(penalty);
+        sheet.attack = sheet.attack.saturating_sub(penalty);
     }
     if effects.resisting(now) > 0 {
+        let resist = book.force_effects.energy_resistance.resistance;
         for row in RESIST_TYPES.map(usize::from) {
-            sheet.guards.resist[row] = sheet.guards.resist[row].max(RESIST);
+            sheet.guards.resist[row] = sheet.guards.resist[row].max(resist);
         }
     }
     // The scripts' lasting effects.
@@ -1294,7 +1435,8 @@ pub fn sheet_now(sheet: Sheet, fighter: &Fighter, now: u64) -> Sheet {
             | Modifies::Invisibility
             | Modifies::DamageReduction
             | Modifies::DamageShield
-            | Modifies::BlasterDeflection => {}
+            | Modifies::BlasterDeflection
+            | Modifies::AssuredDeflection => {}
         }
     }
     sheet.defence = sheet.defence.saturating_add(defence);
@@ -1303,6 +1445,13 @@ pub fn sheet_now(sheet: Sheet, fighter: &Fighter, now: u64) -> Sheet {
     }
     if effects.sum(Modifies::AssuredHit, now) > 0 {
         sheet.flags |= super::sheet::flags::ASSURED_HIT;
+    }
+    let mastery_abs = sheet.mastery_abilities_with_rules(book);
+    for (score, add) in sheet.abilities.iter_mut().zip(mastery_abs) {
+        *score = score.saturating_add(add);
+    }
+    if sheet.mastery_poison_immune_with_rules(book) {
+        sheet.gear.immune |= 1 << crate::combat::force::crowd::immunity::POISON;
     }
     capped(&worn, &mut sheet);
     // Fury's kills add to its weapons' damage past the caps (TSL's damage
@@ -1375,14 +1524,39 @@ pub fn constitution_moved(was: &Sheet, now: &mut Sheet) {
 }
 
 /// The extra attacks a round speed gives a fighter at `now` (Knight 1,
-/// Master 2): a weapon hit's budget is multiplied by one more than these.
+/// Master 2): each adds `EXTRA_ATTACK_PERCENT` to a weapon hit's budget
+/// (`extra_attack_damage`).
 pub fn extra_attacks(force: &ForceState, effects: &Effects, now: u64) -> i32 {
+    extra_attacks_with_rules(force, effects, now, &rules::DEFAULTS)
+}
+
+/// [`extra_attacks`] reading a live [`rules::RuleBook`].
+pub fn extra_attacks_with_rules(
+    force: &ForceState,
+    effects: &Effects,
+    now: u64,
+    book: &rules::RuleBook,
+) -> i32 {
     let speed = match running(force.speed_until, force.speed_level, now) {
         _ if effects.scripted(Power::Speed, now) => 0,
         0 => 0,
-        level => SPEED_ATTACKS[level - 1],
+        level => book.force_effects.speed.attacks[level - 1],
     };
     speed + effects.sum(Modifies::Attacks, now)
+}
+
+/// A weapon hit's `damage` (hundredths) with `extra` extra attacks a round
+/// (Speed's, TSL's Forms', scripts'): each adds `EXTRA_ATTACK_PERCENT` of
+/// it, so Knight Speed's one deals 1.5 times the hit and Master Speed's two
+/// twice (QUIRKS.md Q-0752; KOTOR's each add a whole attack).
+pub fn extra_attack_damage(damage: i32, extra: i32) -> i32 {
+    extra_attack_damage_with_rules(damage, extra, &rules::DEFAULTS)
+}
+
+/// [`extra_attack_damage`] reading a live [`rules::RuleBook`].
+pub fn extra_attack_damage_with_rules(damage: i32, extra: i32, book: &rules::RuleBook) -> i32 {
+    let percent = 100 + book.force_effects.speed.extra_attack_percent * extra.max(0);
+    i32::try_from(i64::from(damage) * i64::from(percent) / 100).unwrap_or(i32::MAX)
 }
 
 /// The multiplier KOTOR's pace (out of a fight) moves `fighter` by, from
@@ -1392,12 +1566,22 @@ pub fn extra_attacks(force: &ForceState, effects: &Effects, now: u64) -> i32 {
 /// KOTOR's pace has no other speed. With no such effect (no scripts) JA's
 /// speed stays.
 pub fn kotor_multiplier(fighter: &Fighter, multiplier: f32, now: u64) -> f32 {
+    kotor_multiplier_with_rules(fighter, multiplier, now, &rules::DEFAULTS)
+}
+
+/// [`kotor_multiplier`] reading a live [`rules::RuleBook`].
+pub fn kotor_multiplier_with_rules(
+    fighter: &Fighter,
+    multiplier: f32,
+    now: u64,
+    book: &rules::RuleBook,
+) -> f32 {
     let effects = &fighter.effects;
     if fighter.force.speed_until <= now || !effects.scripted(Power::Speed, now) {
         return multiplier;
     }
-    let ja = super::force::ja::SPEED_SCALE * effects.speed_factor(now, false);
-    multiplier / ja * effects.speed_factor(now, true)
+    let ja = book.force.speed.scale * effects.speed_factor_with_rules(now, false, book);
+    multiplier / ja * effects.speed_factor_with_rules(now, true, book)
 }
 
 /// The lowest level among the powers a dispel could end running on a
@@ -1419,11 +1603,28 @@ pub fn weakest_buff(fighter: &Fighter, now: u64) -> Option<u8> {
     .min()
 }
 
-/// Supress Force (`all` false: first- and second-tier powers) or Force
-/// Breach (`all`: every one) on a fighter at `now`: speed, protect, valor,
-/// energy resistance, absorb end.
+/// Whether a dispel ends a running power of `level`. Force Breach (`all`)
+/// ends every level. Force Suppression ends levels up to
+/// `force_effects.dispel.supressed_rank`.
+pub fn dispel_ends(all: bool, level: u8) -> bool {
+    dispel_ends_with_rules(all, level, &rules::DEFAULTS)
+}
+
+/// [`dispel_ends`] reading a live [`rules::RuleBook`].
+pub fn dispel_ends_with_rules(all: bool, level: u8, book: &rules::RuleBook) -> bool {
+    all || level <= book.force_effects.dispel.supressed_rank
+}
+
+/// Supress Force (`all` false) or Force Breach (`all`) on a fighter at
+/// `now`: the speed, protect, valor, energy resistance and absorb powers
+/// that the dispel ends (`dispel_ends`) end.
 pub fn dispel(fighter: &mut Fighter, all: bool, now: u64) {
-    let ends = |level: u8| all || level <= 2;
+    dispel_with_rules(fighter, all, now, &rules::DEFAULTS);
+}
+
+/// [`dispel`] reading a live [`rules::RuleBook`].
+pub fn dispel_with_rules(fighter: &mut Fighter, all: bool, now: u64, book: &rules::RuleBook) {
+    let ends = |level: u8| dispel_ends_with_rules(all, level, book);
     let force = &mut fighter.force;
     for (until, level) in [
         (&mut force.speed_until, force.speed_level),
@@ -1436,7 +1637,7 @@ pub fn dispel(fighter: &mut Fighter, all: bool, now: u64) {
     }
     let effects = &mut fighter.effects;
     for (level, until) in [&mut effects.valor, &mut effects.resist] {
-        if *until > now && (all || *level <= 2) {
+        if *until > now && ends(*level) {
             *until = now;
         }
     }

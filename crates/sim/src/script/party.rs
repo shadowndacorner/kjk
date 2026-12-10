@@ -10,6 +10,10 @@ use crate::combat::Sheet;
 use crate::combat::sheet::Delivery;
 use crate::wire::{DecodeError, Reader, Writer};
 
+/// The scripts' `NPC_AISTYLE_MELEE_ATTACK`: a creature set to it attacks
+/// with its weapon and uses no talent (`k_ai_master`).
+pub const NPC_AISTYLE_MELEE_ATTACK: i32 = 2;
+
 /// The most followers beside the leader.
 pub const FOLLOWERS: usize = rules::progression::party::FOLLOWERS;
 
@@ -454,6 +458,8 @@ impl Party {
                     kept.sheet.encode(out);
                     kept.sheet.picks.encode(out);
                     kept.sheet.bar.encode(out);
+                    out.u8(kept.sheet.weapon_master_level);
+                    out.u8(kept.sheet.mastery);
                     out.u32(kept.hp as u32);
                     out.u32(kept.fp as u32);
                     out.u8(u8::from(kept.worn.is_some()));
@@ -525,10 +531,20 @@ impl Party {
                                 input,
                                 items,
                                 input.since(crate::since::save::FIX_FORCE_CYCLE),
+                                input.since(crate::since::save::AI_CHOICES),
+                                input.since(
+                                    crate::since::save::DISCORD_COMBAT_FORCE_RULES_2026_12_05,
+                                ),
                             )?;
                         }
                         if input.since(crate::since::save::FEAT_ACTION_BAR) {
                             sheet.bar = crate::combat::bar::Bar::decode(input)?;
+                        }
+                        if input.since(crate::since::save::FEAT_MISSING_FEATS) {
+                            sheet.weapon_master_level = input.u8()?;
+                        }
+                        if input.since(crate::since::save::DISCORD_COMBAT_FORCE_RULES_2026_12_05) {
+                            sheet.mastery = input.u8()?;
                         }
                         sheet
                     },

@@ -380,6 +380,10 @@ fn saveload() -> Gui {
                 kind: Kind::Label,
                 ..button("LBL_SCREENSHOT", [317, 90, 272, 200], b"")
             },
+            Control {
+                kind: Kind::Label,
+                ..button("LBL_TIMEPLAYED", [317, 296, 272, 20], b"")
+            },
             linked("BTN_DELETE", 10, 410, -1, -1),
             linked("BTN_SAVELOAD", 11, 410, -1, -1),
             linked("BTN_BACK", 12, 410, -1, -1),
@@ -596,6 +600,50 @@ fn named(stack: &mut Stack) -> (&'static str, String) {
         stack.top().map_or("", |id| id.0),
         String::from_utf8_lossy(&name).into_owned(),
     )
+}
+
+/// A save made after a console command changed the game says "Cheats used"
+/// on the Load Game, Save Game and Solo screens, and no other save does.
+pub(super) fn save_cheats() -> Vec<Check> {
+    let mut assets = Fake::new();
+    assets.layouts.insert("saveload", saveload());
+    let mut vm = saves_vm();
+    vm.saves[0].cheats = true;
+    // Each screen's label on its first row, then on the row under it.
+    let shown = |stack: &Stack| {
+        stack
+            .state_of("LBL_TIMEPLAYED", &vm)
+            .map(|state| (!state.hidden).then(|| state.text.unwrap_or_else(Vec::new)))
+    };
+    // The Solo screen's first key takes the focus to its list.
+    let mut told = |screen: &str, moves: &[Key]| {
+        let mut stack = opened(screen, &mut assets, &vm);
+        let first = shown(&stack);
+        stack.step(&mut assets, &vm, &keys(moves));
+        [first, shown(&stack)]
+    };
+    let used = Some(Some(crate::strings::bytes(crate::strings::CHEATS_USED)));
+    // Saving and on the Solo screen, the list's first row is a new save or
+    // a new game.
+    let down = [Key::Down];
+    let got = [
+        told("load", &down),
+        told("save", &down),
+        told("solo", &[Key::Up, Key::Down]),
+    ];
+    let want = [
+        [used.clone(), Some(None)],
+        [Some(None), used.clone()],
+        [Some(None), used],
+    ];
+    vec![check(
+        "save_cheats",
+        expect(
+            &format!("the label on two rows of load, save, solo: {got:?}"),
+            got == want,
+        )
+        .map(|()| "Cheats used on the marked save alone".into()),
+    )]
 }
 
 /// A save is chosen as the cursor comes to it, so a pad's A on it loads,
@@ -1341,6 +1389,7 @@ pub(super) fn key_rebinding() -> Vec<Check> {
             row("use", "Use", "KeyE", &[]),
         ],
         pad_keys: vec![
+            row("modifier", "Chord modifier", "LeftTrigger", &[]),
             row("report", "Report a bug", "", &[]),
             row("jump", "Jump", "South", &[]),
             row("crouch", "Crouch", "East", &["leave_talk"]),
@@ -1353,6 +1402,8 @@ pub(super) fn key_rebinding() -> Vec<Check> {
             ("West", "X"),
             ("North", "Y"),
             ("LeftTrigger", "LB"),
+            ("LeftTrigger2", "LT"),
+            ("Start", "Menu"),
         ]
         .map(|(button, name)| (button.to_string(), name.to_string()))
         .to_vec(),
@@ -1362,6 +1413,14 @@ pub(super) fn key_rebinding() -> Vec<Check> {
     let pad = |button: &str| UiInput {
         raw: vec![format!("{}{button}", crate::screens::key_mapping::PAD_RAW)],
         keys: vec![Key::Activate],
+        ..keys(&[])
+    };
+    let released = |button: &str| UiInput {
+        raw: vec![format!(
+            "{}{}{button}",
+            crate::screens::key_mapping::RELEASED_RAW,
+            crate::screens::key_mapping::PAD_RAW
+        )],
         ..keys(&[])
     };
     let on = |stack: &Stack, screen: &str| stack.top().map(|id| id.0) == Some(screen);
@@ -1385,8 +1444,12 @@ pub(super) fn key_rebinding() -> Vec<Check> {
                 .collect()
         })
         .unwrap_or_else(Vec::new);
-    // The tab's button keeps the focus; a row is chosen on the list.
+    // The tab's button keeps the focus; row 0 is the chord modifier.
     press(&mut page, &mut assets, &vm, "LST_EventList");
+    let mod_set = page.step(&mut assets, &vm, &pad("LeftTrigger2")).intents;
+    let mod_closed = on(&page, "options_keymap");
+    // Step down to Jump (row 1).
+    page.step(&mut assets, &vm, &keys(&[Key::Down, Key::Activate]));
     let chorded = page.step(&mut assets, &vm, &pad("LB+South")).intents;
     let chord_closed = on(&page, "options_keymap");
     page.step(&mut assets, &vm, &keys(&[Key::Activate]));
@@ -1399,6 +1462,24 @@ pub(super) fn key_rebinding() -> Vec<Check> {
     let swapped = page.step(&mut assets, &vm, &pad("West")).intents;
     page.step(&mut assets, &vm, &keys(&[Key::Down, Key::Activate]));
     let shared = page.step(&mut assets, &vm, &pad("North")).intents;
+    // The modifier (LB here) waits. Holding it and pressing A binds LB+A
+    // across two frames. Holding it and pressing Menu binds LB+Menu instead
+    // of cancelling. Letting it go alone binds LB alone. Any other button,
+    // LT among them, binds alone as soon as it is pressed.
+    page.step(&mut assets, &vm, &keys(&[Key::Activate]));
+    let lb_wait = page.step(&mut assets, &vm, &pad("LeftTrigger")).intents;
+    let lb_chord = page.step(&mut assets, &vm, &pad("South")).intents;
+    let lb_chord_closed = on(&page, "options_keymap");
+    page.step(&mut assets, &vm, &keys(&[Key::Activate]));
+    page.step(&mut assets, &vm, &pad("LeftTrigger"));
+    let lb_alone = page
+        .step(&mut assets, &vm, &released("LeftTrigger"))
+        .intents;
+    page.step(&mut assets, &vm, &keys(&[Key::Activate]));
+    page.step(&mut assets, &vm, &pad("LeftTrigger"));
+    let lb_start = page.step(&mut assets, &vm, &pad("Start")).intents;
+    page.step(&mut assets, &vm, &keys(&[Key::Activate]));
+    let lt_alone = page.step(&mut assets, &vm, &pad("LeftTrigger2")).intents;
     page.step(&mut assets, &vm, &keys(&[Key::Activate]));
     let cancelled = page.step(&mut assets, &vm, &pad("Start")).intents;
     let cancel_closed = on(&page, "options_keymap");
@@ -1407,11 +1488,13 @@ pub(super) fn key_rebinding() -> Vec<Check> {
     press(&mut page, &mut assets, &vm, "LST_EventList");
     let ignored = page.step(&mut assets, &vm, &pad("South")).intents;
     let still_open = on(&page, "key_entry");
+    let shown_lt_chord = crate::screens::key_mapping::chord_name("LeftTrigger2+South", &vm);
     let setting = |key: &str, value: &str| Intent::Setting(key.into(), value.into());
     vec![check("key_rebinding", {
         expect(
             &format!("the pad's tab as its own buttons, the unbound last: {rows:?}"),
             rows == [
+                ("Chord modifier".into(), Some("kjkpad_xbox_lefttrigger".into())),
                 ("Jump".into(), Some("kjkpad_xbox_south".into())),
                 ("Crouch".into(), Some("kjkpad_xbox_east".into())),
                 ("Use".into(), Some("kjkpad_xbox_west".into())),
@@ -1419,6 +1502,12 @@ pub(super) fn key_rebinding() -> Vec<Check> {
                 ("Report a bug".into(), Some("-".into())),
             ],
         )
+        .and_then(|()| {
+            expect(
+                &format!("modifier changed to LT: {mod_set:?} {mod_closed}"),
+                mod_set == vec![setting("pad.modifier", "LeftTrigger2")] && mod_closed,
+            )
+        })
         .and_then(|()| {
             expect(
                 &format!("an LB chord taken: {chorded:?} {chord_closed}"),
@@ -1448,6 +1537,20 @@ pub(super) fn key_rebinding() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
+                &format!(
+                    "LB chord, LB alone, LB+Menu, LT at once, name: wait {lb_wait:?}, chord {lb_chord:?} {lb_chord_closed}, alone {lb_alone:?}, start {lb_start:?}, LT {lt_alone:?}, shown {shown_lt_chord:?}"
+                ),
+                lb_wait.is_empty()
+                    && lb_chord == vec![setting("pad.crouch", "LB+South")]
+                    && lb_chord_closed
+                    && lb_alone == vec![setting("pad.crouch", "LeftTrigger")]
+                    && lb_start == vec![setting("pad.crouch", "LB+Start")]
+                    && lt_alone == vec![setting("pad.crouch", "LeftTrigger2")]
+                    && shown_lt_chord == "LT+A",
+            )
+        })
+        .and_then(|()| {
+            expect(
                 &format!("Menu cancels: {cancelled:?} {cancel_closed}"),
                 cancelled.is_empty() && cancel_closed,
             )
@@ -1465,7 +1568,7 @@ pub(super) fn key_rebinding() -> Vec<Check> {
             )
         })
         .map(|()| {
-            "pad tab, chord, named clash, swap, shared, cancel, default, devices apart".into()
+            "pad tab, modifier, LB/LT chords, named clash, swap, shared, cancel, default, devices apart".into()
         })
     })]
 }
@@ -1920,7 +2023,7 @@ pub(super) fn options() -> Vec<Check> {
             slid == vec![Intent::Setting("mouse.sensitivity".into(), "0.55".into())],
         )
         .and_then(|()| expect("the slider's thumb drawn", thumb_drawn))
-        .and_then(|()| expect("what is not built yet is greyed", greyed))
+        .and_then(|()| expect("the level-up box stays greyed", greyed))
         .and_then(|()| {
             expect(
                 &format!("the camera inverted: {inverted:?}"),
@@ -1951,14 +2054,30 @@ pub(super) fn options() -> Vec<Check> {
                     && main.top().is_none(),
             )
         })
-        .map(|()| "sliders, check boxes, greyed, stepped choices, keys, Debug".into())
+        .map(|()| "sliders, check boxes, the console, stepped choices, keys, Debug".into())
     })]
 }
 
-/// The sound sliders, the advanced graphics page's stepped anti-aliasing
-/// and its Cancel, and the screen resolution's list. A row of that list is
-/// chosen by a click or by activating it, never by the pointer passing over
-/// it on its way to OK.
+/// The sound sliders step by a twentieth. The graphics menu
+/// (`screens::graphics`) has its three tabs, which the bumpers change too,
+/// with the rows of each. The anti-aliasing is two rows: each value of
+/// `display.msaa` is one method and one upscaling tier, and back again. A
+/// step of the method passes the methods this machine does not offer and
+/// keeps the tier between TAA, FSR and DLSS. DLSS has no Native tier, so
+/// TAA or FSR at Native comes back at Native after DLSS left at Quality.
+/// After FSR failed, the row's value says so, and the description says
+/// what draws instead. A locked row
+/// says "(locked)" after its name, changes nothing, and its description
+/// first says why. The
+/// window's mode and size change only when Apply is pressed. Apply shows
+/// on every tab, greyed while no change waits. A change waits through a
+/// change of tab. A slider steps its setting and lights its
+/// squares from its normal value. Defaults resets the open tab. The
+/// ray-traced rows show only on a card that traces rays. From the main
+/// menu the menu is the page, and its view button is greyed. During play on
+/// a wide window it is the datapad, docked to the left with the world
+/// beside it. On a 4:3 window it is the page during play too. The flow
+/// between them is `graphics_flow`'s.
 pub(super) fn display_options() -> Vec<Check> {
     use crate::vm::DisplayChoice;
     let mut assets = Fake::new();
@@ -1974,291 +2093,1918 @@ pub(super) fn display_options() -> Vec<Check> {
             ],
         ),
     );
-    assets.layouts.insert(
-        "optgraphicsadv",
-        root(
-            640,
-            480,
-            vec![
-                linked("BTN_ANTIALIAS", 0, 100, -1, -1),
-                linked("BTN_ANTIALIASLEFT", 1, 140, -1, -1),
-                check_box("CB_VSYNC", 2, 180),
-                linked("BTN_CANCEL", 3, 400, -1, -1),
-                linked("BTN_ANISOTROPY", 4, 220, -1, -1),
-                linked("BTN_TEXQUAL", 5, 260, -1, -1),
-                linked("BTN_TEXQUALLEFT", 6, 300, -1, -1),
-            ],
-        ),
-    );
-    assets.layouts.insert(
-        "optgraphics",
-        root(
-            640,
-            480,
-            vec![
-                linked("BTN_RESOLUTION", 0, 100, -1, -1),
-                check_box("CB_SHADOWS", 1, 140),
-                linked("BTN_BACK", 2, 400, -1, -1),
-            ],
-        ),
-    );
-    assets.layouts.insert("optresolution", {
-        let mut list = button("LB_RESOLUTIONS", [20, 60, 400, 300], b"");
-        list.kind = Kind::ListBox;
-        list.proto = Some(Box::new(button("PROTOITEM", [20, 60, 400, 30], b"")));
-        root(
-            640,
-            480,
-            vec![
-                list,
-                linked("BTN_OK", 1, 400, -1, -1),
-                linked("BTN_CANCEL", 2, 440, -1, -1),
-            ],
-        )
-    });
+    let loud = settings_vm(&[("sound.music", "1.00")]);
+    let mut sound = opened("options_sound", &mut assets, &loud);
+    let quieter = sound.step(&mut assets, &loud, &keys(&[Key::Left])).intents;
+    let graphics_assets = || {
+        let mut assets = Fake::new();
+        assets
+            .layouts
+            .insert("kjk:graphics_page", graphics_layout());
+        assets
+            .layouts
+            .insert("kjk:graphics_datapad", graphics_layout());
+        assets
+    };
     let setting = |key: &str, value: &str| (key.to_string(), value.to_string());
-    let choice = |mode: &str, size: &str| DisplayChoice {
+    let choice = |mode: &str, size: &str, current: bool| DisplayChoice {
         mode: mode.into(),
         size: size.into(),
         label: format!("{mode} {size}"),
-        current: size == "1280x720",
+        current,
     };
-    let vm = ViewModel {
-        settings: [
-            setting("sound.music", "1.00"),
-            setting("display.msaa", "4"),
-            setting("display.vsync", "true"),
-        ]
-        .into_iter()
-        .collect(),
+    let offered =
+        |values: &[&str]| -> Vec<String> { values.iter().map(|value| value.to_string()).collect() };
+    let taa_only = offered(&[
+        "1",
+        "2",
+        "4",
+        "taa",
+        "taa_quality",
+        "taa_balanced",
+        "taa_performance",
+        "taa_ultra_performance",
+    ]);
+    let vm_with = |pairs: &[(&str, &str)]| ViewModel {
+        settings: pairs
+            .iter()
+            .map(|(key, value)| setting(key, value))
+            .collect(),
         displays: vec![
-            choice("window", "1920x1080"),
-            choice("window", "1280x720"),
-            choice("borderless", ""),
+            choice("window", "1280x720", true),
+            choice("window", "1920x1080", false),
+            choice("borderless", "", false),
         ],
-        // A machine without DLSS.
-        antialias: [
+        antialias: taa_only.clone(),
+        ..ViewModel::default()
+    };
+    let words = |stack: &Stack, vm: &ViewModel, tag: &str| {
+        stack.text_of(tag, vm).map_or_else(String::new, |text| {
+            String::from_utf8_lossy(&text).into_owned()
+        })
+    };
+    // The menu on `vm`, its tab `tab` open, the focus on row `row`. A
+    // pressed tab keeps the focus, and Down takes it to the first row.
+    let at_row = |vm: &ViewModel, tab: usize, row: usize| {
+        let mut assets = graphics_assets();
+        let mut menu = opened("options_graphics", &mut assets, vm);
+        if tab > 0 {
+            press(&mut menu, &mut assets, vm, &format!("BTN_TAB{tab}"));
+            menu.step(&mut assets, vm, &keys(&[Key::Down]));
+        }
+        for _ in 0..row {
+            menu.step(&mut assets, vm, &keys(&[Key::Down]));
+        }
+        (menu, assets)
+    };
+    let stepped = |vm: &ViewModel, tab: usize, row: usize, key: Key| {
+        let (mut menu, mut assets) = at_row(vm, tab, row);
+        settings_of(&menu.step(&mut assets, vm, &keys(&[key])).intents)
+    };
+
+    let plain = vm_with(&[]);
+    let (menu, _) = at_row(&plain, 0, 0);
+    let display_rows: Vec<String> = (0..6)
+        .map(|row| words(&menu, &plain, &format!("LBL_NAME{row}")))
+        .collect();
+    let tabs: Vec<String> = (0..3)
+        .map(|tab| words(&menu, &plain, &format!("BTN_TAB{tab}")))
+        .collect();
+    let (mut bumped, mut bumped_assets) = at_row(&plain, 0, 0);
+    bumped.step(&mut bumped_assets, &plain, &keys(&[Key::NextTab]));
+    let bumped_to = words(&bumped, &plain, "LBL_NAME0");
+
+    let antialias = crate::antialias::round_trip_faults();
+    let four = vm_with(&[("display.msaa", "4")]);
+    let balanced_first = || vm_with(&[("display.msaa", "taa_balanced")]);
+    let method_steps = [
+        stepped(&four, 1, 2, Key::Right),
+        stepped(&four, 1, 2, Key::Left),
+    ];
+    let (mut round, mut round_assets) = at_row(&balanced_first(), 1, 2);
+    let round_trip = [
+        settings_of(
+            &round
+                .step(&mut round_assets, &balanced_first(), &keys(&[Key::Left]))
+                .intents,
+        ),
+        settings_of(
+            &round
+                .step(&mut round_assets, &four, &keys(&[Key::Right]))
+                .intents,
+        ),
+    ];
+    let (tier_menu, _) = at_row(&four, 1, 3);
+    let tier_name = words(&tier_menu, &four, "LBL_SUB3");
+    let tier_why = words(&tier_menu, &four, "LB_DESC");
+    let tier_locked = stepped(&four, 1, 3, Key::Right);
+    let balanced = vm_with(&[("display.msaa", "taa_balanced")]);
+    let past_unoffered = stepped(&balanced, 1, 2, Key::Right);
+    let tier_on = stepped(&balanced, 1, 3, Key::Right);
+    let with_dlss = ViewModel {
+        antialias: offered(&["1", "taa", "taa_balanced", "dlss_quality", "dlss_balanced"]),
+        ..balanced.clone()
+    };
+    let to_dlss = stepped(&with_dlss, 1, 2, Key::Right);
+    let all_tiers = |msaa: &str| ViewModel {
+        antialias: offered(&[
             "1",
-            "2",
-            "4",
             "taa",
             "taa_quality",
             "taa_balanced",
-            "taa_performance",
-            "taa_ultra_performance",
-        ]
-        .map(String::from)
-        .to_vec(),
-        ..ViewModel::default()
+            "fsr_native",
+            "fsr_quality",
+            "fsr_balanced",
+            "dlaa",
+            "dlss_quality",
+            "dlss_balanced",
+        ]),
+        ..vm_with(&[("display.msaa", msaa)])
     };
-    let mut sound = opened("options_sound", &mut assets, &vm);
-    let quieter = sound.step(&mut assets, &vm, &keys(&[Key::Left])).intents;
-    let mut advanced = opened("options_graphics_advanced", &mut assets, &vm);
-    let shown = advanced
-        .text_of("BTN_ANTIALIAS", &vm)
-        .map(|text| String::from_utf8_lossy(&text).into_owned());
-    let on = press(&mut advanced, &mut assets, &vm, "BTN_ANTIALIAS");
-    let back = press(&mut advanced, &mut assets, &vm, "BTN_ANTIALIASLEFT");
-    let temporal = ViewModel {
-        settings: [setting("display.msaa", "taa")].into_iter().collect(),
-        ..vm.clone()
+    let (mut native, mut native_assets) = at_row(&all_tiers("taa"), 1, 2);
+    let mut through_dlss = Vec::new();
+    for (now, pressed) in [
+        ("taa", vec![Key::Right]),
+        ("fsr_native", vec![Key::Right]),
+        ("dlaa", vec![Key::Right]),
+        ("dlss_quality", vec![Key::Left]),
+        ("dlaa", vec![Key::Left]),
+        ("fsr_native", vec![Key::Left]),
+        ("taa", vec![Key::Down, Key::Right, Key::Up]),
+        ("taa_quality", vec![Key::Right]),
+        ("fsr_quality", vec![Key::Right]),
+        ("dlaa", vec![Key::Right]),
+        ("dlss_quality", vec![Key::Down, Key::Right, Key::Up]),
+        ("dlss_balanced", vec![Key::Left]),
+        ("dlaa", vec![Key::Left]),
+        ("fsr_balanced", vec![Key::Left]),
+    ] {
+        let vm = all_tiers(now);
+        let intents: Vec<Intent> = (pressed.iter())
+            .flat_map(|key| native.step(&mut native_assets, &vm, &keys(&[*key])).intents)
+            .collect();
+        through_dlss.push(settings_of(&intents));
+    }
+    let fsr_words = |failed: bool| {
+        let vm = ViewModel {
+            fsr_failed: failed,
+            ..all_tiers("fsr_quality")
+        };
+        let (menu, _) = at_row(&vm, 1, 2);
+        (
+            words(&menu, &vm, "LBL_VAL2"),
+            words(&menu, &vm, "LBL_VAL3"),
+            words(&menu, &vm, "LB_DESC"),
+        )
     };
-    let to_upscaled = press(&mut advanced, &mut assets, &temporal, "BTN_ANTIALIAS");
-    let upscaled = ViewModel {
-        settings: [setting("display.msaa", "taa_quality")]
-            .into_iter()
-            .collect(),
-        ..vm.clone()
+    let (fsr_working, fsr_failed) = (fsr_words(false), fsr_words(true));
+
+    let classic = vm_with(&[("display.lighting", "classic")]);
+    let (locked, _) = at_row(&classic, 2, 0);
+    let locked_name = words(&locked, &classic, "LBL_NAME0");
+    let locked_why = words(&locked, &classic, "LB_DESC");
+    let locked_step = stepped(&classic, 2, 0, Key::Right);
+
+    let (mut display, mut display_assets) = at_row(&plain, 0, 0);
+    let staged = settings_of(
+        &display
+            .step(&mut display_assets, &plain, &keys(&[Key::Right]))
+            .intents,
+    );
+    let staged_shown = words(&display, &plain, "LBL_VAL0");
+    let apply_ready = display
+        .state_of("BTN_APPLY", &plain)
+        .is_some_and(|state| !state.disabled && !state.hidden);
+    let applied = press(&mut display, &mut display_assets, &plain, "BTN_APPLY");
+    let (quality, _) = at_row(&plain, 1, 0);
+    let apply_greyed = quality
+        .state_of("BTN_APPLY", &plain)
+        .is_some_and(|state| state.disabled && !state.hidden);
+    let (mut waiting, mut waiting_assets) = at_row(&plain, 0, 0);
+    waiting.step(&mut waiting_assets, &plain, &keys(&[Key::Right]));
+    press(&mut waiting, &mut waiting_assets, &plain, "BTN_TAB1");
+    let apply_lit = waiting
+        .state_of("BTN_APPLY", &plain)
+        .is_some_and(|state| !state.disabled && !state.hidden);
+    let applied_later = press(&mut waiting, &mut waiting_assets, &plain, "BTN_APPLY");
+
+    let gamma = stepped(&plain, 0, 4, Key::Right);
+    let (gamma_menu, _) = at_row(&plain, 0, 4);
+    let squares = gamma_menu
+        .state_of("SLI_ROW4", &plain)
+        .map(|state| (state.value, state.value_named("centre")));
+
+    let (mut reset_menu, mut reset_assets) = at_row(&plain, 1, 0);
+    let reset = press(&mut reset_menu, &mut reset_assets, &plain, "BTN_DEFAULT");
+
+    let count = |vm: &ViewModel| {
+        let (menu, _) = at_row(vm, 2, 0);
+        menu.state_of("LB_ROWBOX", vm)
+            .and_then(|state| state.value_named("count"))
     };
-    let upscaled_shown = advanced
-        .text_of("BTN_ANTIALIAS", &upscaled)
-        .map(|text| String::from_utf8_lossy(&text).into_owned());
-    let smallest = ViewModel {
-        settings: [setting("display.msaa", "taa_ultra_performance")]
-            .into_iter()
-            .collect(),
-        ..vm.clone()
-    };
-    let past_dlss = press(&mut advanced, &mut assets, &smallest, "BTN_ANTIALIAS");
-    let moved = ViewModel {
-        settings: [
-            setting("display.msaa", "1"),
-            setting("display.vsync", "false"),
-        ]
-        .into_iter()
-        .collect(),
-        ..vm.clone()
-    };
-    // Ambient Occlusion shows Off by default and steps on to On.
-    let occlusion_shown = advanced
-        .text_of("BTN_ANISOTROPY", &vm)
-        .map(|text| String::from_utf8_lossy(&text).into_owned());
-    let occlusion_on = press(&mut advanced, &mut assets, &vm, "BTN_ANISOTROPY");
-    // Anisotropic Filtering, in the Texture Quality row, shows 16x and its
-    // left arrow steps down to 8x.
-    let sharpest = ViewModel {
-        settings: [setting("display.anisotropy", "16")].into_iter().collect(),
-        ..vm.clone()
-    };
-    let anisotropy_shown = advanced
-        .text_of("BTN_TEXQUAL", &sharpest)
-        .map(|text| String::from_utf8_lossy(&text).into_owned());
-    let anisotropy_down = press(&mut advanced, &mut assets, &sharpest, "BTN_TEXQUALLEFT");
-    let cancelled = press(&mut advanced, &mut assets, &moved, "BTN_CANCEL");
-    let cancel_closed = advanced.top().is_none();
-    // Shadows at High steps on to Ultra only on a card that traces rays.
-    let high = ViewModel {
-        settings: [setting("display.shadows", "high")].into_iter().collect(),
-        ..vm.clone()
-    };
-    let traces = ViewModel {
+    let rays = ViewModel {
         ultra_shadows: true,
-        ..high.clone()
+        ..plain.clone()
     };
-    let mut graphics = opened("options_graphics", &mut assets, &high);
-    let no_ultra = press(&mut graphics, &mut assets, &high, "CB_SHADOWS");
-    let mut graphics = opened("options_graphics", &mut assets, &traces);
-    let to_ultra = press(&mut graphics, &mut assets, &traces, "CB_SHADOWS");
-    let mut resolution = opened("options_resolution", &mut assets, &vm);
-    let current = resolution
-        .state_of("LB_RESOLUTIONS", &vm)
-        .and_then(|state| state.list)
-        .and_then(|list| list.selected);
-    // The list opens on the window in use (row 1), as KOTOR 2's list keeps
-    // its selection: one row down is the last.
-    resolution.step(&mut assets, &vm, &keys(&[Key::Down]));
-    resolution.step(&mut assets, &vm, &keys(&[Key::Activate]));
-    let applied = press(&mut resolution, &mut assets, &vm, "BTN_OK");
-    let ok_closed = resolution.top().is_none();
-    // The pointer over the first row, then a click there, on a page opened
-    // anew: the row chosen after each.
-    let mut pointing = opened("options_resolution", &mut assets, &vm);
-    let over_first = UiInput {
-        pointer: Some([200.0, 75.0]),
-        moved: true,
-        window: (640.0, 480.0),
+    let rows_counted = (count(&plain), count(&rays));
+
+    let from_menu = (
+        menu.layouts().last().map(str::to_string),
+        menu.state_of("BTN_VIEW", &plain)
+            .map(|state| (state.disabled, state.text)),
+    );
+    let playing = ViewModel {
+        hud: Some(Default::default()),
+        ..plain.clone()
+    };
+    let window = |width: f32, height: f32| UiInput {
+        window: (width, height),
         ..keys(&[])
     };
-    let chosen = |stack: &Stack| {
-        stack
-            .state_of("LB_RESOLUTIONS", &vm)
-            .and_then(|state| state.list)
-            .and_then(|list| list.selected)
-    };
-    pointing.step(&mut assets, &vm, &over_first);
-    let passed_over = chosen(&pointing);
-    pointing.step(
-        &mut assets,
-        &vm,
-        &UiInput {
-            click: true,
-            ..over_first
-        },
+    let mut in_play = Stack::new(crate::screens::open);
+    let mut play_assets = graphics_assets();
+    in_play.open("options_in_game", &playing);
+    in_play.open("options_graphics", &playing);
+    in_play.step(&mut play_assets, &playing, &window(1920.0, 1080.0));
+    let wide = in_play.step(&mut play_assets, &playing, &window(1920.0, 1080.0));
+    let docked = (
+        in_play.layouts().last().map(str::to_string),
+        in_play.docked_width((1920.0, 1080.0)),
+        in_play.covers_world(),
+        // The black quads of a veil or of bars beside the frame, which the
+        // datapad leaves out so the world shows.
+        wide.layers.first().map(|layer| {
+            (layer.quads.iter())
+                .filter(|quad| quad.color[..3] == [0.0, 0.0, 0.0] && quad.color[3] > 0.0)
+                .count()
+        }),
     );
-    let clicked = chosen(&pointing);
+    in_play.step(&mut play_assets, &playing, &window(1440.0, 1080.0));
+    let narrow = (
+        in_play.layouts().last().map(str::to_string),
+        in_play
+            .state_of("BTN_VIEW", &playing)
+            .map(|state| state.disabled),
+    );
+
     vec![check("display_options", {
         expect(
-            &format!("the music down from full: {quieter:?}"),
-            quieter == vec![Intent::Setting("sound.music".into(), "0.95".into())],
+                &format!("the music down from full: {quieter:?}"),
+                quieter == vec![Intent::Setting("sound.music".into(), "0.95".into())],
+            )
+            .and_then(|()| {
+                expect(
+                    &format!("the three tabs: {tabs:?}"),
+                    tabs == ["Display", "Quality", "Lighting and Effects"],
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("the Display tab's rows: {display_rows:?}"),
+                    display_rows
+                        == [
+                            "Window Mode",
+                            "Resolution",
+                            "V-Sync",
+                            crate::strings::FRAME_LIMIT,
+                            "Gamma",
+                            crate::strings::OVERLAY_KEY,
+                        ],
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("a bumper opens the Quality tab: {bumped_to:?}"),
+                    bumped_to == "Graphics Preset",
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("each anti-aliasing value is a method and a tier and back: {antialias:?}"),
+                    antialias.is_empty()
+                        && (crate::antialias::VALUES.iter())
+                            .filter(|value| value.starts_with("fsr_"))
+                            .count()
+                            == 5,
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("4x steps on to TAA and back to 2x: {method_steps:?}"),
+                    method_steps
+                        == [
+                            vec![setting("display.msaa", "taa")],
+                            vec![setting("display.msaa", "2")],
+                        ],
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("TAA at Balanced, down to 4x and back up, is TAA at Balanced again: {round_trip:?}"),
+                    round_trip
+                        == [
+                            vec![setting("display.msaa", "4")],
+                            vec![setting("display.msaa", "taa_balanced")],
+                        ],
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!(
+                        "under 4x the tier is locked and says why: {tier_name:?} {tier_locked:?} {tier_why:?}"
+                    ),
+                    tier_name == "Upscaling Quality (locked)"
+                        && tier_locked.is_empty()
+                        && tier_why.starts_with(crate::strings::NEEDS_UPSCALER),
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!(
+                        "TAA steps past unoffered methods, and its tier steps on: {past_unoffered:?} {tier_on:?}"
+                    ),
+                    past_unoffered.is_empty()
+                        && tier_on == vec![setting("display.msaa", "taa_performance")],
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!(
+                        "TAA at Native goes to FSR at Native, which comes back at Native through DLSS, and a tier is kept between TAA, FSR and DLSS: {through_dlss:?}"
+                    ),
+                    through_dlss
+                        == [
+                            vec![setting("display.msaa", "fsr_native")],
+                            vec![setting("display.msaa", "dlaa")],
+                            vec![setting("display.msaa", "dlss_quality")],
+                            vec![setting("display.msaa", "dlaa")],
+                            vec![setting("display.msaa", "fsr_native")],
+                            vec![setting("display.msaa", "taa")],
+                            vec![setting("display.msaa", "taa_quality")],
+                            vec![setting("display.msaa", "fsr_quality")],
+                            vec![setting("display.msaa", "dlaa")],
+                            vec![setting("display.msaa", "dlss_quality")],
+                            vec![setting("display.msaa", "dlss_balanced")],
+                            vec![setting("display.msaa", "dlaa")],
+                            vec![setting("display.msaa", "fsr_balanced")],
+                            vec![setting("display.msaa", "taa_balanced")],
+                        ],
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("FSR at Quality, working and failed: {fsr_working:?} {fsr_failed:?}"),
+                    fsr_working.0 == "FSR"
+                        && fsr_working.1 == "Quality"
+                        && !fsr_working.2.contains("failed")
+                        && fsr_failed.0 == "FSR (failed)"
+                        && fsr_failed.1 == "Quality"
+                        && fsr_failed.2.starts_with(
+                            "FSR Quality failed, so the game draws with TAA Quality instead.",
+                        ),
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("TAA Balanced goes to DLSS Balanced: {to_dlss:?}"),
+                    to_dlss == vec![setting("display.msaa", "dlss_balanced")],
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!(
+                        "Classic lighting locks the tonemapper: {locked_name:?} {locked_step:?} {locked_why:?}"
+                    ),
+                    locked_name == "Tonemapper (locked)"
+                        && locked_step.is_empty()
+                        && locked_why.starts_with(crate::strings::NEEDS_ENHANCED),
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!(
+                        "the window mode waits for Apply: {staged:?} {staged_shown:?} {apply_ready} {applied:?}"
+                    ),
+                    staged.is_empty()
+                        && staged_shown == "Borderless"
+                        && apply_ready
+                        && applied
+                            == vec![
+                                Intent::Setting("display.size".into(), String::new()),
+                                Intent::Setting("display.mode".into(), "borderless".into()),
+                            ],
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!(
+                        "Apply shows greyed on another tab, and lit there while a change waits: {apply_greyed} {apply_lit} {applied_later:?}"
+                    ),
+                    apply_greyed && apply_lit && applied_later == applied,
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("Gamma's slider steps and lights from 100%: {gamma:?} {squares:?}"),
+                    gamma == vec![setting("display.gamma", "0.55")]
+                        && squares == Some((Some(0.5), Some(0.5))),
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("Defaults resets the open tab: {reset:?}"),
+                    reset
+                        == [Intent::Setting(
+                            "reset".into(),
+                            "options_graphics_quality".into(),
+                        )],
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("the ray-traced rows show on a card that traces rays: {rows_counted:?}"),
+                    rows_counted == (Some(13.0), Some(17.0)),
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("from the main menu it is the page, its view button greyed: {from_menu:?}"),
+                    from_menu
+                        == (
+                            Some("kjk:graphics_page".into()),
+                            Some((true, Some(crate::strings::bytes("View in Game")))),
+                        ),
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!(
+                        "during play it is the datapad, docked, the world shown and nothing under it drawn: {docked:?}"
+                    ),
+                    docked.0.as_deref() == Some("kjk:graphics_datapad")
+                        && docked.1.is_some()
+                        && !docked.2
+                        && docked.3 == Some(0),
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("on a 4:3 window it is the page, its view button greyed: {narrow:?}"),
+                    narrow == (Some("kjk:graphics_page".into()), Some(true)),
+                )
+            })
+            .map(|()| {
+                "tabs, anti-aliasing's two rows, locks, Apply, sliders, defaults, ray-traced rows, the datapad and the page"
+                    .into()
+            })
+    })]
+}
+
+/// The graphics menu's layout as the probes make it: its title, tabs, the
+/// rows' box, sixteen rows of a frame, a name, an indented name, two
+/// arrows, a value, a slider and a slider's value, the description and the
+/// four buttons, in an 800 by 600 frame.
+fn graphics_layout() -> Gui {
+    let label = |tag: &str, rect: [i32; 4]| Control {
+        kind: Kind::Label,
+        ..button(tag, rect, b"")
+    };
+    let mut controls = vec![
+        label("LBL_TITLE", [80, 20, 600, 30]),
+        button("BTN_TAB0", [80, 60, 190, 24], b""),
+        button("BTN_TAB1", [290, 60, 190, 24], b""),
+        button("BTN_TAB2", [500, 60, 190, 24], b""),
+        Control {
+            kind: Kind::Panel,
+            ..button("LB_ROWBOX", [80, 100, 600, 380], b"")
+        },
+    ];
+    for row in 0..17 {
+        let top = 104 + row * 22;
+        controls.extend([
+            button(&format!("BTN_ROW{row}"), [84, top, 590, 20], b""),
+            label(&format!("LBL_NAME{row}"), [88, top, 300, 20]),
+            label(&format!("LBL_SUB{row}"), [104, top, 284, 20]),
+            label(&format!("LBL_DEC{row}"), [400, top + 2, 12, 16]),
+            label(&format!("LBL_VAL{row}"), [414, top, 240, 20]),
+            label(&format!("SLI_ROW{row}"), [420, top, 228, 20]),
+            label(&format!("LBL_SVAL{row}"), [414, top, 240, 20]),
+            label(&format!("LBL_INC{row}"), [656, top + 2, 12, 16]),
+        ]);
+    }
+    controls.extend([
+        Control {
+            kind: Kind::ListBox,
+            ..button("LB_DESC", [80, 490, 600, 60], b"")
+        },
+        button("BTN_BACK", [80, 560, 140, 30], b""),
+        button("BTN_DEFAULT", [230, 560, 140, 30], b""),
+        button("BTN_APPLY", [380, 560, 140, 30], b""),
+        button("BTN_QUIT", [540, 560, 140, 30], b""),
+        button("BTN_VIEW", [540, 20, 140, 30], b""),
+    ]);
+    root(800, 600, controls)
+}
+
+/// `graphics_layout` with the rows as narrow as on KOTOR's options page
+/// (`data/ui/layouts/graphics_page.toml`): the rows' box at the left,
+/// 312 wide, and the description's box beside it.
+fn graphics_narrow_layout() -> Gui {
+    let mut gui = graphics_layout();
+    for control in &mut gui.controls {
+        let rect = &mut control.extent;
+        let tag = control.tag.trim_end_matches(|c: char| c.is_ascii_digit());
+        let (left, width) = match tag {
+            "LB_ROWBOX" => (80, 312),
+            "BTN_ROW" => (86, 302),
+            "LBL_NAME" => (88, 160),
+            "LBL_SUB" => (103, 145),
+            "LBL_DEC" => (252, 12),
+            "LBL_VAL" | "LBL_SVAL" => (266, 104),
+            "SLI_ROW" => (269, 98),
+            "LBL_INC" => (370, 12),
+            "LB_DESC" => {
+                *rect = Rect {
+                    left: 400,
+                    top: 100,
+                    width: 320,
+                    height: 380,
+                };
+                continue;
+            }
+            _ => continue,
+        };
+        rect.left = left;
+        rect.width = width;
+    }
+    gui
+}
+
+/// The flow of the graphics menu during play, as decided on 6 December
+/// 2026 (`screens::graphics`), on a 1920 by 1080 window:
+/// - Graphics on the options page opens the datapad with its move: the
+///   options page fades out over it, it slides in and its screen powers on.
+/// - Fullscreen shows the page at once, and Graphics then opens the page
+///   at once for the rest of the visit. Back on the page returns at once.
+/// - View in Game brings the datapad back with its move, the page fading
+///   out over it, and Graphics then opens the datapad again.
+/// - Back to Menu plays the move back to the options page, which fades in.
+/// - Quit plays the move to play: the camera moves back and the HUD fades
+///   in, and every screen closes at the end.
+/// - Close on the options page, and Quit, forget the choice of the page.
+/// - A key pressed during a move is handled once it ends, one a frame.
+/// - The pad's Menu quits from the datapad, and its X shows the page.
+/// - The pad's hint for B says Back to Menu on the datapad and Back on the
+///   page, as the button does.
+/// - From the main menu, and on a 4:3 window, the page opens with no move.
+/// - The setting the choice used to be saved in changes nothing.
+pub(super) fn graphics_flow() -> Vec<Check> {
+    use crate::motion::Move;
+    use crate::screen::Frame;
+    let mut assets = Fake::new();
+    assets
+        .layouts
+        .insert("kjk:graphics_page", graphics_layout());
+    assets
+        .layouts
+        .insert("kjk:graphics_datapad", graphics_layout());
+    let mut options = options_in_game();
+    options.controls.push(linked("BTN_GRAPHICS", 7, 280, 3, 10));
+    assets.layouts.insert("optionsingame", options);
+    let playing = ViewModel {
+        hud: Some(Default::default()),
+        ..ViewModel::default()
+    };
+    let wide = |pressed: &[Key]| UiInput {
+        window: (1920.0, 1080.0),
+        ..keys(pressed)
+    };
+    let top_layout_and_move = |stack: &Stack| {
+        (
+            stack.top().map(|screen| screen.0),
+            stack.layouts().last().map(str::to_string),
+            stack.motion().map(|motion| motion.kind),
+        )
+    };
+    const PAGE: &str = "kjk:graphics_page";
+    const DATAPAD: &str = "kjk:graphics_datapad";
+    let at_rest = |top: &'static str, layout: &str| (Some(top), Some(layout.to_string()), None);
+    let moving = |layout: &str, kind: Move| {
+        (
+            Some("options_graphics"),
+            Some(layout.to_string()),
+            Some(kind),
+        )
+    };
+    let options_page = (
+        Some("options_in_game"),
+        Some("optionsingame".to_string()),
+        None,
+    );
+    let arrive = Move::Arrive { from_page: false };
+    let from_page = Move::Arrive { from_page: true };
+    let mut stack = Stack::new(crate::screens::open);
+    let mut step = |stack: &mut Stack, pressed: &[Key]| -> Frame {
+        stack.step(&mut assets, &playing, &wide(pressed))
+    };
+    let last_of_quiet_seconds =
+        |stack: &mut Stack, step: &mut dyn FnMut(&mut Stack, &[Key]) -> Frame, seconds: f32| {
+            let mut last = step(stack, &[]);
+            for _ in 1..(seconds / 0.016).ceil() as usize {
+                last = step(stack, &[]);
+            }
+            last
+        };
+    let press =
+        |stack: &mut Stack, step: &mut dyn FnMut(&mut Stack, &[Key]) -> Frame, tag: &str| {
+            stack.press(tag);
+            step(stack, &[])
+        };
+
+    stack.open("options_in_game", &playing);
+    step(&mut stack, &[]);
+    let opened = press(&mut stack, &mut step, "BTN_GRAPHICS");
+    let opening = (
+        top_layout_and_move(&stack),
+        opened.over.is_some(),
+        stack.motion(),
+    );
+    last_of_quiet_seconds(&mut stack, &mut step, 0.2);
+    let sliding = stack.motion();
+    let arrived_frame = last_of_quiet_seconds(&mut stack, &mut step, 0.4);
+    let arrived = (top_layout_and_move(&stack), arrived_frame.over.is_some());
+
+    press(&mut stack, &mut step, "BTN_VIEW");
+    let fullscreen = (
+        top_layout_and_move(&stack),
+        stack.visit().page("options_graphics"),
+    );
+    press(&mut stack, &mut step, "BTN_BACK");
+    let back_at_once = top_layout_and_move(&stack);
+    press(&mut stack, &mut step, "BTN_GRAPHICS");
+    let page_again = top_layout_and_move(&stack);
+
+    let viewing_frame = press(&mut stack, &mut step, "BTN_VIEW");
+    let viewing = (
+        top_layout_and_move(&stack),
+        viewing_frame.over.is_some(),
+        stack.visit().page("options_graphics"),
+    );
+    let fading_frame = step(&mut stack, &[]);
+    let fading = (top_layout_and_move(&stack), fading_frame.over.is_some());
+    last_of_quiet_seconds(&mut stack, &mut step, 0.6);
+    let viewed = top_layout_and_move(&stack);
+
+    press(&mut stack, &mut step, "BTN_BACK");
+    let leaving = top_layout_and_move(&stack);
+    let fade_in = last_of_quiet_seconds(&mut stack, &mut step, 0.3);
+    let fading_in = (
+        fade_in.over.is_some(),
+        stack.motion().map(|motion| motion.page),
+    );
+    last_of_quiet_seconds(&mut stack, &mut step, 0.2);
+    let back_to_menu = top_layout_and_move(&stack);
+    press(&mut stack, &mut step, "BTN_GRAPHICS");
+    let datapad_again = top_layout_and_move(&stack);
+
+    // Keys during the move wait for its end: Down, then Back.
+    step(&mut stack, &[Key::Down]);
+    step(&mut stack, &[Key::Back]);
+    let waiting = top_layout_and_move(&stack);
+    for _ in 0..60 {
+        if stack.motion().is_none_or(|motion| motion.kind != arrive) {
+            break;
+        }
+        step(&mut stack, &[]);
+    }
+    // They are handled one a frame.
+    step(&mut stack, &[]);
+    let after_keys = (
+        top_layout_and_move(&stack),
+        stack.focused().map(str::to_string),
+    );
+    last_of_quiet_seconds(&mut stack, &mut step, 0.5);
+
+    press(&mut stack, &mut step, "BTN_GRAPHICS");
+    last_of_quiet_seconds(&mut stack, &mut step, 0.6);
+    let hints: Vec<(Vec<&str>, String)> = stack
+        .hints(&mut Fake::new(), &playing)
+        .into_iter()
+        .map(|hint| {
+            (
+                hint.buttons,
+                String::from_utf8_lossy(&hint.words).into_owned(),
+            )
+        })
+        .collect();
+    press(&mut stack, &mut step, "BTN_QUIT");
+    let quitting = top_layout_and_move(&stack);
+    last_of_quiet_seconds(&mut stack, &mut step, 0.3);
+    let panning = stack.motion().map(|motion| (motion.beside, motion.live()));
+    last_of_quiet_seconds(&mut stack, &mut step, 0.15);
+    let hud = stack.motion().map(|motion| motion.hud);
+    last_of_quiet_seconds(&mut stack, &mut step, 0.1);
+    let quit = (stack.is_open(), stack.visit().clone());
+
+    stack.open("options_in_game", &playing);
+    step(&mut stack, &[]);
+    press(&mut stack, &mut step, "BTN_GRAPHICS");
+    last_of_quiet_seconds(&mut stack, &mut step, 0.6);
+    press(&mut stack, &mut step, "BTN_VIEW");
+    press(&mut stack, &mut step, "BTN_BACK");
+    press(&mut stack, &mut step, "BTN_EXIT");
+    let closed = (stack.is_open(), stack.visit().clone());
+    stack.open("options_in_game", &playing);
+    step(&mut stack, &[]);
+    press(&mut stack, &mut step, "BTN_GRAPHICS");
+    let new_visit = top_layout_and_move(&stack);
+
+    let mut narrow = Stack::new(crate::screens::open);
+    narrow.open("options_in_game", &playing);
+    let four_three = UiInput {
+        window: (1440.0, 1080.0),
+        ..keys(&[])
+    };
+    narrow.step(&mut assets, &playing, &four_three);
+    narrow.press("BTN_GRAPHICS");
+    narrow.step(&mut assets, &playing, &four_three);
+    let on_four_three = top_layout_and_move(&narrow);
+    narrow.step(&mut assets, &playing, &wide(&[]));
+    let widened = top_layout_and_move(&narrow);
+    let widened_frame = narrow.step(&mut assets, &playing, &wide(&[]));
+    let widened_fading = (top_layout_and_move(&narrow), widened_frame.over.is_some());
+    let mut menu = Stack::new(crate::screens::open);
+    let on_menu = ViewModel::default();
+    menu.open("options_in_game", &on_menu);
+    menu.open("options_graphics", &on_menu);
+    menu.step(&mut assets, &on_menu, &wide(&[]));
+    let menu_hints = menu.hints(&mut assets, &on_menu);
+    let from_menu = (
+        top_layout_and_move(&menu),
+        menu_hints.iter().any(|hint| hint.buttons == ["West"]),
+        menu_hints
+            .iter()
+            .any(|hint| hint.buttons == ["East"] && hint.words == b"Back"),
+    );
+    let motion_faults = crate::motion::faults();
+
+    vec![check("graphics_flow", {
+        expect(
+            &format!("the move matches the flow page: {motion_faults:?}"),
+            motion_faults.is_empty(),
         )
         .and_then(|()| {
             expect(
-                &format!("anti-aliasing shows its choice: {shown:?}"),
-                shown.as_deref() == Some("Anti-Aliasing: 4x"),
+                &format!("Graphics opens the datapad with its move, the options page whole over it: {opening:?}"),
+                opening.0 == moving(DATAPAD, arrive)
+                    && opening.1
+                    && opening.2.is_some_and(|motion| motion.page == 1.0 && motion.out == 1.0),
             )
         })
         .and_then(|()| {
             expect(
-                &format!("4x steps on to TAA, back to 2x: {on:?} {back:?}"),
-                on == vec![Intent::Setting("display.msaa".into(), "taa".into())]
-                    && back == vec![Intent::Setting("display.msaa".into(), "2".into())],
+                &format!("at 200 ms the options page is gone and the datapad slides in: {sliding:?}"),
+                sliding.is_some_and(|motion| motion.page == 0.0 && motion.out > 0.0 && motion.out < 0.3),
             )
         })
         .and_then(|()| {
             expect(
-                &format!(
-                    "TAA steps on to TAA at Quality, which shows so: {to_upscaled:?} {upscaled_shown:?}"
-                ),
-                to_upscaled == vec![Intent::Setting("display.msaa".into(), "taa_quality".into())]
-                    && upscaled_shown.as_deref() == Some("TAA: Quality"),
+                &format!("after 540 ms the datapad stands still and nothing fades over it: {arrived:?}"),
+                arrived == (at_rest("options_graphics", DATAPAD), false),
             )
         })
         .and_then(|()| {
             expect(
-                &format!(
-                    "TAA at Ultra Performance steps on past DLSS, not offered, to off: {past_dlss:?}"
-                ),
-                past_dlss == vec![Intent::Setting("display.msaa".into(), "1".into())],
-            )
-        })
-        .and_then(|()| {
-            let shadows = |value: &str| vec![Intent::Setting("display.shadows".into(), value.into())];
-            expect(
-                &format!("High steps on to Ultra only where it is offered: {no_ultra:?} {to_ultra:?}"),
-                no_ultra == shadows("off") && to_ultra == shadows("ultra"),
+                &format!("Fullscreen shows the page at once and is remembered: {fullscreen:?}"),
+                fullscreen == (at_rest("options_graphics", PAGE), true),
             )
         })
         .and_then(|()| {
             expect(
-                &format!(
-                    "Ambient Occlusion shows Off and steps on to On: {occlusion_shown:?} {occlusion_on:?}"
-                ),
-                occlusion_shown.as_deref() == Some("Ambient Occlusion: Off")
-                    && occlusion_on
-                        == vec![Intent::Setting(
-                            "display.ambient_occlusion".into(),
-                            "on".into(),
-                        )],
+                &format!("Back on the page returns to the options page at once: {back_at_once:?}"),
+                back_at_once == options_page,
             )
         })
         .and_then(|()| {
             expect(
-                &format!(
-                    "Anisotropic Filtering shows 16x and steps down to 8x: {anisotropy_shown:?} {anisotropy_down:?}"
-                ),
-                anisotropy_shown.as_deref() == Some("Anisotropic Filtering: 16x")
-                    && anisotropy_down
-                        == vec![Intent::Setting("display.anisotropy".into(), "8".into())],
+                &format!("Graphics then opens the page at once: {page_again:?}"),
+                page_again == at_rest("options_graphics", PAGE),
             )
         })
         .and_then(|()| {
             expect(
-                &format!("Cancel puts the page back and closes: {cancelled:?}"),
-                cancelled
-                    == vec![
-                        Intent::Setting("display.msaa".into(), "4".into()),
-                        Intent::Setting("display.vsync".into(), "true".into()),
-                    ]
-                    && cancel_closed,
+                &format!("View in Game keeps the page for one frame as its move starts, and forgets the page: {viewing:?}"),
+                viewing == (moving(PAGE, from_page), false, false),
             )
         })
         .and_then(|()| {
             expect(
-                &format!("the window in use is chosen: {current:?}"),
-                current == Some(1),
+                &format!("the datapad then arrives with the page fading over it: {fading:?}"),
+                fading == (moving(DATAPAD, from_page), true),
             )
         })
         .and_then(|()| {
             expect(
-                &format!("a row chosen, OK shows it and closes: {applied:?}"),
-                applied
-                    == vec![
-                        Intent::Setting("display.size".into(), String::new()),
-                        Intent::Setting("display.mode".into(), "borderless".into()),
-                    ]
-                    && ok_closed,
+                &format!("and stands still once it has arrived: {viewed:?}"),
+                viewed == at_rest("options_graphics", DATAPAD),
             )
         })
         .and_then(|()| {
             expect(
-                &format!(
-                    "the pointer passing over a row leaves the choice, a click chooses it: {passed_over:?} {clicked:?}"
-                ),
-                passed_over == Some(1) && clicked == Some(0),
+                &format!("Back to Menu plays the move back: {leaving:?}"),
+                leaving == moving(DATAPAD, Move::ToMenu),
             )
         })
-        .map(|()| "volumes, anti-aliasing, shadows, ambient occlusion, cancel, resolution".into())
+        .and_then(|()| {
+            expect(
+                &format!("with the options page fading in over the datapad after 250 ms: {fading_in:?}"),
+                fading_in.0 && fading_in.1.is_some_and(|page| page > 0.0 && page < 1.0),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("and the options page alone after 410 ms: {back_to_menu:?}"),
+                back_to_menu == options_page,
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Graphics then opens the datapad again: {datapad_again:?}"),
+                datapad_again == moving(DATAPAD, arrive),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("keys pressed during the move wait: {waiting:?}"),
+                waiting == moving(DATAPAD, arrive),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("and are handled at its end, Down moving the focus and Back starting the way back: {after_keys:?}"),
+                after_keys == (moving(DATAPAD, Move::ToMenu), Some("BTN_ROW1".into())),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("on the datapad the pad's X shows the page, its Menu quits and its B is Back to Menu: {hints:?}"),
+                hints.contains(&(vec!["West"], "Fullscreen".into()))
+                    && hints.contains(&(vec!["Start"], "Quit".into()))
+                    && hints.contains(&(vec!["East"], "Back to Menu".into())),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Quit plays the move to play: {quitting:?}"),
+                quitting == moving(DATAPAD, Move::ToPlay),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the camera moves back while the datapad leaves: {panning:?}"),
+                panning.is_some_and(|(beside, live)| beside > 0.0 && beside < 1.0 && live),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the HUD fades in near the end: {hud:?}"),
+                hud.is_some_and(|hud| hud > 0.0 && hud < 1.0),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("every screen closes at its end: {quit:?}"),
+                quit == (false, crate::screen::Visit::default()),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Close on the options page forgets the page: {closed:?}"),
+                closed == (false, crate::screen::Visit::default()),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("so the next visit starts with the datapad: {new_visit:?}"),
+                new_visit == moving(DATAPAD, arrive),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("on a 4:3 window Graphics opens the page with no move: {on_four_three:?}"),
+                on_four_three == at_rest("options_graphics", PAGE),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the window widened, the page stays for one frame as the datapad's move starts: {widened:?}"),
+                widened == moving(PAGE, Move::Arrive { from_page: true }),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the datapad then arrives with the page fading over it: {widened_fading:?}"),
+                widened_fading == (moving(DATAPAD, Move::Arrive { from_page: true }), true),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("from the main menu it is the page with no move, X shows nothing and B is Back: {from_menu:?}"),
+                from_menu == (at_rest("options_graphics", PAGE), false, true),
+            )
+        })
+        .map(|()| {
+            "the datapad's moves, Fullscreen, View in Game, Back to Menu, Back, Quit, Close, the visit's memory, keys during a move, the pad, 4:3 and the main menu"
+                .into()
+        })
     })]
+}
+
+/// The graphics menu opens on the tab it showed last, until the game
+/// closes, on a 1920 by 1080 window:
+/// - The Lighting and Effects tab chosen on the datapad shows again after
+///   Back to Menu and Graphics.
+/// - The pad's X keeps the tab and the focused row on the page, and again
+///   on the datapad.
+/// - Back on the page, then Graphics, shows the tab on the page.
+/// - Quit, then the options page and Graphics, shows the tab on the
+///   datapad.
+/// - From the main menu the page shows the tab too. The Quality tab chosen
+///   there shows on the datapad in play after every menu has closed.
+pub(super) fn graphics_keeps_tab() -> Vec<Check> {
+    let mut assets = Fake::new();
+    assets
+        .layouts
+        .insert("kjk:graphics_page", graphics_layout());
+    assets
+        .layouts
+        .insert("kjk:graphics_datapad", graphics_layout());
+    let mut options = options_in_game();
+    options.controls.push(linked("BTN_GRAPHICS", 7, 280, 3, 10));
+    assets.layouts.insert("optionsingame", options);
+    let playing = ViewModel {
+        hud: Some(Default::default()),
+        ..ViewModel::default()
+    };
+    let on_menu = ViewModel::default();
+    let wide = |pressed: &[Key]| UiInput {
+        window: (1920.0, 1080.0),
+        ..keys(pressed)
+    };
+    let mut stack = Stack::new(crate::screens::open);
+    let mut settle = |stack: &mut Stack, vm: &ViewModel, pressed: &[Key]| {
+        stack.step(&mut assets, vm, &wide(pressed));
+        for _ in 0..60 {
+            stack.step(&mut assets, vm, &wide(&[]));
+        }
+    };
+    let seen = |stack: &Stack, vm: &ViewModel| {
+        (
+            stack.layouts().last().map(str::to_string),
+            (0..3).find(|tab| {
+                stack
+                    .state_of(&format!("BTN_TAB{tab}"), vm)
+                    .is_some_and(|state| state.selected)
+            }),
+            stack.focused().map(str::to_string),
+        )
+    };
+    const PAGE: &str = "kjk:graphics_page";
+    const DATAPAD: &str = "kjk:graphics_datapad";
+    let shows = |layout: &str, tab: usize| (Some(layout.to_string()), Some(tab));
+    let layout_and_tab =
+        |seen: &(Option<String>, Option<usize>, Option<String>)| (seen.0.clone(), seen.1);
+
+    stack.open("options_in_game", &playing);
+    settle(&mut stack, &playing, &[]);
+    stack.press("BTN_GRAPHICS");
+    settle(&mut stack, &playing, &[]);
+    stack.press("BTN_TAB2");
+    settle(&mut stack, &playing, &[]);
+    stack.press("BTN_BACK");
+    settle(&mut stack, &playing, &[]);
+    stack.press("BTN_GRAPHICS");
+    settle(&mut stack, &playing, &[]);
+    let after_back_to_menu = seen(&stack, &playing);
+
+    settle(&mut stack, &playing, &[Key::Down]);
+    settle(&mut stack, &playing, &[Key::Primary]);
+    let fullscreen = seen(&stack, &playing);
+    settle(&mut stack, &playing, &[Key::Primary]);
+    let viewed_in_game = seen(&stack, &playing);
+
+    stack.press("BTN_VIEW");
+    settle(&mut stack, &playing, &[]);
+    stack.press("BTN_BACK");
+    settle(&mut stack, &playing, &[]);
+    stack.press("BTN_GRAPHICS");
+    settle(&mut stack, &playing, &[]);
+    let after_back = seen(&stack, &playing);
+
+    stack.press("BTN_VIEW");
+    settle(&mut stack, &playing, &[]);
+    stack.press("BTN_QUIT");
+    settle(&mut stack, &playing, &[]);
+    let quit = stack.is_open();
+    stack.open("options_in_game", &playing);
+    settle(&mut stack, &playing, &[]);
+    stack.press("BTN_GRAPHICS");
+    settle(&mut stack, &playing, &[]);
+    let after_quit = seen(&stack, &playing);
+    stack.clear();
+
+    stack.open("options_in_game", &on_menu);
+    stack.open("options_graphics", &on_menu);
+    settle(&mut stack, &on_menu, &[]);
+    let from_menu = seen(&stack, &on_menu);
+    stack.press("BTN_TAB1");
+    settle(&mut stack, &on_menu, &[]);
+    stack.clear();
+    stack.open("options_in_game", &playing);
+    settle(&mut stack, &playing, &[]);
+    stack.press("BTN_GRAPHICS");
+    settle(&mut stack, &playing, &[]);
+    let in_play_after_menu = seen(&stack, &playing);
+
+    vec![check("graphics_keeps_tab", {
+        expect(
+            &format!("Back to Menu, then Graphics, shows the tab on the datapad: {after_back_to_menu:?}"),
+            layout_and_tab(&after_back_to_menu) == shows(DATAPAD, 2),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("the pad's X shows the page with the tab and the focused row: {fullscreen:?}"),
+                fullscreen == (Some(PAGE.into()), Some(2), Some("BTN_ROW1".into())),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("and again brings the datapad back with both: {viewed_in_game:?}"),
+                viewed_in_game == (Some(DATAPAD.into()), Some(2), Some("BTN_ROW1".into())),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Back on the page, then Graphics, shows the tab on the page: {after_back:?}"),
+                layout_and_tab(&after_back) == shows(PAGE, 2),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Quit closes every screen, and Graphics then shows the tab: {quit} {after_quit:?}"),
+                !quit && layout_and_tab(&after_quit) == shows(DATAPAD, 2),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("from the main menu the page shows the tab: {from_menu:?}"),
+                layout_and_tab(&from_menu) == shows(PAGE, 2),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the tab chosen from the main menu shows in play: {in_play_after_menu:?}"),
+                layout_and_tab(&in_play_after_menu) == shows(DATAPAD, 1),
+            )
+        })
+        .map(|()| {
+            "the tab after Back to Menu, the pad's X both ways, Back, Quit and the main menu".into()
+        })
+    })]
+}
+
+/// The windows the datapad's probes lay it out in: 16:10, 1080p and 4K.
+const DATAPAD_WINDOWS: [(f32, f32); 3] = [(1280.0, 800.0), (1920.0, 1080.0), (3840.0, 2160.0)];
+
+/// The graphics menu's layout file `name` (`kjk:graphics_datapad` or
+/// `kjk:graphics_page`), each KOTOR part it copies a bare label.
+fn graphics_file_layout(name: &str) -> Result<Gui, String> {
+    use crate::layout_files::{Tokens, parse, standalone_gui, standalone_text};
+    let (file, text) = standalone_text(name).ok_or(format!("no layout file {name}"))??;
+    let tokens = Tokens::read()?;
+    let parsed = parse(&file, &text, &tokens)?;
+    let parts: Vec<(&str, &str)> = text
+        .lines()
+        .filter_map(|line| {
+            line.trim()
+                .strip_prefix("part = \"")?
+                .strip_suffix('"')?
+                .split_once(':')
+        })
+        .collect();
+    // KOTOR's list boxes stand in with a row and a scroll bar 12 wide.
+    let part = |tag: &str| match tag {
+        "LB_OPTIONS" | "LB_DESC" => Control {
+            kind: Kind::ListBox,
+            proto: Some(Box::new(Control {
+                kind: Kind::Label,
+                ..button("PROTOITEM", [0, 0, 10, 10], b"")
+            })),
+            scrollbar: Some(Box::new(Control {
+                kind: Kind::ScrollBar,
+                ..button("SCROLLBAR", [0, 0, 12, 10], b"")
+            })),
+            ..button(tag, [0, 0, 10, 10], b"")
+        },
+        _ => Control {
+            kind: Kind::Label,
+            ..button(tag, [0, 0, 10, 10], b"")
+        },
+    };
+    standalone_gui(&file, &parsed, &tokens, &mut |layout| {
+        Ok(root(
+            800,
+            600,
+            (parts.iter())
+                .filter(|(of, _)| *of == layout)
+                .map(|(_, tag)| part(tag))
+                .collect(),
+        ))
+    })
+}
+
+/// A press beside a row's arrow, 7 pixels past its drawn edge on a 1280 by
+/// 800 window, steps the row as the arrow does. On the first row of the
+/// Quality tab, at Custom, the press left of the minus arrow steps back to
+/// Ultra. The press right of the plus arrow does nothing, as Custom is the
+/// last value, where a press on the row would wrap to Classic.
+pub(super) fn graphics_arrow_reach() -> Vec<Check> {
+    let datapad = match graphics_file_layout("kjk:graphics_datapad") {
+        Ok(datapad) => datapad,
+        Err(why) => return vec![check("graphics_arrow_reach", Err(why))],
+    };
+    let window = (1280.0, 800.0);
+    let vm = ViewModel {
+        hud: Some(Default::default()),
+        ..settings_vm(&[("display.preset", "custom")])
+    };
+    let pressed = |plus: bool| {
+        let mut assets = Fake::new();
+        assets
+            .layouts
+            .insert("kjk:graphics_datapad", datapad.clone());
+        let input = UiInput {
+            window,
+            ..keys(&[])
+        };
+        let mut stack = Stack::new(crate::screens::open);
+        stack.mark_controls();
+        stack.open("options_graphics", &vm);
+        stack.press("BTN_TAB1");
+        stack.step(&mut assets, &vm, &input);
+        let frame = stack.step(&mut assets, &vm, &input);
+        let at = frame.layers.iter().find_map(|layer| {
+            let scale = window.1 / layer.size.1.max(1.0);
+            let tag = if plus { "LBL_INC0" } else { "LBL_DEC0" };
+            let [left, top, width, height] = layer.marks.iter().find(|mark| mark.tag == tag)?.rect;
+            let x = if plus {
+                (left + width) * scale + 7.0
+            } else {
+                left * scale - 7.0
+            };
+            Some([x, (top + height / 2.0) * scale])
+        })?;
+        let click = UiInput {
+            window,
+            pointer: Some(at),
+            moved: true,
+            click: true,
+            ..keys(&[])
+        };
+        Some(settings_of(&stack.step(&mut assets, &vm, &click).intents))
+    };
+    let (minus, plus) = (pressed(false), pressed(true));
+    vec![check(
+        "graphics_arrow_reach",
+        expect(
+            &format!("beside the minus arrow steps back: {minus:?}"),
+            minus == Some(vec![("display.preset".into(), "ultra".into())]),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("beside the plus arrow stops at the last value: {plus:?}"),
+                plus == Some(Vec::new()),
+            )
+        })
+        .map(|()| "presses 7 pixels beside both arrows at 1280 by 800".into()),
+    )]
+}
+
+/// The datapad keeps one grid inside its screen's glass, within 1 pixel of
+/// the window, at 1280 by 800, 1920 by 1080 and 3840 by 2160, at text 1 and
+/// 1.5, on the three tabs:
+/// - The header, the row of tabs, the rows' box, the description's box and
+///   the row of buttons have the same left edge and the same right edge.
+/// - They are as far from the glass on the left as on the right, and as far
+///   at the top as at the bottom.
+/// - The gaps between neighbouring blocks are equal.
+/// - The title, the first row's name and the description's words start at
+///   the same place across.
+/// - The gaps between the tabs are equal, and the four buttons are equally
+///   wide.
+pub(super) fn graphics_datapad_grid() -> Vec<Check> {
+    use crate::components::datapad::{BODY, OPENING};
+    let letters = asset_odyssey::font::Font {
+        texture: "grid".into(),
+        glyphs: vec![
+            asset_odyssey::font::Glyph {
+                uv: [0.0, 0.0, 1.0, 1.0],
+                width: 8.0,
+                height: 16.0,
+            };
+            256
+        ],
+        height: 16.0,
+        spacing_r: 1.0,
+        spacing_b: 2.0,
+    };
+    let datapad = match graphics_file_layout("kjk:graphics_datapad") {
+        Ok(datapad) => datapad,
+        Err(why) => return vec![check("graphics_datapad_grid", Err(why))],
+    };
+    let mut off = Vec::new();
+    let mut measured = 0;
+    for text in [1.0, 1.5] {
+        for window in DATAPAD_WINDOWS {
+            let mut assets = Fake::new();
+            assets.font = std::sync::Arc::new(letters.scaled(text));
+            assets
+                .layouts
+                .insert("kjk:graphics_datapad", datapad.clone());
+            let vm = ViewModel {
+                hud: Some(Default::default()),
+                ..ViewModel::default()
+            };
+            let input = UiInput {
+                window,
+                ..keys(&[])
+            };
+            let mut stack = Stack::new(crate::screens::open);
+            stack.mark_controls();
+            stack.open("options_graphics", &vm);
+            for tab in 0..3 {
+                stack.press(&format!("BTN_TAB{tab}"));
+                stack.step(&mut assets, &vm, &input);
+                let frame = stack.step(&mut assets, &vm, &input);
+                let Some(layer) = (frame.layers.iter())
+                    .find(|layer| layer.marks.iter().any(|mark| mark.tag == "DATAPAD_BACK"))
+                else {
+                    off.push(format!("no datapad at text {text} in {window:?}"));
+                    continue;
+                };
+                measured += 1;
+                let scale = window.1 / layer.size.1.max(1.0);
+                let rect = |tag: &str| {
+                    (layer.marks.iter())
+                        .find(|mark| mark.tag == tag)
+                        .map(|mark| mark.rect.map(|at| at * scale))
+                };
+                let words_left = |tag: &str| {
+                    (layer.marks.iter())
+                        .find(|mark| mark.tag == tag && !mark.words.is_empty())
+                        .map(|mark| mark.words[0].rect[0] * scale)
+                };
+                let case = format!("text {text} in {window:?} on tab {tab}");
+                let (Some(back), Some(header), Some(tab0), Some(tab1), Some(tab2)) = (
+                    rect("DATAPAD_BACK"),
+                    rect("LBL_HEADER").or(rect("LBL_TITLE")),
+                    rect("BTN_TAB0"),
+                    rect("BTN_TAB1"),
+                    rect("BTN_TAB2"),
+                ) else {
+                    off.push(format!("a block is missing at {case}"));
+                    continue;
+                };
+                let (Some(rows), Some(desc), Some(buttons)) = (
+                    rect("LB_ROWBOX"),
+                    rect("LB_DESC"),
+                    ["BTN_BACK", "BTN_DEFAULT", "BTN_APPLY", "BTN_QUIT"]
+                        .iter()
+                        .map(|tag| rect(tag))
+                        .collect::<Option<Vec<_>>>(),
+                ) else {
+                    off.push(format!("a block is missing at {case}"));
+                    continue;
+                };
+                let unit = back[3] / BODY[1];
+                let glass = [
+                    back[0] + OPENING[0] * unit,
+                    back[1] + OPENING[1] * unit,
+                    back[0] + OPENING[2] * unit,
+                    back[1] + OPENING[3] * unit,
+                ];
+                let span = |first: [f32; 4], last: [f32; 4]| {
+                    [first[0], first[1], last[0] + last[2], first[1] + first[3]]
+                };
+                let blocks = [
+                    ("header", span(header, header)),
+                    ("tabs", span(tab0, tab2)),
+                    ("rows", span(rows, rows)),
+                    ("description", span(desc, desc)),
+                    ("buttons", span(buttons[0], buttons[3])),
+                ];
+                let mut near = |what: String, a: f32, b: f32| {
+                    if (a - b).is_nan() || (a - b).abs() > 1.0 {
+                        off.push(format!("{what}: {a:.1} and {b:.1} at {case}"));
+                    }
+                };
+                for (name, [left, _, right, _]) in &blocks[1..] {
+                    near(
+                        format!("left edge of the header and the {name}"),
+                        blocks[0].1[0],
+                        *left,
+                    );
+                    near(
+                        format!("right edge of the header and the {name}"),
+                        blocks[0].1[2],
+                        *right,
+                    );
+                }
+                let [left, top, right, bottom] = glass;
+                near(
+                    "margins to the glass on the left and the right".into(),
+                    blocks[0].1[0] - left,
+                    right - blocks[0].1[2],
+                );
+                near(
+                    "margins to the glass at the top and the bottom".into(),
+                    blocks[0].1[1] - top,
+                    bottom - blocks[4].1[3],
+                );
+                let gaps: Vec<f32> = blocks
+                    .windows(2)
+                    .map(|pair| pair[1].1[1] - pair[0].1[3])
+                    .collect();
+                for (at, gap) in gaps.iter().enumerate().skip(1) {
+                    near(format!("gap {at} and gap 0 between blocks"), gaps[0], *gap);
+                }
+                let starts = [
+                    ("title", words_left("LBL_TITLE")),
+                    ("first row's name", words_left("LBL_NAME0")),
+                    ("description", words_left("PROTOITEM")),
+                ];
+                for (name, start) in &starts[1..] {
+                    near(
+                        format!("start of the title and the {name}"),
+                        starts[0].1.unwrap_or(f32::NAN),
+                        start.unwrap_or(f32::NAN),
+                    );
+                }
+                near(
+                    "gaps between the tabs".into(),
+                    tab1[0] - (tab0[0] + tab0[2]),
+                    tab2[0] - (tab1[0] + tab1[2]),
+                );
+                // A button may be wider for its words, and the others are
+                // then equally wide.
+                let narrowest = buttons
+                    .iter()
+                    .map(|button| button[2])
+                    .fold(f32::MAX, f32::min);
+                let between = buttons[1][0] - buttons[0][0] - buttons[0][2];
+                let even = (blocks[4].1[2] - blocks[4].1[0] - 3.0 * between) / 4.0;
+                for (at, button) in buttons.iter().enumerate() {
+                    if text == 1.0 || button[2] <= even + 1.0 {
+                        near(
+                            format!("widths of the narrowest button and button {at}"),
+                            narrowest,
+                            button[2],
+                        );
+                    }
+                }
+            }
+        }
+    }
+    off.dedup();
+    vec![check(
+        "graphics_datapad_grid",
+        expect(&format!("datapads were drawn: {measured}"), measured > 0)
+            .and_then(|()| {
+                expect(
+                    &format!("the datapad keeps its grid: {off:?}"),
+                    off.is_empty(),
+                )
+            })
+            .map(|()| format!("{measured} datapads, text 1 and 1.5, three window sizes")),
+    )]
+}
+
+/// Each slider's row of squares, and the value over it, is centred on the
+/// line of its row's arrows, within 1 pixel of the window. This holds on
+/// the datapad and on the page, at text 1 and 1.5, at 1280 by 800, 1920 by
+/// 1080 and 3840 by 2160, on the three tabs.
+pub(super) fn graphics_sliders_on_line() -> Vec<Check> {
+    use crate::components::slider::SQUARE_DOWN;
+    let letters = asset_odyssey::font::Font {
+        texture: "grid".into(),
+        glyphs: vec![
+            asset_odyssey::font::Glyph {
+                uv: [0.0, 0.0, 1.0, 1.0],
+                width: 8.0,
+                height: 16.0,
+            };
+            256
+        ],
+        height: 16.0,
+        spacing_r: 1.0,
+        spacing_b: 2.0,
+    };
+    let layouts = match (
+        graphics_file_layout("kjk:graphics_datapad"),
+        graphics_file_layout("kjk:graphics_page"),
+    ) {
+        (Ok(datapad), Ok(page)) => (datapad, page),
+        (Err(why), _) | (_, Err(why)) => return vec![check("graphics_sliders_on_line", Err(why))],
+    };
+    let mut off = Vec::new();
+    let mut measured = 0;
+    for text in [1.0, 1.5] {
+        for window in DATAPAD_WINDOWS {
+            for in_play in [true, false] {
+                let mut assets = Fake::new();
+                assets.font = std::sync::Arc::new(letters.scaled(text));
+                assets
+                    .layouts
+                    .insert("kjk:graphics_datapad", layouts.0.clone());
+                assets
+                    .layouts
+                    .insert("kjk:graphics_page", layouts.1.clone());
+                let vm = ViewModel {
+                    hud: in_play.then(Default::default),
+                    ..ViewModel::default()
+                };
+                let input = UiInput {
+                    window,
+                    ..keys(&[])
+                };
+                let mut stack = Stack::new(crate::screens::open);
+                stack.mark_controls();
+                stack.open("options_graphics", &vm);
+                for tab in 0..3 {
+                    stack.press(&format!("BTN_TAB{tab}"));
+                    stack.step(&mut assets, &vm, &input);
+                    let frame = stack.step(&mut assets, &vm, &input);
+                    for layer in &frame.layers {
+                        let scale = window.1 / layer.size.1.max(1.0);
+                        let rect_of = |tag: &str| {
+                            (layer.marks.iter())
+                                .find(|mark| mark.tag == tag)
+                                .map(|mark| mark.rect)
+                        };
+                        for mark in &layer.marks {
+                            let Some(copy) = mark.tag.strip_prefix("SLI_ROW") else {
+                                continue;
+                            };
+                            let (Some(minus), Some(value)) = (
+                                rect_of(&format!("LBL_DEC{copy}")),
+                                rect_of(&format!("LBL_SVAL{copy}")),
+                            ) else {
+                                continue;
+                            };
+                            measured += 1;
+                            let [_, top, _, height] = mark.rect;
+                            let line = minus[1] + minus[3] / 2.0;
+                            let squares = top + height * SQUARE_DOWN / 2.0;
+                            let words = value[1] + value[3] / 2.0;
+                            for (what, centre) in [("squares", squares), ("value", words)] {
+                                let by = (centre - line) * scale;
+                                if by.abs() > 1.0 {
+                                    off.push(format!(
+                                        "{what} of {} {by:+.1} px at text {text} in {window:?}, {}",
+                                        mark.tag,
+                                        if in_play { "datapad" } else { "page" },
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    off.dedup();
+    vec![check(
+        "graphics_sliders_on_line",
+        expect(&format!("sliders were drawn: {measured}"), measured > 0)
+            .and_then(|()| {
+                expect(
+                    &format!("each slider is on its arrows' line: {off:?}"),
+                    off.is_empty(),
+                )
+            })
+            .map(|()| {
+                format!(
+                    "{measured} slider rows on the datapad and the page, text 1 and 1.5, three window sizes"
+                )
+            }),
+    )]
+}
+
+/// Input that reaches the graphics menu's stack when nothing should take
+/// it:
+/// - A press sent while no screen is open is dropped. The options page that
+///   Escape opens next does not take it.
+/// - A press queued when every screen closes is dropped with them.
+/// - In the frame the Quit move ends, the datapad takes no key. The pad's X
+///   there does not remember the page, and its Y does not reset a tab.
+/// - Back pressed during the move back to the options page is kept. The
+///   options page takes it once the move ends, and play resumes.
+pub(super) fn graphics_stray_input() -> Vec<Check> {
+    let mut assets = Fake::new();
+    assets
+        .layouts
+        .insert("kjk:graphics_page", graphics_layout());
+    assets
+        .layouts
+        .insert("kjk:graphics_datapad", graphics_layout());
+    let mut options = options_in_game();
+    options.controls.push(linked("BTN_GRAPHICS", 7, 280, 3, 10));
+    assets.layouts.insert("optionsingame", options);
+    let playing = ViewModel {
+        hud: Some(Default::default()),
+        ..ViewModel::default()
+    };
+    let frame = |pressed: &[Key]| UiInput {
+        window: (1920.0, 1080.0),
+        ..keys(pressed)
+    };
+    let tops = |stack: &Stack| stack.screens().map(|screen| screen.0).collect::<Vec<_>>();
+
+    let mut stack = Stack::new(crate::screens::open);
+    let kept = (
+        stack.press("BTN_GRAPHICS"),
+        stack.press_after("BTN_GRAPHICS", 0.1),
+    );
+    stack.open("options_in_game", &playing);
+    for _ in 0..20 {
+        stack.step(&mut assets, &playing, &frame(&[]));
+    }
+    let with_none_open = (kept, tops(&stack));
+    stack.press("BTN_GRAPHICS");
+    stack.clear();
+    stack.open("options_in_game", &playing);
+    for _ in 0..20 {
+        stack.step(&mut assets, &playing, &frame(&[]));
+    }
+    let after_close = tops(&stack);
+
+    let mut quit_ends = Vec::new();
+    for key in [Key::Primary, Key::Second] {
+        let mut stack = Stack::new(crate::screens::open);
+        stack.open("options_in_game", &playing);
+        stack.step(&mut assets, &playing, &frame(&[]));
+        stack.press("BTN_GRAPHICS");
+        for _ in 0..60 {
+            stack.step(&mut assets, &playing, &frame(&[]));
+        }
+        stack.press("BTN_QUIT");
+        stack.step(&mut assets, &playing, &frame(&[]));
+        let mut settings = Vec::new();
+        for _ in 0..200 {
+            if !stack.is_open() {
+                break;
+            }
+            let frame = stack.step(&mut assets, &playing, &frame(&[key]));
+            settings.extend(
+                (frame.intents.into_iter()).filter(|intent| matches!(intent, Intent::Setting(..))),
+            );
+        }
+        quit_ends.push((key, stack.is_open(), stack.visit().clone(), settings));
+    }
+
+    let mut back_in_move = Vec::new();
+    for at in [1, 12, 25] {
+        let mut stack = Stack::new(crate::screens::open);
+        stack.open("options_in_game", &playing);
+        stack.step(&mut assets, &playing, &frame(&[]));
+        stack.press("BTN_GRAPHICS");
+        for _ in 0..60 {
+            stack.step(&mut assets, &playing, &frame(&[]));
+        }
+        stack.press("BTN_BACK");
+        for step in 0..60 {
+            let pressed: &[Key] = if step == at { &[Key::Back] } else { &[] };
+            stack.step(&mut assets, &playing, &frame(pressed));
+        }
+        back_in_move.push((at, tops(&stack)));
+    }
+
+    vec![check("graphics_stray_input", {
+        expect(
+            &format!("a press with no screen open is dropped, and the options page Escape opens stays on top: {with_none_open:?}"),
+            with_none_open == ((false, false), vec!["options_in_game"]),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("a press queued when every screen closes is dropped: {after_close:?}"),
+                after_close == ["options_in_game"],
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("a key held through the Quit move, its last frame too, changes nothing: {quit_ends:?}"),
+                quit_ends.iter().all(|(_, open, visit, settings)| {
+                    !open && *visit == crate::screen::Visit::default() && settings.is_empty()
+                }),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Back during the move back to the options page closes the options page once the move ends: {back_in_move:?}"),
+                back_in_move.iter().all(|(_, tops)| tops.is_empty()),
+            )
+        })
+        .map(|()| {
+            "presses with no screen open, presses at a close, X and Y in the frame Quit ends, and Back during the move back".into()
+        })
+    })]
+}
+
+/// During a conversation, which has its own camera and letterbox, the
+/// graphics menu is the page with View in Game greyed, as on a 4:3 window.
+/// A conversation that starts while the datapad is open turns it into the
+/// page at once.
+pub(super) fn graphics_in_conversation() -> Vec<Check> {
+    let mut assets = Fake::new();
+    assets
+        .layouts
+        .insert("kjk:graphics_page", graphics_layout());
+    assets
+        .layouts
+        .insert("kjk:graphics_datapad", graphics_layout());
+    let mut options = options_in_game();
+    options.controls.push(linked("BTN_GRAPHICS", 7, 280, 3, 10));
+    assets.layouts.insert("optionsingame", options);
+    let playing = ViewModel {
+        hud: Some(Default::default()),
+        ..ViewModel::default()
+    };
+    let talking = ViewModel {
+        dialog: Some(Default::default()),
+        ..playing.clone()
+    };
+    let wide = UiInput {
+        window: (1920.0, 1080.0),
+        ..keys(&[])
+    };
+    let shown = |stack: &Stack, vm: &ViewModel| {
+        (
+            stack.layouts().last().map(str::to_string),
+            stack.motion().is_some(),
+            stack.state_of("BTN_VIEW", vm).map(|state| state.disabled),
+        )
+    };
+
+    let mut stack = Stack::new(crate::screens::open);
+    stack.open("options_in_game", &talking);
+    stack.step(&mut assets, &talking, &wide);
+    stack.press("BTN_GRAPHICS");
+    stack.step(&mut assets, &talking, &wide);
+    let opened_talking = shown(&stack, &talking);
+
+    let mut stack = Stack::new(crate::screens::open);
+    stack.open("options_in_game", &playing);
+    stack.step(&mut assets, &playing, &wide);
+    stack.press("BTN_GRAPHICS");
+    for _ in 0..60 {
+        stack.step(&mut assets, &playing, &wide);
+    }
+    let docked = shown(&stack, &playing);
+    stack.step(&mut assets, &talking, &wide);
+    let talk_began = shown(&stack, &talking);
+
+    let page = Some("kjk:graphics_page".to_string());
+    vec![check("graphics_in_conversation", {
+        expect(
+            &format!("Graphics during a conversation opens the page with no move, View in Game greyed: {opened_talking:?}"),
+            opened_talking == (page.clone(), false, Some(true)),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("the datapad shows during play: {docked:?}"),
+                docked.0.as_deref() == Some("kjk:graphics_datapad"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("a conversation that begins turns it into the page at once: {talk_began:?}"),
+                talk_began == (page.clone(), false, Some(true)),
+            )
+        })
+        .map(|()| "the page during a conversation, and a conversation beginning beside the datapad".into())
+    })]
+}
+
+/// Every word of the graphics menu shows: the tabs' names, the rows'
+/// names, the header's button and the bottom buttons, on each tab, with
+/// the menus 4:3 wide, at three text sizes and three window sizes. A word
+/// shows when the lines its words wrap to fit in the box they are set in,
+/// as the painter drops the lines past the box (`Painter::text_sized`).
+/// A row's value stays on one line, with a gap to each of its arrows. Each
+/// case is also checked with FSR failed, whose value "FSR (failed)" is the
+/// Anti-Aliasing row's longest.
+pub(super) fn graphics_words_shown() -> Vec<Check> {
+    let mut cut = Vec::new();
+    let mut crowded = Vec::new();
+    let mut seen = 0;
+    // A font whose letters are as wide as KOTOR's menu font's, about half
+    // their height, where the test font's are one pixel wide.
+    let letters = asset_odyssey::font::Font {
+        texture: "grid".into(),
+        glyphs: vec![
+            asset_odyssey::font::Glyph {
+                uv: [0.0, 0.0, 1.0, 1.0],
+                width: 8.0,
+                height: 16.0,
+            };
+            256
+        ],
+        height: 16.0,
+        spacing_r: 1.0,
+        spacing_b: 2.0,
+    };
+    for (text, layout, failed) in [1.0, 1.5, 2.0].into_iter().flat_map(|text| {
+        [false, true].into_iter().flat_map(move |failed| {
+            [
+                (text, graphics_layout(), failed),
+                (text, graphics_narrow_layout(), failed),
+            ]
+        })
+    }) {
+        for window in [
+            (1920.0, 1080.0),
+            (1440.0, 1080.0),
+            (1280.0, 800.0),
+            (3440.0, 1440.0),
+        ] {
+            let mut assets = Fake::new();
+            assets.font = std::sync::Arc::new(letters.scaled(text));
+            assets.layouts.insert("kjk:graphics_page", layout.clone());
+            let msaa = if failed { "fsr_quality" } else { "4" };
+            let vm = ViewModel {
+                settings: [
+                    (
+                        crate::draw::MenuWidth::SETTING.to_string(),
+                        "4x3".to_string(),
+                    ),
+                    ("display.msaa".to_string(), msaa.to_string()),
+                ]
+                .into_iter()
+                .collect(),
+                fsr_failed: failed,
+                displays: vec![crate::vm::DisplayChoice {
+                    mode: "fullscreen".into(),
+                    size: "3440x1440".into(),
+                    label: "Full Screen 3440x1440".into(),
+                    current: true,
+                }],
+                ..ViewModel::default()
+            };
+            let input = UiInput {
+                window,
+                ..keys(&[])
+            };
+            let mut stack = Stack::new(crate::screens::open);
+            stack.mark_controls();
+            stack.open("options_graphics", &vm);
+            for tab in 0..3 {
+                stack.press(&format!("BTN_TAB{tab}"));
+                stack.step(&mut assets, &vm, &input);
+                let frame = stack.step(&mut assets, &vm, &input);
+                let marks: Vec<&crate::draw::Mark> =
+                    frame.layers.iter().flat_map(|layer| &layer.marks).collect();
+                let rect_of = |tag: &str| {
+                    (marks.iter())
+                        .find(|mark| mark.tag == tag)
+                        .map(|mark| mark.rect)
+                };
+                for mark in &marks {
+                    let Some(copy) = mark.tag.strip_prefix("LBL_VAL") else {
+                        continue;
+                    };
+                    let (Some([minus, _, minus_width, _]), Some([plus, ..])) = (
+                        rect_of(&format!("LBL_DEC{copy}")),
+                        rect_of(&format!("LBL_INC{copy}")),
+                    ) else {
+                        continue;
+                    };
+                    for words in &mark.words {
+                        let [left, _, width, _] = words.rect;
+                        let wide = words.font.measure(&words.bytes);
+                        let start = left + (width - wide) / 2.0;
+                        let lines = crate::paint::wrap(&words.font, &words.bytes, width).len();
+                        if lines > 1
+                            || start < minus + minus_width + 2.0
+                            || start + wide > plus - 2.0
+                        {
+                            crowded.push(format!(
+                                "{} {:?} at text {text} in {window:?}: {lines} lines, {} to {} between arrows at {} and {plus}",
+                                mark.tag,
+                                String::from_utf8_lossy(&words.bytes),
+                                start,
+                                start + wide,
+                                minus + minus_width,
+                            ));
+                        }
+                    }
+                }
+                for mark in &marks {
+                    for words in &mark.words {
+                        seen += 1;
+                        let [_, _, width, height] = words.rect;
+                        let pitch = words.font.line_height().max(1.0);
+                        let lines = crate::paint::wrap(&words.font, &words.bytes, width).len();
+                        if lines > ((height / pitch).floor() as usize).max(1) {
+                            cut.push(format!(
+                                "{} {:?} at text {text} in {window:?}: {lines} lines in {height}",
+                                mark.tag,
+                                String::from_utf8_lossy(&words.bytes)
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    cut.dedup();
+    crowded.dedup();
+    vec![check(
+        "graphics_words_shown",
+        expect(&format!("words were drawn: {seen}"), seen > 0)
+            .and_then(|()| expect(&format!("no line is cut: {cut:?}"), cut.is_empty()))
+            .and_then(|()| {
+                expect(
+                    &format!("each value is one line between its arrows: {crowded:?}"),
+                    crowded.is_empty(),
+                )
+            })
+            .map(|()| format!("{seen} blocks of words on the three tabs at 4:3, text 1 to 2")),
+    )]
+}
+
+/// The datapad keeps one body, made for the window's height. A body for
+/// another height lets go of the one before, and the options pages closing
+/// let go of the last.
+pub(super) fn datapad_one_body() -> Vec<Check> {
+    use crate::assets::GuiAssets;
+    use crate::components::datapad::{BODY_NAME, PREFIX};
+    use crate::draw::Textures;
+    use crate::skin::Source;
+    let result = (|| -> Result<String, String> {
+        let root = std::env::temp_dir().join(format!("kjk-datapad-bodies-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("override")).map_err(|e| e.to_string())?;
+        let mut key = vec![0u8; 64];
+        key[..8].copy_from_slice(b"KEY V1  ");
+        key[16..20].copy_from_slice(&64u32.to_le_bytes());
+        key[20..24].copy_from_slice(&64u32.to_le_bytes());
+        std::fs::write(root.join("chitin.key"), &key).map_err(|e| e.to_string())?;
+        let install = vfs::Install {
+            game: vfs::Game::Kotor2,
+            root: root.clone(),
+            data_root: root.clone(),
+            source: vfs::Source::GogDefault,
+            store: vfs::Store::Unknown,
+            markers: Vec::new(),
+            workshop: false,
+            ja_mod: None,
+        };
+        let index =
+            std::sync::Arc::new(vfs::DirIndex::of_install(&install).map_err(|e| e.to_string())?);
+        let base = vfs::resolver::Resolver::base(
+            vfs::Game::Kotor2,
+            &index,
+            vfs::resolver::TextureQuality::High,
+        )
+        .map_err(|e| e.to_string())?;
+        let mut assets = GuiAssets::with(vfs::Game::Kotor2, index, base);
+        let body = |high: u32| format!("{PREFIX}{BODY_NAME}{high}");
+        let first = assets
+            .texture(Source::Campaign, &body(1080))
+            .ok_or("no body for 1080 pixels")?;
+        let second = assets
+            .texture(Source::Campaign, &body(1440))
+            .ok_or("no body for 1440 pixels")?;
+        let kept = (
+            assets.pixels(first).is_some(),
+            assets.pixels(second).is_some(),
+        );
+        assets.release_datapad();
+        let closed = assets.pixels(second).is_some();
+        let _ = std::fs::remove_dir_all(&root);
+        expect(
+            &format!(
+                "after a body for 1440 pixels, the 1080 one and the 1440 one are kept: {kept:?}"
+            ),
+            kept == (false, true),
+        )?;
+        expect(
+            &format!("after the options pages close, the 1440 one is kept: {closed}"),
+            !closed,
+        )?;
+        Ok("one body at a time, none once the options pages close".into())
+    })();
+    vec![check("datapad_one_body", result)]
 }
 
 /// The Feedback page's layout as the probes make it (`optfeedback`): the
@@ -2320,40 +4066,17 @@ fn settings_of(intents: &[Intent]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// kjk's Interface page: the graphics page opens it from its framed button
-/// in the unused force speed box's place. It is a list on the Feedback
-/// page's layout under its own title. Its nine rows are the menu width,
-/// the image aspect ratio, the text size, the text scale, the notifications
-/// in the corner, the target block at the top centre, the frame rate limit,
-/// the sharpening and "Join nearby conversations", which is ticked while
-/// unset. A stepped
-/// row shows its name and its value and has no check box.
-/// Activating each row sets its setting. Left and Right step the cursor's
-/// stepped row back and on, and wrap. The frame rate limit's row shows a
-/// rate the list does not have, written in the settings file by hand, as
-/// the game reads it, and steps from it to the nearest listed rate. The
-/// description box tells the cursor's row. With nothing set, every option is KOTOR 2's way: the menus
-/// fill the screen, pictures stretch, the text is KOTOR 2's size, the
-/// notifications are centred, the target block floats and the frame rate
-/// has no limit.
+/// kjk's Interface page: the Display section of the unified graphics page opens
+/// it from its `Interface` row. It is a list on the Feedback page's layout
+/// under its own title, containing ONLY the six UI/HUD settings (`Menu width`,
+/// `Maintain image aspect ratio`, `Text size`, `Text scale`, `Notifications in
+/// the corner`, `Target block at the top centre`).
 pub(super) fn interface_options() -> Vec<Check> {
     use crate::draw::{
         CORNER_NOTICES, IMAGE_ASPECT, MenuWidth, SmallFonts, TARGET_TOP, TextScale, image_aspect,
         kjk_option,
     };
-    use crate::screens::options::{FRAME_LIMIT, JOIN_TALKS, SHARPENING};
     let mut assets = Fake::new();
-    assets.layouts.insert(
-        "optgraphics",
-        root(
-            640,
-            480,
-            vec![
-                check_box("CB_FORCESPEED", 0, 100),
-                linked("BTN_ADVANCED", 1, 140, -1, -1),
-            ],
-        ),
-    );
     assets.layouts.insert("optfeedback", option_list_layout());
     let vm = settings_vm(&[
         (MenuWidth::SETTING, "16x9"),
@@ -2361,49 +4084,27 @@ pub(super) fn interface_options() -> Vec<Check> {
         (SmallFonts::SETTING, "auto"),
         (CORNER_NOTICES, "false"),
         (TARGET_TOP, "true"),
-        (SHARPENING, "0.35"),
     ]);
-    let mut graphics = opened("options_graphics", &mut assets, &vm);
-    press(&mut graphics, &mut assets, &vm, "CB_FORCESPEED");
-    let reached = graphics.top().map(|screen| screen.0);
-    // A pre-Aspyr or modded optgraphics layout has no CB_FORCESPEED; the
-    // graphics page adds the Interface button below CB_GRASS and threads
-    // focus between CB_GRASS and BTN_RESOLUTION, while the controller page
-    // on the same layout does not add it.
-    let mut pre_aspyr_assets = Fake::new();
-    pre_aspyr_assets.layouts.insert(
-        "optgraphics",
+    assets.layouts.insert(
+        "optionsmain",
         root(
             800,
             600,
             vec![
-                Control {
-                    kind: Kind::CheckBox,
-                    ..linked("CB_SHADOWS", 6, 196, 8, 7)
-                },
-                Control {
-                    kind: Kind::CheckBox,
-                    ..linked("CB_GRASS", 7, 240, 6, 5)
-                },
-                linked("BTN_RESOLUTION", 5, 435, 7, 8),
-                linked("BTN_ADVANCED", 8, 470, 5, 6),
-                super::vm_screens::label("LB_DESC", 134),
+                linked("BTN_GRAPHICS", 1, 100, -1, 2),
+                linked("BTN_SOUND", 2, 150, 1, -1),
             ],
         ),
     );
-    let mut pre_aspyr = opened("options_graphics", &mut pre_aspyr_assets, &vm);
-    let pre_aspyr_label = pre_aspyr.text_of("CB_FORCESPEED", &vm);
-    pre_aspyr.step(&mut pre_aspyr_assets, &vm, &keys(&[Key::Down]));
-    pre_aspyr.step(&mut pre_aspyr_assets, &vm, &keys(&[Key::Down]));
-    let pre_aspyr_help = pre_aspyr
-        .state_of("LB_DESC", &vm)
-        .and_then(|state| state.text);
-    pre_aspyr.step(&mut pre_aspyr_assets, &vm, &keys(&[Key::Down]));
-    pre_aspyr.step(&mut pre_aspyr_assets, &vm, &keys(&[Key::Up]));
-    pre_aspyr.step(&mut pre_aspyr_assets, &vm, &keys(&[Key::Activate]));
-    let pre_aspyr_reached = pre_aspyr.top().map(|screen| screen.0);
-    let controller = opened("options_controller", &mut pre_aspyr_assets, &vm);
-    let controller_has_forcespeed = controller.state_of("CB_FORCESPEED", &vm).is_some();
+    let mut options = opened("options", &mut assets, &vm);
+    press(
+        &mut options,
+        &mut assets,
+        &vm,
+        crate::screens::options::INTERFACE_BUTTON,
+    );
+    options.step(&mut assets, &vm, &keys(&[]));
+    let reached = options.top().map(|screen| screen.0);
     let mut page = opened("options_interface", &mut assets, &vm);
     let title = page
         .text_of("LBL_TITLE", &vm)
@@ -2414,7 +4115,7 @@ pub(super) fn interface_options() -> Vec<Check> {
             (
                 String::from_utf8_lossy(&row.text).into_owned(),
                 row.checked,
-                row.unmarked,
+                row.look.unmarked,
             )
         })
         .collect();
@@ -2425,9 +4126,6 @@ pub(super) fn interface_options() -> Vec<Check> {
         ("Text scale: 100%", false, true),
         ("Notifications in the corner", false, false),
         ("Target block at the top centre", true, false),
-        ("Frame rate limit: Off", false, true),
-        ("Sharpening: Medium", false, true),
-        ("Join nearby conversations", true, false),
     ]
     .map(|(words, checked, unmarked)| (words.to_string(), checked, unmarked));
     // Each row activated once over the settings above, from the first row
@@ -2439,9 +4137,6 @@ pub(super) fn interface_options() -> Vec<Check> {
         (TextScale::SETTING, "110"),
         (CORNER_NOTICES, "true"),
         (TARGET_TOP, "false"),
-        (FRAME_LIMIT, "30"),
-        (SHARPENING, "0.6"),
-        (JOIN_TALKS, "false"),
     ]
     .map(|(key, value)| (key.to_string(), value.to_string()));
     let mut activated = Vec::new();
@@ -2456,8 +4151,6 @@ pub(super) fn interface_options() -> Vec<Check> {
         let raised = page.step(&mut assets, &vm, &keys(&[Key::Activate])).intents;
         activated.extend(settings_of(&raised));
     }
-    // What Left or Right sets on the row `row` of a page just opened, with
-    // the setting `setting` at `value`.
     let arrow = |setting: &str, value: Option<&str>, row: usize, key: Key| {
         let vm = settings_vm(&value.map_or(vec![], |value| vec![(setting, value)]));
         let mut assets = Fake::new();
@@ -2470,44 +4163,16 @@ pub(super) fn interface_options() -> Vec<Check> {
             .pop()
             .map(|(_, value)| value)
     };
-    // Left and Right on the target block's row, a check box, set nothing.
     let on_check = [
         arrow(TARGET_TOP, None, 5, Key::Left),
         arrow(TARGET_TOP, None, 5, Key::Right),
     ];
-    // Left and Right on the text scale's row, in the middle and at each end
-    // of its values, then on the frame rate limit's row, unset and at 240.
-    // Then the frame rate limit at rates the list does not have, written in
-    // the settings file by hand: 75, " 60 " and 300. Then the sharpening's
-    // row from Medium down to Low and Off, and from High on to Off.
     let arrows = [
         arrow(TextScale::SETTING, None, 3, Key::Left),
         arrow(TextScale::SETTING, None, 3, Key::Right),
         arrow(TextScale::SETTING, Some("150"), 3, Key::Right),
         arrow(TextScale::SETTING, Some("80"), 3, Key::Left),
-        arrow(FRAME_LIMIT, None, 6, Key::Left),
-        arrow(FRAME_LIMIT, Some("240"), 6, Key::Right),
-        arrow(FRAME_LIMIT, Some("75"), 6, Key::Left),
-        arrow(FRAME_LIMIT, Some("75"), 6, Key::Right),
-        arrow(FRAME_LIMIT, Some(" 60 "), 6, Key::Right),
-        arrow(FRAME_LIMIT, Some("300"), 6, Key::Left),
-        arrow(FRAME_LIMIT, Some("300"), 6, Key::Right),
-        arrow(SHARPENING, Some("0.35"), 7, Key::Left),
-        arrow(SHARPENING, Some("0.2"), 7, Key::Left),
-        arrow(SHARPENING, Some("0"), 7, Key::Right),
-        arrow(SHARPENING, Some("0.6"), 7, Key::Right),
     ];
-    // The frame rate limit's row with the setting at each of these, as the
-    // game reads them.
-    let limits_shown = ["75", " 60 ", "fast"].map(|value| {
-        let vm = settings_vm(&[(FRAME_LIMIT, value)]);
-        let mut assets = Fake::new();
-        assets.layouts.insert("optfeedback", option_list_layout());
-        let page = opened("options_interface", &mut assets, &vm);
-        option_rows(&page, &vm)
-            .get(6)
-            .map(|row| String::from_utf8_lossy(&row.text).into_owned())
-    });
     let reset = press(&mut page, &mut assets, &vm, "BTN_DEFAULT");
     let unset = std::collections::BTreeMap::new();
     let kotor2 = (
@@ -2519,35 +4184,9 @@ pub(super) fn interface_options() -> Vec<Check> {
     );
     vec![check("interface_options", {
         expect(
-            &format!("the graphics page opens the Interface page: {reached:?}"),
+            &format!("the main options page opens the Interface page: {reached:?}"),
             reached == Some("options_interface"),
         )
-        .and_then(|()| {
-            expect(
-                &format!("pre-Aspyr optgraphics adds Interface button: {pre_aspyr_label:?}"),
-                pre_aspyr_label == Some(crate::strings::bytes(crate::strings::INTERFACE)),
-            )
-        })
-        .and_then(|()| {
-            expect(
-                "pre-Aspyr optgraphics shows Interface help on focus",
-                pre_aspyr_help == Some(crate::strings::bytes(crate::strings::INTERFACE_HELP)),
-            )
-        })
-        .and_then(|()| {
-            expect(
-                &format!(
-                    "pre-Aspyr optgraphics navigates Down/Up to Interface and opens it: {pre_aspyr_reached:?}"
-                ),
-                pre_aspyr_reached == Some("options_interface"),
-            )
-        })
-        .and_then(|()| {
-            expect(
-                "options_controller does not synthesize CB_FORCESPEED",
-                !controller_has_forcespeed,
-            )
-        })
         .and_then(|()| {
             expect(
                 &format!("the page's title is its own: {title:?}"),
@@ -2556,7 +4195,7 @@ pub(super) fn interface_options() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
-                &format!("the nine rows, their boxes ticked or left out: {shown:?}"),
+                &format!("the six UI/HUD rows, their boxes ticked or left out: {shown:?}"),
                 shown == rows,
             )
         })
@@ -2586,25 +4225,8 @@ pub(super) fn interface_options() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
-                &format!("Left and Right step the text scale, the frame rate limit and the sharpening, and wrap: {arrows:?}"),
-                arrows
-                    == [
-                        "90", "110", "80", "150", "240", "0", "60", "90", "90", "240", "0", "0.2",
-                        "0", "0.2", "0",
-                    ]
-                    .map(|value| Some(value.to_string())),
-            )
-        })
-        .and_then(|()| {
-            expect(
-                &format!("the frame rate limit's row shows the rate the game reads: {limits_shown:?}"),
-                limits_shown
-                    == [
-                        "Frame rate limit: 75 FPS",
-                        "Frame rate limit: 60 FPS",
-                        "Frame rate limit: Off",
-                    ]
-                    .map(|text| Some(text.to_string())),
+                &format!("Left and Right step the text scale and wrap: {arrows:?}"),
+                arrows == ["90", "110", "80", "150"].map(|value| Some(value.to_string())),
             )
         })
         .and_then(|()| {
@@ -2614,7 +4236,8 @@ pub(super) fn interface_options() -> Vec<Check> {
             )
         })
         .map(|()| {
-            "title, nine rows, KOTOR 2 when unset, activate, help, Left and Right, default".into()
+            "title, six UI/HUD rows, KOTOR 2 when unset, activate, help, Left and Right, default"
+                .into()
         })
     })]
 }
@@ -2637,7 +4260,7 @@ pub(super) fn interface_options() -> Vec<Check> {
 /// blocks are switched off, so the page has no row for them.
 pub(super) fn saber_options() -> Vec<Check> {
     use crate::screens::options::SABER_RULES_KEY as RULES;
-    use crate::screens::options::{DAMAGE_ENEMIES, DAMAGE_PARTY};
+    use crate::screens::options::{DAMAGE_ENEMIES, DAMAGE_PARTY, JOIN_TALKS};
     use crate::strings;
     const HILT: &str = "saber.hilt.single";
     const STAFF: &str = "saber.hilt.double";
@@ -2655,13 +4278,13 @@ pub(super) fn saber_options() -> Vec<Check> {
                 (
                     String::from_utf8_lossy(&row.text).into_owned(),
                     row.checked,
-                    row.unmarked,
-                    row.greyed,
+                    row.look.unmarked,
+                    row.look.greyed,
                 )
             })
             .collect()
     };
-    let rows = |rows: [(&str, bool, bool, bool); 9]| {
+    let rows = |rows: [(&str, bool, bool, bool); 10]| {
         rows.map(|(words, checked, unmarked, greyed)| {
             (words.to_string(), checked, unmarked, greyed)
         })
@@ -2714,13 +4337,14 @@ pub(super) fn saber_options() -> Vec<Check> {
         ("Movie Duels stances", true, false, false),
         ("Damage taken by party: 100%", false, true, false),
         ("Damage taken by enemies: 100%", false, true, false),
+        ("Join nearby conversations", true, false, false),
     ]);
     // Only the damage rows have minus and plus arrows.
     let arrows: Vec<bool> = option_rows(&page, &with)
         .iter()
         .map(|row| row.arrows)
         .collect();
-    let activated: Vec<_> = (0..9)
+    let activated: Vec<_> = (0..10)
         .flat_map(|row| on_row(&with, row, Key::Activate))
         .collect();
     let wanted = set(&[
@@ -2733,6 +4357,7 @@ pub(super) fn saber_options() -> Vec<Check> {
         ("game.stance_sets", "false"),
         (DAMAGE_PARTY, "150"),
         (DAMAGE_ENEMIES, "150"),
+        (JOIN_TALKS, "false"),
     ]);
     let back = [
         on_row(&with, 0, Key::Left),
@@ -2755,6 +4380,7 @@ pub(super) fn saber_options() -> Vec<Check> {
         ("Movie Duels stances", false, false, true),
         ("Damage taken by party: 100%", false, true, false),
         ("Damage taken by enemies: 100%", false, true, false),
+        ("Join nearby conversations", true, false, false),
     ]);
     let both_offered = [on_row(&bare, 0, Key::Activate), on_row(&bare, 0, Key::Left)].concat();
     let still = on_row(&bare, 6, Key::Activate);
@@ -2835,7 +4461,7 @@ pub(super) fn saber_options() -> Vec<Check> {
         .and_then(|()| {
             expect(
                 &format!("only the two damage rows have arrows: {arrows:?}"),
-                arrows == [[false; 7].as_slice(), &[true; 2]].concat(),
+                arrows == [[false; 7].as_slice(), &[true; 2], &[false]].concat(),
             )
         })
         .and_then(|()| {
@@ -2942,7 +4568,7 @@ pub(super) fn option_list_rows() -> Vec<Check> {
                     .as_ref()
                     .map(|value| String::from_utf8_lossy(value).into_owned()),
                 row.checked,
-                row.unmarked,
+                row.look.unmarked,
             )
         })
         .collect();
@@ -3014,7 +4640,7 @@ pub(super) fn feedback_options() -> Vec<Check> {
     let rows = option_rows(&page, &vm);
     let shown: Vec<_> = rows
         .iter()
-        .map(|row| (row.told, row.checked, row.greyed))
+        .map(|row| (row.told, row.checked, row.look.greyed))
         .collect();
     let kotor2: Vec<_> = CHOICES
         .iter()
@@ -3494,7 +5120,12 @@ pub(super) fn equip_lists_as_kotor() -> Vec<Check> {
             .map_or(Vec::new(), |list| {
                 list.rows
                     .iter()
-                    .map(|row| (String::from_utf8_lossy(&row.text).into_owned(), row.refused))
+                    .map(|row| {
+                        (
+                            String::from_utf8_lossy(&row.text).into_owned(),
+                            row.look.refused,
+                        )
+                    })
                     .collect()
             })
     };
@@ -3518,7 +5149,12 @@ pub(super) fn equip_lists_as_kotor() -> Vec<Check> {
         .state_of("LB_DESC", &vm)
         .and_then(|state| state.list)
         .and_then(|list| list.rows.first().cloned())
-        .map(|row| (String::from_utf8_lossy(&row.text).into_owned(), row.refused));
+        .map(|row| {
+            (
+                String::from_utf8_lossy(&row.text).into_owned(),
+                row.look.refused,
+            )
+        });
     vec![check("equip_lists_as_kotor", {
         expect(&format!("rows {rows:?}"), rows == wanted)
             .and_then(|()| {
@@ -3570,12 +5206,12 @@ pub(super) fn equip_tells_off_hand() -> Vec<Check> {
         let red = stack
             .state_of("LB_ITEMS", &vm)
             .and_then(|state| state.list)
-            .is_some_and(|list| list.rows.iter().any(|row| row.refused));
+            .is_some_and(|list| list.rows.iter().any(|row| row.look.refused));
         let told = stack
             .state_of("LB_DESC", &vm)
             .and_then(|state| state.list)
             .and_then(|list| list.rows.first().cloned())
-            .filter(|row| row.refused)
+            .filter(|row| row.look.refused)
             .map(|row| String::from_utf8_lossy(&row.text).into_owned());
         (red, told)
     };
@@ -3689,7 +5325,7 @@ pub(super) fn character_stance() -> Vec<Check> {
     let shown = |stack: &Stack, vm: &ViewModel| {
         stack.state_of(STANCE, vm).map(|state| {
             let words = String::from_utf8_lossy(&state.text.unwrap_or(Vec::new())).into_owned();
-            (words, state.greyed, state.hidden)
+            (words, state.look.greyed, state.hidden)
         })
     };
     // The session's rules, whether the level has sets, the saved pick and
@@ -3795,8 +5431,11 @@ pub(super) fn equip_locks_slots() -> Vec<Check> {
         me.locked = 1 << 5;
     }
     let mut stack = opened("equip", &mut assets, &vm);
-    let red = ["BTN_INV_WEAP_L", "BTN_INV_WEAP_L2", "BTN_INV_WEAP_R"]
-        .map(|tag| stack.state_of(tag, &vm).is_some_and(|state| state.refused));
+    let red = ["BTN_INV_WEAP_L", "BTN_INV_WEAP_L2", "BTN_INV_WEAP_R"].map(|tag| {
+        stack
+            .state_of(tag, &vm)
+            .is_some_and(|state| state.look.refused)
+    });
     let raised = press(&mut stack, &mut assets, &vm, "BTN_INV_WEAP_L");
     let told = stack.top().map(|screen| screen.0);
     vec![check("equip_locks_slots", {
@@ -4827,7 +6466,7 @@ fn bar_setup_layout() -> Check {
         let grid_top = stack.extent_of("LBL_GROUP0").map(|rect| rect.top);
         let above = counts[0] == 0 || slots_bottom.zip(grid_top).is_some_and(|(bottom, top)| bottom < top);
         // Grey means hidden from the wheel, and nothing else, on this page.
-        let dimmed = |tag: &str| shown(tag).is_some_and(|state| state.dimmed);
+        let dimmed = |tag: &str| shown(tag).is_some_and(|state| state.look.dimmed);
         let heal_dimmed = counts[0] == 0
             || (dimmed("LBL_PICK0_3") == (counts[0] == 4)
                 && !dimmed("LBL_PICK0_0")
@@ -5071,4 +6710,41 @@ fn back_to_abilities() -> Check {
             Err,
         ),
     )
+}
+
+/// A window size chosen on the Display tab but not applied stays the one
+/// chosen when the display's list changes under it, as it does when the
+/// window is resized to a size of its own, which the list then puts first.
+/// Apply then sends the size chosen.
+pub(super) fn graphics_staged_display() -> Vec<Check> {
+    use crate::vm::DisplayChoice;
+    let choice = |size: &str, current: bool| DisplayChoice {
+        mode: "window".into(),
+        size: size.into(),
+        label: size.into(),
+        current,
+    };
+    let mut assets = Fake::new();
+    for name in ["kjk:graphics_page", "kjk:graphics_datapad"] {
+        assets.layouts.insert(name, graphics_layout());
+    }
+    let vm = ViewModel {
+        displays: vec![choice("1280x720", true), choice("1920x1080", false)],
+        ..ViewModel::default()
+    };
+    let mut menu = opened("options_graphics", &mut assets, &vm);
+    menu.step(&mut assets, &vm, &keys(&[Key::Down]));
+    menu.step(&mut assets, &vm, &keys(&[Key::Right]));
+    let mut resized = vm.clone();
+    resized.displays.insert(0, choice("1600x900", false));
+    menu.step(&mut assets, &resized, &keys(&[]));
+    let applied = settings_of(&press(&mut menu, &mut assets, &resized, "BTN_APPLY"));
+    vec![check(
+        "graphics_staged_display",
+        expect(
+            &format!("Apply after a size was put first sends {applied:?}"),
+            applied.contains(&("display.size".to_string(), "1920x1080".to_string())),
+        )
+        .map(|()| "1920x1080 chosen, 1600x900 put first, Apply sends 1920x1080".into()),
+    )]
 }

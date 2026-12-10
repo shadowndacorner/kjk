@@ -36,6 +36,203 @@ A power or feat that a mod adds at a place in the table where the game
 already has one keeps working. kjk finds the powers and feats its own rules
 know by their names in the table, not by their place in it.
 
+## New powers that act as the game's own
+
+A mod made for kjk can add a power that kjk casts as one of the game's own
+powers. For example, the sample mod Storm Bolt adds a power that kjk casts
+as Force Lightning. Storm Bolt deals the same damage as Force Lightning,
+but it uses 15 Force points instead of 20. Enemies who know Storm Bolt use
+it as they use Force Lightning.
+
+Such a mod lists its powers in a `powers` folder, as
+`docs/modding-sdk/tier1-spec.md` describes. A mod cannot change how kjk
+casts the game's own powers. When two mods make the same power act as
+different game powers, the mod loaded last decides.
+
+## New lightsaber styles
+
+A mod made for kjk can add a lightsaber style. A mod's style is a variant
+of one of the five styles the game has: the fast, medium, strong, dual and
+staff styles. The mod sets three numbers for its style, each as a part of
+the base style's number. The first is the damage of each blow. The second
+is the time each swing takes. The third is the block points each block of
+a blade blow spends. Blocks of blaster bolts and of beasts' attacks
+spend the base style's block points. Each number may be from half to twice the base style's. For
+example, the sample mod Form Zero adds a variant of the medium style that
+deals 90% of its damage, takes 110% of its time for each swing, and spends
+80% of its block points on each block.
+
+The mod also names the characters who fight in its style: the player's
+character, creatures by their template, or creatures by their tag. Such a
+character fights in the style while it holds any melee blade in the base
+style. That includes lightsabers, vibroblades, swords, and quarterstaffs.
+A style that does not name the player's character never applies to it.
+
+A mod's style needs the Advanced combat rules and Movie Duels, because the
+style stands in a copy of one of Movie Duels' stance sets. Without Movie
+Duels no character fights in a mod's style. A mod cannot give its style
+moves or animations of its own. When two mods add a style with the same
+name, the mod loaded last decides.
+
+Such a mod lists its styles in a `styles` folder, as
+`docs/modding-sdk/tier1-spec.md` describes.
+
+## Scripts, text and numbers in a mod made for kjk
+
+A mod made for kjk can ship its scripts as source code. kjk compiles every
+`.nss` file in the mod's folder and in its `override` folder when it loads
+the mod, so the mod needs no compiled `.ncs` files. When a script does not
+compile, kjk does not load the mod and names the file and the line.
+
+A script can name a row that a mod adds to a table by the row's label. For
+example, `ROW_POISON_SITH_BLEED` is the number of the row `SITH_BLEED` in
+`poison.2da`. kjk writes in the number the row has after every mod's rows
+are added, so a second mod that adds rows to the same table does not break
+the script.
+
+A mod can add its own text to the game. It lists the lines in a `text`
+folder, and its table rows name them:
+
+```toml
+# text/strings.toml
+[lines]
+name = "Force Bleed"
+
+# records/spells.rec.toml
+record = "tsl:2da/spells/SITH_BLEED"
+[fields]
+name = "@sith-bleed.name"
+```
+
+A mod can also keep numbers of its own in its rule files, under its own
+name:
+
+```toml
+# rules/balance.toml
+[mods.sith-bleed]
+saber_bonus = 10
+```
+
+The sample mod Sith Bleed in `samples/mods/sith-bleed` uses all three.
+`docs/modding-sdk/tier1-spec.md` describes the rules.
+
+## Code in a mod made for kjk
+
+A mod made for kjk can bring code that runs inside the game's rules. The
+code is a WebAssembly module, built from Rust or another language that
+compiles to WebAssembly. It can change the damage of a hit, deal damage
+over time from a lasting effect, add to what a Force power does, bid for
+the power an enemy casts, and change the numbers of a lightsaber move.
+`docs/WASM.md` describes what a module may do, and
+`docs/modding-sdk/tier3-spec.md` describes how a mod declares it.
+
+The mod names its module and the hook functions it offers in a `[wasm]`
+section of its `mod.toml`:
+
+```toml
+[capabilities]
+wasm = true
+
+[wasm]
+module = "sith_bleed.wasm"
+rules = ["saber_bonus"]
+rows = ["spells.SITH_BLEED"]
+
+[wasm.hooks]
+kjk_on_damage = 0
+```
+
+`rules` names numbers from the mod's rule files, and `rows` names rows of
+the merged tables by their labels. kjk passes these numbers to the module
+once, when it loads the module. `kjk mod build <folder>` builds the module
+from the Rust crate in the mod's `wasm` folder. `kjk mod check <folder>`
+checks that the module is valid and exports every hook function the
+section lists.
+
+The game runs the code the same way on every computer, so co-op peers and
+replays agree. A module that misbehaves is stopped, and the game goes on
+as if its hook had not run. Release builds of kjk run such mods. A build
+made without the cargo feature `wasm-mods` refuses a profile with such a
+mod and says so.
+
+The sample mod Sith Bleed adds its lightsaber bonus with such a module.
+
+## Mod keys and mod actions
+
+A mod can declare keys in `[inputs.<id>]` in its `mod.toml`, together with
+`capabilities.inputs = true`:
+
+```toml
+[capabilities]
+inputs = true
+
+[inputs.cast_bleed]
+name = "Cast Force Bleed"
+default_key = "KeyO"
+kind = "cast"
+power = "SITH_BLEED"
+```
+
+Each key has a player-facing `name`, an optional `default_key` (such as
+`"KeyO"` or `"Shift+KeyB"`), and one of three kinds:
+
+- `held`: allocates a bit in `Command::extra` (bits 16 to 63, up to 48 held
+  inputs across all mods in a profile). The mod's lightsaber-move and
+  action hooks read only their own mod's bits, shifted down to bit 0.
+- `cast`: casts the power whose `spells.2da` label is named by `power`,
+  using the same path as an action bar slot.
+- `action`: sends `Action::Mod` with an integer `tag` (and optional
+  `during_pause = true` to pass a tactical break; default `false`). A WASM
+  mod handles it in `kjk_on_action`.
+
+Bindings are stored in `settings.json` as `modkey.<mod>.<input>` and appear
+in the Controls screen under each mod's name.
+
+## Mod components (`[components.<id>]`)
+
+A mod that declares `components = true` under `[capabilities]` can attach
+per-entity byte payloads in `mod.toml`:
+
+```toml
+[components.bleed]
+size = 8
+sync = "all_peers"
+```
+
+Each component sets either `size = N` (fixed width, 1 to 64 bytes) or `max = N`
+(variable width, 1 to 512 bytes), and `sync = "all_peers"` or `"authority_only"`.
+
+- `all_peers` components are included in the snapshot, sent to co-op clients via
+  delta compression, restored on client rewind, and covered by each section's
+  8-byte BLAKE3 digest so desync reports name the mod, component, cell, and tick.
+- `authority_only` components stay on the host: they are saved and replayed,
+  never sent over the network, omitted from `Parts::hash`, and hidden from
+  client-predicted hooks (`SaberMove`).
+- A mod's hooks see only that mod's own components. Damage hooks read attacker
+  and target rows and can write target rows; `kjk_component_tick` runs once per
+  step on the host over the mod's non-empty tables in `SimId` order.
+- Rows move with entities into and out of module stashes and companion stashes,
+  and are deleted when an entity is removed. Loading a save in a profile that
+  lacks or resized a component logs a warning naming the mod and clears that
+  section so play continues.
+
+### Component bandwidth limits and design advice
+
+Profile mount and `kjk mod check` enforce per-character byte limits:
+
+- At most 32 bytes per character of `all_peers` components for one mod.
+- At most 96 bytes per character of `all_peers` components across all mods in a profile.
+- At most 512 bytes per character of `authority_only` components across a profile.
+
+Store **end timestamps** (`start_ms`, `end_ms`), not per-tick countdowns or
+counters, in `all_peers` components. Unchanged component bytes compress to a
+single `BLOB_SAME` flag bit on the wire. In 3-player LAN measurements
+(`docs/NET.md`), Sith Bleed's 8-byte timestamp component on 20 bleeding
+characters adds only **0.03 KB/s** per client (100% single-datagram frames).
+A 32-byte component on 160 characters changing once per second adds **11.2 KB/s**,
+whereas mutating all 32 bytes every tick adds **366.8 KB/s** (7.10 fragments per
+frame) and triggers the host's per-frame component budget warning (1,024 bytes).
+
 ## KOTOR 2's powers and feats in a modded KOTOR 1
 
 kjk adds KOTOR 2's Force powers and feats to KOTOR 1 when both games are
@@ -47,18 +244,12 @@ name. For example, K2 Force Powers for K1 brings its own Master Heal and
 Force Scream, so KOTOR 2's are not added a second time. Each power then
 appears once at level-up, as the mod made it.
 
-K2 Force Powers for K1 names two of its rows Improved Force Barrier. The
-second of them is its Master Force Barrier. kjk cannot tell from the name
-that this row is Master Force Barrier, so KOTOR 2's own Master Force
-Barrier is added as well. A Jedi then sees Master Force Barrier twice at
-level-up.
-
 ## Mods we have tried
 
 - High-Level Force Powers 2.0 and 2.1 for KOTOR 2. All 22 of its powers
   can be learned at level-up and cast with the mod's own scripts. Its
-  clone, poison and Force shield work. Two effects do not work yet (see
-  below).
+  clone, poison, Force shield, Force Pull leap, and Omniscience blaster
+  deflection work.
 - Powers of the Triumvirate for KOTOR 2, installed on Windows with the
   mod's own installer. Its three powers can be learned at level 24 by the
   Sith prestige classes. Hunger makes an aura around the caster. Every 6
@@ -81,16 +272,6 @@ level-up.
   executable, so a mod or patch that edits it has no effect.
 - Two mods that replace the same script. The mod installed last wins, as
   in the original game, and the other mod's change is lost.
-- A few effects that kjk does not carry out yet. High-Level Force Powers'
-  Omniscience does not make every blaster bolt deflect. Its Force Pull
-  damages, knocks down and pulls the enemy, but the enemy does not leap
-  toward the caster.
-- A feat whose effect comes from a replaced creature script. Some feat
-  mods replace the script that runs on every creature about once a second.
-  That script checks for the mod's feat and applies the bonus. kjk runs
-  this script on companions and other creatures, but not on the character
-  the player controls. The feat is shown and saved, and the player's own
-  character does not get its bonus.
 - Scripts compiled by the Python package of HoloPatcher (version 1.5.3
   from PyPI) on a Mac or on Linux. That version compiles a mod's scripts
   with a compiler of its own, and the compiled scripts pass the values for
@@ -99,9 +280,82 @@ level-up.
   learned and shown. Install the mod on Windows instead, where the patcher
   uses the compiler that ships with the mod, and copy the patched game
   folder over.
-- A mod that adds effect icons to KOTOR 1 may take the numbers of KOTOR
-  2's effect icons. A KOTOR 2 power then shows the mod's icon in the list
-  of effects on a character, while the power itself works.
+- kjk's own menu layouts and its design tokens: the files in
+  `data/ui/layouts` and `data/ui/tokens.json`, such as the graphics menu's
+  datapad. A mod cannot replace them yet, from the override folder or from
+  a profile (https://github.com/kjk-engine/kjk/issues/1106). A mod can
+  still replace the pictures of the datapad (`kjk_datapad_body` and the
+  others) and the textures that KOTOR's own menus use.
+
+## Console commands from a mod
+
+Mods can register custom console commands in `kjkconsole.2da` (placed in
+Override, a Steam Workshop mod, or a module archive). Each row defines one
+command that runs a compiled script (`.ncs`).
+
+| Column | Description |
+|---|---|
+| `label` | Command name (1–32 letters, digits, or `_`; case-insensitive). |
+| `script` | Script resref to run (1–16 letters, digits, or `_`). |
+| `args` | Comma-separated argument types: `int`, `text`, `item`, `creature`, `who`. Use `****` for no arguments. |
+| `help` | `dialog.tlk` string reference for the help description. |
+| `helptext` | Plain-text help description used when `help` is `****`. |
+
+Argument types:
+
+- `int`: an integer (at most 5 per command).
+- `text`: the rest of the line (must be the last argument).
+- `item` / `creature`: an item or creature template resref (validated against loaded game templates).
+- `who`: optional party slot (`me` or a number starting at `1`; must be the last argument).
+
+Each command can include at most one string argument (`text`, `item`, or
+`creature`) and at most one `who` argument. Because both `text` and `who`
+must be last, they cannot be combined in the same command.
+
+The script runs with the specified `who` party member as the caller
+(default: your character). In KOTOR 2, the script reads `int` arguments
+with `GetScriptParameter(1)`–`GetScriptParameter(5)` and the
+`text`/`item`/`creature` argument with `GetScriptStringParameter()`. KOTOR 1
+does not support script parameters, so KOTOR 1 mod commands only allow
+`who`.
+
+Example `kjkconsole.2da`:
+
+```
+2DA V2.0
+
+    label      script      args          help   helptext
+0   givekit    my_givekit  int,int,item  ****   "Gives the party credits and a number of an item."
+```
+
+Typing `givekit 500 2 g_w_lghtsbr01` passes `500` to
+`GetScriptParameter(1)`, `2` to `GetScriptParameter(2)`, and
+`"g_w_lghtsbr01"` to `GetScriptStringParameter()`.
+
+TSLPatcher and HoloPatcher can append rows to an existing `kjkconsole.2da`
+so multiple mods can add commands together.
+
+All mod commands count as cheats: they follow the session's cheat rules
+and permanently mark non-arena saves as **Cheats used**. In co-op, all
+players already share the same mod load order, and the host's lobby
+**Cheats** setting controls who can run them.
+
+Invalid rows never crash or block startup. Rows with bad labels, bad
+script resrefs, unsupported argument types/counts, built-in name conflicts,
+or duplicate labels (first row wins) are skipped and logged to `kjk.log`.
+Run `mods commands` in the console to list all active mod commands and any
+skipped rows with reasons. Typing a skipped command's name also prints why
+it was skipped.
+
+A row whose script is missing is kept and prints `Script "..." not found.`
+when run. Scripts follow standard limits (131,071 instructions max;
+unimplemented routines return default empty values).
+
+To run an ad-hoc script without adding a `kjkconsole.2da` row, use
+`runscript RESREF [WHO] [PARAMETERS]` (up to 5 integers followed by an
+optional trailing string after `WHO`). Note that kjk only preloads scripts
+referenced by a module or listed in `kjkconsole.2da`, so standalone mod
+scripts must appear in `kjkconsole.2da` to be loadable.
 
 ## Playing together
 
@@ -109,10 +363,16 @@ Co-op needs the same mods, installed in the same order, on both
 computers. kjk compares the game data of both computers, and a computer
 with other mods cannot join.
 
+A mod with a WebAssembly module must have the same module on both
+computers, byte for byte. A computer with another build of the module
+cannot join. The message says that the WASM code of the profile's mods
+differs. It does not name the mod, so check every mod with a WebAssembly
+module. A replay
+of a recording also needs the profile the recording was made with.
+`kjk sim replay --profile <file>` replays a recording with a profile.
+A replay without that profile, or with another one, stops before the first
+tick. Its message names the two profiles' digests.
+
 ## Saves
 
-A kjk save names powers and feats by their place in kjk's own numbering.
-When you install or remove a mod that adds powers or feats, a save made
-before may name other powers or feats than the ones the character had.
-Saves made before kjk's version of 17 November 2026 on a game with such
-mods installed may do the same.
+A kjk save records the campaign's power and feat table labels alongside each character's known powers, feats, active Force form, action bar slots, item-use picks, worn gear bonuses, companions, and carried items. When you add, reorder, or remove a mod that changes powers or feats and load an earlier save, kjk matches each saved power and feat back to its new row by table label instead of letting your character's powers shift. Any power or feat whose mod was removed is cleared cleanly and logged in `kjk.log`. Saves written before this update have no label table attached and continue to load using their saved row numbers.

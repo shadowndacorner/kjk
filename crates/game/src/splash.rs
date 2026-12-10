@@ -60,6 +60,70 @@ const DURATION: f32 = 3.15;
 const FADE_START: f32 = 2.65;
 const FADE_DURATION: f32 = 0.50;
 const SKIP_FADE: f32 = 0.22;
+/// Maximum wall-clock seconds to wait for frame delta to settle below 100 ms.
+/// Prevents slow integrated GPUs (<10 FPS during cold startup) from trapping the
+/// opaque `#121212` splash overlay on screen forever.
+const MAX_WARMUP_SECS: f32 = 1.5;
+/// Hard wall-clock ceiling (seconds) after which the splash always dismisses,
+/// even if per-frame clamped `elapsed` progresses slowly at low frame rates.
+const MAX_WALL_SECS: f32 = DURATION + 3.0;
+
+/// Pure timing state for the startup splash, kept decoupled from Bevy so
+/// slow-frame recovery and skip-during-warmup can be tested directly.
+#[derive(Debug, Clone, Default)]
+pub struct SplashClock {
+    pub elapsed: f32,
+    pub skip_at: Option<f32>,
+    pub warmup_frames: u8,
+    pub started: bool,
+}
+
+impl SplashClock {
+    /// Advances the splash clock by one frame.
+    ///
+    /// Returns `Some(fade_out)` while the splash remains visible, or `None`
+    /// once the splash should be despawned.
+    pub fn advance(&mut self, dt: f32, wall_secs: f32, skip_pressed: bool) -> Option<f32> {
+        // Hard wall-clock fallback guarantees the opaque splash backdrop can
+        // never permanently hide the main menu on very slow GPUs.
+        if wall_secs >= MAX_WALL_SECS {
+            return None;
+        }
+
+        // Allow skipping even while warmup frames are still settling (after a
+        // short grace period so an initial launch key/click doesn't skip it).
+        if skip_pressed && self.skip_at.is_none() && (self.elapsed > 0.12 || wall_secs > 0.12) {
+            self.started = true;
+            self.skip_at = Some(self.elapsed);
+        }
+
+        // Wait until the window and GPU pipelines have finished initial startup
+        // frames so the Möbius trace and audio begin in lockstep once visible,
+        // but cap the wait by wall-clock time so <10 FPS iGPUs never stall here.
+        if !self.started {
+            self.warmup_frames = self.warmup_frames.saturating_add(1);
+            if (self.warmup_frames < 3 || dt > 0.1) && wall_secs < MAX_WARMUP_SECS {
+                return Some(1.0);
+            }
+            self.started = true;
+        }
+
+        // Clamp huge first-frame dt spikes so the trace always starts smoothly.
+        self.elapsed += dt.min(0.05);
+        let t = self.elapsed;
+
+        let fade_out = match self.skip_at {
+            Some(at) => 1.0 - ease_in_out_cubic(clamp01((t - at) / SKIP_FADE)),
+            None => 1.0 - ease_in_out_cubic(clamp01((t - FADE_START) / FADE_DURATION)),
+        };
+
+        if fade_out <= 0.001 || t >= DURATION {
+            None
+        } else {
+            Some(fade_out)
+        }
+    }
+}
 
 /// High-DPI raster target for the Möbius strip (aspect matches `kjk.svg` ~1.91).
 const TEX_W: u32 = 512;
@@ -414,11 +478,9 @@ impl Geometry {
 
 #[derive(Resource)]
 struct SplashState {
-    elapsed: f32,
-    skip_at: Option<f32>,
-    warmup_frames: u8,
-    started: bool,
-    clip: Option<Clip>,
+    clock: SplashClock,
+    created_at: std::time::Instant,
+    clip_rx: Option<std::sync::Mutex<std::sync::mpsc::Receiver<Clip>>>,
     image: Handle<Image>,
     camera: Entity,
     root: Entity,
@@ -556,12 +618,15 @@ fn setup(
         })
         .id();
 
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(synth_splash_clip());
+    });
+
     commands.insert_resource(SplashState {
-        elapsed: 0.0,
-        skip_at: None,
-        warmup_frames: 0,
-        started: false,
-        clip: Some(synth_splash_clip()),
+        clock: SplashClock::default(),
+        created_at: std::time::Instant::now(),
+        clip_rx: Some(std::sync::Mutex::new(rx)),
         image,
         camera,
         root,
@@ -615,55 +680,53 @@ fn step(
         return;
     };
 
-    // Wait until the window and GPU pipelines have finished initial startup
-    // frames so the Möbius trace and audio begin in lockstep once visible.
-    if !state.started {
-        state.warmup_frames = state.warmup_frames.saturating_add(1);
-        if state.warmup_frames < 3 || time.delta_secs() > 0.1 {
-            return;
-        }
-        state.started = true;
-        if let (Some(clip), Some(added), Some(now)) =
-            (state.clip.take(), added.as_deref_mut(), now.as_deref_mut())
-        {
-            added.0.push((SOUND_NAME.into(), clip));
-            now.0.push(SOUND_NAME.into());
-        }
-    }
-
-    // Any skip input starts a fast 0.22s fade-out rather than a hard cut.
-    let skip_pressed = keys.as_deref().is_some_and(|keys| {
-        keys.just_pressed(KeyCode::Escape)
-            || keys.just_pressed(KeyCode::Space)
-            || keys.just_pressed(KeyCode::Enter)
-    }) || mouse
+    // Any key, click, or gamepad button starts a fast 0.22s fade-out.
+    let skip_pressed = keys
         .as_deref()
-        .is_some_and(|mouse| mouse.just_pressed(MouseButton::Left))
+        .is_some_and(|keys| keys.get_just_pressed().next().is_some())
+        || mouse
+            .as_deref()
+            .is_some_and(|mouse| mouse.just_pressed(MouseButton::Left))
         || gamepads.iter().any(|pad| {
             pad.just_pressed(GamepadButton::South)
                 || pad.just_pressed(GamepadButton::East)
                 || pad.just_pressed(GamepadButton::Start)
         });
-    if skip_pressed && state.skip_at.is_none() && state.elapsed > 0.12 {
-        state.skip_at = Some(state.elapsed);
-    }
 
-    // Clamp huge first-frame dt spikes so the trace always starts smoothly.
-    state.elapsed += time.delta_secs().min(0.05);
-    let t = state.elapsed;
-
-    let fade_out = match state.skip_at {
-        Some(at) => 1.0 - ease_in_out_cubic(clamp01((t - at) / SKIP_FADE)),
-        None => 1.0 - ease_in_out_cubic(clamp01((t - FADE_START) / FADE_DURATION)),
-    };
-
-    if fade_out <= 0.001 || t >= DURATION {
+    let wall_secs = state.created_at.elapsed().as_secs_f32();
+    let Some(fade_out) = state
+        .clock
+        .advance(time.delta_secs(), wall_secs, skip_pressed)
+    else {
         commands.entity(state.root).despawn();
         commands.entity(state.camera).despawn();
         commands.remove_resource::<SplashState>();
         showing.0 = false;
         return;
+    };
+
+    if !state.clock.started {
+        return;
     }
+
+    if let Some(rx) = state.clip_rx.as_ref() {
+        let polled = rx.lock().ok().map(|rx| rx.try_recv());
+        match polled {
+            Some(Ok(clip)) => {
+                state.clip_rx = None;
+                if let (Some(added), Some(now)) = (added.as_deref_mut(), now.as_deref_mut()) {
+                    added.0.push((SOUND_NAME.into(), clip));
+                    now.0.push(SOUND_NAME.into());
+                }
+            }
+            Some(Err(std::sync::mpsc::TryRecvError::Empty)) => {}
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) | None => {
+                state.clip_rx = None;
+            }
+        }
+    }
+
+    let t = state.clock.elapsed;
 
     // Update backdrop alpha for smooth dissolve straight into the live menu.
     if let Ok(mut bg) = roots.get_mut(state.root) {

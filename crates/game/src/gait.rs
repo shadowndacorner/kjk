@@ -39,6 +39,8 @@ use crate::scene::Animator;
 const EASE_S: f32 = 0.25;
 /// How fast the body turns to where it goes (degrees a second).
 const TURN_DEG_S: f32 = 720.0;
+/// Within this many degrees of JA's legs, catch-up turning stops.
+const CATCH_UP_DEG: f32 = 0.5;
 /// Below this (metres a second) the body is not going anywhere to face.
 const MOVING: f32 = 0.3;
 /// The clips, in `GaitClips::clips` order.
@@ -113,6 +115,9 @@ pub struct Gait {
     at: [f32; 3],
     /// Where the body faces (game degrees), turning to where it goes.
     facing: Option<f32>,
+    /// True after all gait weights hit zero until `facing` catches up to
+    /// JA's `legs_yaw`, so root yaw never snaps on exit.
+    catching_up: bool,
     last_ms: Option<f64>,
 }
 
@@ -137,18 +142,36 @@ impl Gait {
             weights: [0.0; 3],
             at: [0.0; 3],
             facing: None,
+            catching_up: false,
             last_ms: None,
         }
     }
 
-    /// At `ms`, `wanted` plays (none: JA's pose), the body moving so.
-    pub fn follow(&mut self, wanted: Option<usize>, motion: Motion, ms: f64) {
+    /// At `ms`, `wanted` plays (none: JA's pose), the body moving so, pushing
+    /// any authored `snd_Footstep` events passed this frame into `heard`.
+    /// `catch_up`: unarmed characters smooth root yaw back to `motion.legs`
+    /// after gait weights reach zero.
+    pub fn follow(
+        &mut self,
+        wanted: Option<usize>,
+        motion: Motion,
+        catch_up: bool,
+        ms: f64,
+        heard: &mut Vec<crate::clip_events::Heard>,
+    ) {
         let seconds = self
             .last_ms
             .map_or(0.0, |last| ((ms - last) / 1000.0) as f32);
         self.last_ms = Some(ms);
         let seconds = seconds.clamp(0.0, 0.25);
+        if !catch_up {
+            self.catching_up = false;
+        }
         let wanted = wanted.filter(|&clip| self.clips[clip].is_some());
+        let active = self.weights.iter().any(|&w| w > 0.0) || wanted.is_some();
+        if !active && !self.catching_up {
+            self.facing = Some(motion.legs);
+        }
         // Moving, it faces the way it goes; standing or under JA's pose, as
         // JA's legs do.
         let going = wanted.is_some_and(|clip| clip != PAUSE) && motion.speed > MOVING;
@@ -161,6 +184,20 @@ impl Gait {
             let target = if wanted == Some(clip) { 1.0 } else { 0.0 };
             *weight = ease(*weight, target, seconds / EASE_S);
         }
+        let still_active = self.weights.iter().any(|&w| w > 0.0);
+        self.catching_up = catch_up
+            && !still_active
+            && self
+                .facing
+                .is_some_and(|f| wrap(motion.legs - f).abs() > CATCH_UP_DEG);
+        let dominant = wanted
+            .filter(|&clip| clip == WALK || clip == RUN)
+            .or_else(|| {
+                [WALK, RUN]
+                    .into_iter()
+                    .filter(|&clip| self.clips[clip].is_some() && self.weights[clip] >= 0.5)
+                    .max_by(|&a, &b| self.weights[a].total_cmp(&self.weights[b]))
+            });
         for (clip, at) in self.at.iter_mut().enumerate() {
             let Some(animator) = &self.clips[clip] else {
                 continue;
@@ -170,14 +207,38 @@ impl Gait {
                 PAUSE => seconds,
                 _ => by_stride(motion.speed, seconds, self.strides[clip - 1], length),
             };
+            let before = *at;
             *at = (*at + advance).rem_euclid(length);
+            if Some(clip) == dominant && motion.speed > MOVING && advance > 0.0 {
+                heard.extend(
+                    crate::model_fx::passed(animator.clip(), before, *at)
+                        .filter_map(crate::clip_events::Heard::of)
+                        .filter(|event| *event == crate::clip_events::Heard::Footstep),
+                );
+            }
         }
     }
 
-    /// Where the body faces (game degrees) while a clip shows.
+    /// Whether the dominant active locomotion clip carries authored `snd_Footstep`
+    /// events so `ambience` should use `ClipSteps` instead of `FootTracker`.
+    pub fn has_step_events(&self) -> bool {
+        let dominant = [WALK, RUN]
+            .into_iter()
+            .filter(|&clip| self.clips[clip].is_some() && self.weights[clip] > 0.0)
+            .max_by(|&a, &b| self.weights[a].total_cmp(&self.weights[b]));
+        dominant.is_some_and(|clip| {
+            self.clips[clip].as_ref().is_some_and(|animator| {
+                animator.clip().events.iter().any(|(_, name)| {
+                    crate::clip_events::Heard::of(name) == Some(crate::clip_events::Heard::Footstep)
+                })
+            })
+        })
+    }
+
+    /// Where the body faces (game degrees) while a clip shows or catches up.
     pub fn facing(&self) -> Option<f32> {
         self.facing
-            .filter(|_| self.weights.iter().any(|weight| *weight > 0.0))
+            .filter(|_| self.weights.iter().any(|weight| *weight > 0.0) || self.catching_up)
     }
 
     /// Each clip's weight over the JA pose, by name (for `dump`).

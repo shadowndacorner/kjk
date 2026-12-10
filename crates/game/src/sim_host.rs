@@ -57,8 +57,12 @@ use crate::pad::Actions;
 use crate::play::BodyScene;
 use crate::scene::{Headless, SceneContent};
 use crate::settings::{Action, MouseFeel};
-use crate::sim_worker::{Order, Prepare, Stepper, WorldSlot};
+use crate::sim_worker::{HostLink, Order, OrderInput, Prepare, Stepper, Wait, WorldSlot};
 use crate::solo::Solo;
+#[cfg(feature = "probes")]
+pub use crate::view_clock::probes as view_clock_unit_probes;
+pub use crate::view_clock::view_ms;
+use crate::view_clock::{FrameIn, ViewClock};
 use net::session::LevelRequest;
 use rules::duel::slow_motion;
 use sim::combat::saber::SaberRules;
@@ -72,6 +76,22 @@ const KEPT_IN_A_JUMP: usize = 256;
 
 /// Ticks between the hashes a live session's recording keeps.
 const RECORD_EVERY: u64 = 100;
+
+/// The longest a frame waits for the ticks it has just queued. When they land
+/// in time, the frame draws them as the frame would without the step thread.
+const LANDING_WAIT: Duration = Duration::from_millis(2);
+
+/// How much each landed tick's step time moves the running mean that
+/// `Pacing` keeps, against what the mean held before.
+const TICK_US_WEIGHT: f64 = 0.2;
+
+/// How much each behind frame's landed ticks move the running mean of ticks
+/// landed per frame that `Pacing` keeps, against what the mean held before.
+const LANDED_WEIGHT: f64 = 0.2;
+
+/// The behind frames in a row after which the step thread counts as
+/// saturated (`Pacing::saturated`).
+const SATURATED_AFTER: u32 = 3;
 
 /// Degrees of view per unit of mouse motion (JA's `m_yaw` 0.022 at
 /// `sensitivity` 5).
@@ -120,6 +140,137 @@ pub struct Lifecycle {
     pub first: Option<Announcement>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct StepPolicy {
+    pub batch: bool,
+    pub async_queue: bool,
+    pub landing: Landing,
+}
+
+/// How long a frame waits for the ticks it has just queued.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Landing {
+    /// Up to `LANDING_WAIT`, and only when the ticks look able to land in it.
+    #[default]
+    Timed,
+    /// Until every queued tick has landed, so a probe's frames do not depend
+    /// on how the machine schedules the step thread.
+    Always,
+}
+
+/// How the step thread keeps up with the frames. It counts the frames in a
+/// row that began with ticks still in flight (behind frames), and keeps the
+/// mean ticks landed per behind frame and the mean step time per tick. It
+/// decides how many ticks a frame may queue and whether it waits for them.
+struct Pacing {
+    behind_frames: u32,
+    landed_per_frame_ema: f64,
+    tick_us_ema: f64,
+}
+
+impl Default for Pacing {
+    fn default() -> Self {
+        Self {
+            behind_frames: 0,
+            landed_per_frame_ema: 1.0,
+            tick_us_ema: 0.0,
+        }
+    }
+}
+
+impl Pacing {
+    fn stepped(&mut self, step_us: u64) {
+        self.tick_us_ema += (step_us as f64 - self.tick_us_ema) * TICK_US_WEIGHT;
+    }
+
+    /// A frame began, with `landed` ticks landed since the last one. It is
+    /// a behind frame when ticks were still in flight (`behind`).
+    fn framed(&mut self, behind: bool, landed: usize) {
+        if !behind {
+            self.behind_frames = 0;
+            return;
+        }
+        self.behind_frames = self.behind_frames.saturating_add(1);
+        if self.behind_frames == 1 {
+            self.landed_per_frame_ema = (landed as f64).max(1.0);
+        } else {
+            self.landed_per_frame_ema +=
+                (landed as f64 - self.landed_per_frame_ema) * LANDED_WEIGHT;
+        }
+    }
+
+    /// Whether the step thread has been behind for `SATURATED_AFTER` frames
+    /// in a row.
+    fn saturated(&self) -> bool {
+        self.behind_frames >= SATURATED_AFTER
+    }
+
+    /// The most ticks that may be in flight. When the step thread was
+    /// `saturated` as the frame began, that is one more than the frames land
+    /// on average, and at least 2. Otherwise it is `sim::MAX_CATCH_UP`.
+    fn queue_cap(&self, saturated: bool) -> u32 {
+        if saturated {
+            (self.landed_per_frame_ema.ceil() as u32 + 1).clamp(2, sim::MAX_CATCH_UP)
+        } else {
+            sim::MAX_CATCH_UP
+        }
+    }
+
+    /// A new world: no frame is behind. The step time per tick is kept.
+    fn reset(&mut self) {
+        self.behind_frames = 0;
+        self.landed_per_frame_ema = 1.0;
+    }
+
+    /// How long a frame that has just queued `queued` ticks waits for them.
+    /// With `Landing::Timed`, it does not wait when this frame is behind,
+    /// nor when the mean time per tick says the ticks would not all land
+    /// within `LANDING_WAIT`.
+    fn wait_for(&self, landing: Landing, queued: usize) -> Option<Wait> {
+        match landing {
+            Landing::Timed => {
+                let expected_us = queued as f64 * self.tick_us_ema;
+                (self.behind_frames == 0 && expected_us <= LANDING_WAIT.as_micros() as f64)
+                    .then(|| Wait::Until(Instant::now() + LANDING_WAIT))
+            }
+            Landing::Always => Some(Wait::Unbounded),
+        }
+    }
+}
+
+fn env_switch(name: &str, default: bool) -> bool {
+    match std::env::var(name) {
+        Ok(value) => match value.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "on" => true,
+            "0" | "false" | "off" => false,
+            _ => default,
+        },
+        Err(_) => default,
+    }
+}
+
+impl Default for StepPolicy {
+    fn default() -> Self {
+        Self {
+            batch: true,
+            async_queue: true,
+            landing: Landing::default(),
+        }
+    }
+}
+
+impl StepPolicy {
+    pub fn from_env() -> Self {
+        let batch = env_switch("KJK_STEP_BATCH", true);
+        let async_queue = batch && env_switch("KJK_STEP_ASYNC", true);
+        Self {
+            batch,
+            async_queue,
+            landing: Landing::default(),
+        }
+    }
+}
+
 /// What `kjk sim view` and `kjk play` run.
 pub struct SimSetup {
     pub setup: Setup,
@@ -140,6 +291,11 @@ pub struct SimSetup {
     /// The camera's seat in a world run here (`OwnSeat`): seat 0, or
     /// another player's in a recording watched (`kjk play --seat`).
     pub seat: Seat,
+    pub step_policy: StepPolicy,
+    /// Runtime rulebook used when creating a fresh `SimWorld` or loopback client.
+    pub rules: Arc<rules::RuleBook>,
+    /// Resolved mod inputs of the active profile, if any.
+    pub mod_inputs: session::mod_hooks::ModInputs,
 }
 
 /// The network role of a run (`kjk play`, `kjk host`, `kjk join`).
@@ -295,14 +451,6 @@ fn forget_world_tick(authority: Option<Res<Authority>>, mut world_tick: ResMut<W
     if authority.is_none() && world_tick.0.is_some() {
         world_tick.0 = None;
     }
-}
-
-/// The moment the views show (ms): between the last two snapshots, by the
-/// blend.
-pub fn view_ms(presented: &Presented) -> f64 {
-    let (previous, current) = (presented.previous(), presented.current());
-    previous.time_ms as f64
-        + (current.time_ms as f64 - previous.time_ms as f64) * f64::from(presented.alpha())
 }
 
 /// How long the host's world has waited for movies and breaks (ms): real
@@ -770,6 +918,10 @@ struct Authority {
     /// stepped on the step thread.
     stepped_here: u64,
     stepped_beside: u64,
+    reset_checked: bool,
+    step_policy: StepPolicy,
+    pacing: Pacing,
+    metrics: StepMetrics,
     lifecycle: Option<Lifecycle>,
     job: Option<Job>,
     /// Transitions that failed to plan, as (module, arrival): not asked
@@ -806,6 +958,70 @@ struct Authority {
     /// for the whole session.
     show_replies: Option<bool>,
     slowed: Slowed,
+    view_clock: ViewClock,
+}
+
+#[derive(Default)]
+struct Stat {
+    sum: f64,
+    max: f64,
+    samples: u64,
+}
+
+impl Stat {
+    fn record(&mut self, value: f64) {
+        self.sum += value;
+        self.max = self.max.max(value);
+        self.samples += 1;
+    }
+
+    fn mean(&self) -> f64 {
+        if self.samples > 0 {
+            self.sum / self.samples as f64
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Async queue metrics reported in `facts.json` and Perfetto traces.
+#[derive(Default)]
+struct StepMetrics {
+    frame_wait_ms: f64,
+    wait: Stat,
+    frames_without_new_tick_while_due: u64,
+    view_held_frames: u64,
+    max_queue_depth: usize,
+    cap_hits: u64,
+    dropped_ms_total: u64,
+    picture_age: Stat,
+    step_busy_us_total: u64,
+    first_step_at: Option<Instant>,
+    last_step_at: Option<Instant>,
+}
+
+impl StepMetrics {
+    fn record_wait(&mut self, elapsed: Duration) {
+        let ms = elapsed.as_secs_f64() * 1000.0;
+        self.frame_wait_ms += ms;
+        self.wait.record(ms);
+    }
+
+    fn record_picture_age(&mut self, age_ms: f64) {
+        self.picture_age.record(age_ms);
+    }
+
+    fn step_busy_share(&self) -> f64 {
+        let (Some(start), Some(end)) = (self.first_step_at, self.last_step_at) else {
+            return 0.0;
+        };
+        let wall_us = end.saturating_duration_since(start).as_micros() as f64;
+        if wall_us > 0.0 {
+            (self.step_busy_us_total as f64 / wall_us).min(1.0)
+        } else {
+            0.0
+        }
+    }
 }
 
 /// A perfect block's slow motion (`rules::duel::slow_motion`, the option
@@ -831,7 +1047,7 @@ impl Slowed {
                     .seen
                     .is_some_and(|(was, before)| was == id && before != at)
         });
-        if on && snapshot.saber_rules.duel() && blocked {
+        if on && snapshot.saber_rules.perfect_blocks() && blocked {
             self.until = now + f64::from(slow_motion::MS) / 1000.0;
         }
         self.seen = seen;
@@ -979,7 +1195,11 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             lifecycle,
             net,
             seat,
+            step_policy,
+            rules: rulebook,
+            mod_inputs,
         } = setup;
+        app.insert_resource(crate::settings::ActiveModInputs(mod_inputs));
         let player = matches!(driver, Driver::Player(_));
         if player {
             app.insert_resource(PlayerCursor);
@@ -990,9 +1210,11 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             Net::Join(joining) => {
                 let start = match world {
                     Some(mut world) => world.snapshot(),
-                    None => SimWorld::new(setup.world, level.clone())
-                        .map(|mut world| world.snapshot())
-                        .map_err(|error| format!("the stage's world: {error}"))?,
+                    None => {
+                        SimWorld::new_with_rules(setup.world, level.clone(), Arc::clone(&rulebook))
+                            .map(|mut world| world.snapshot())
+                            .map_err(|error| format!("the stage's world: {error}"))?
+                    }
                 };
                 crate::net_join::install(app, *joining, level, start, driver, lifecycle);
                 return Ok(());
@@ -1007,7 +1229,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
         // bounded.
         let mut world = match world {
             Some(world) => world,
-            None => SimWorld::new(setup.world, level.clone())
+            None => SimWorld::new_with_rules(setup.world, level.clone(), Arc::clone(&rulebook))
                 .map_err(|error| format!("a new world: {error}"))?,
         };
         // A live world plays by the saber rules the settings choose (a
@@ -1057,7 +1279,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
                     Recorder::new(
                         rate.hz(),
                         last.clone(),
-                        world.level().id(),
+                        world.level(),
                         RECORD_EVERY,
                         world.stance_ids(),
                     )
@@ -1080,8 +1302,16 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
                 world.script_state(),
             )
         });
-        let solo = Solo::new(world.level(), request, rate, &last, listen, &folder)
-            .map_err(|error| format!("the session: {error}"))?;
+        let solo = Solo::new_with_rules(
+            world.level(),
+            request,
+            rate,
+            &last,
+            listen,
+            &folder,
+            rulebook,
+        )
+        .map_err(|error| format!("the session: {error}"))?;
         let mut states = States::default();
         states.0.insert("world".into(), true);
         states.0.insert("loading".into(), false);
@@ -1105,6 +1335,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
         app.init_resource::<SelectedPower>();
         app.init_resource::<Loading>();
         crate::report::game_started(app);
+        let view_clock = ViewClock::new(last.clone());
         app.insert_resource(Authority {
             seat,
             world: WorldSlot::new(world),
@@ -1125,6 +1356,10 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             most: 0,
             stepped_here: 0,
             stepped_beside: 0,
+            reset_checked: false,
+            step_policy,
+            pacing: Pacing::default(),
+            metrics: StepMetrics::default(),
             lifecycle,
             job: None,
             declined: Vec::new(),
@@ -1138,6 +1373,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             damage_taken,
             show_replies,
             slowed: Slowed::default(),
+            view_clock,
         });
     }
     Ok(())
@@ -1192,7 +1428,7 @@ impl PlayerInput<'_, '_> {
         self.photo.as_deref().filter(|photo| photo.is_on())
     }
 
-    pub(crate) fn read(&self) -> Read {
+    pub(crate) fn read(&self, snapshot: &Snapshot, seat: Seat) -> Read {
         // In walk mode the keys and the mouse move the camera, never the
         // player.
         if crate::walk::on() {
@@ -1220,6 +1456,16 @@ impl PlayerInput<'_, '_> {
             .map(|actions| if held { Actions::default() } else { *actions });
         let mouse = mouse_look(self.motion.as_deref(), self.feel.as_deref(), grabbed);
         let pad = actions.map_or(Vec2::ZERO, |actions| actions.turn);
+        let pad = if headless || pad == Vec2::ZERO {
+            pad
+        } else {
+            let raised = snapshot
+                .body(seat)
+                .and_then(|entity| entity.fighter.as_ref())
+                .filter(|fighter| fighter.alive())
+                .map_or(0.0, |fighter| fighter.shooting.aim_share());
+            crate::pad::aimed_turn(pad, raised)
+        };
         // The orbit held turns the camera, not the player (`camera_tune`).
         let orbiting = self.orbit.as_ref().is_some_and(|orbit| orbit.held);
         // The power wheel open takes the mouse and the right stick for its
@@ -1488,12 +1734,20 @@ pub(crate) fn player_command(
         ]
         .iter()
         .filter(|(on, _)| *on)
-        .fold(0, |bits, (_, bit)| bits | bit),
+        .fold(bar.holds, |bits, (_, bit)| bits | bit),
+        extra: actions.mod_extra,
     };
     let mut command = share_button(command, actions.block_shared, || *hand);
     let own_key = held(Action::DuelAltAttack);
     if (own_key || actions.feat_under_block) && hand.blaster {
         command.holds |= sim::holds::FEAT;
+    } else if (own_key || actions.feat_under_block) && hand.bare {
+        command.holds |= sim::holds::GRAB;
+        // On the pad, LB with RT also sets ATTACK (`UNDER_BLOCK`); drop it so
+        // grabbing does not throw a punch at the same time.
+        if actions.feat_under_block {
+            command.buttons &= !buttons::ATTACK;
+        }
     } else if own_key {
         // The alternate attack's own key is never the shared button's press.
         command.buttons |= buttons::ALT_ATTACK;
@@ -1514,6 +1768,11 @@ pub(crate) struct InHand {
     /// What it holds is a blaster, which aims with the alternate attack's
     /// button (`pad::step`).
     pub blaster: bool,
+    /// Bare hands (`Delivery::Unarmed`). Under the Advanced rules, the shared
+    /// right mouse button stays reserved for Block (`share_button`) so players
+    /// kick with `G` on keyboard/mouse and `LT` on pad, and grab with `R` or
+    /// `LB + RT` (`holds::GRAB`).
+    pub bare: bool,
     /// What it holds is a single blade with no blade in the other hand
     /// (`sim::combat::picks::single_blade`). The next-feat key then cycles
     /// the saber style, as the saber style key does.
@@ -1521,9 +1780,9 @@ pub(crate) struct InHand {
 }
 
 impl InHand {
-    /// Under the duel rules, with a lightsaber or a melee blade in hand.
+    /// Under the duel rules, with a lightsaber, a melee blade, or bare hands.
     fn blocks(self) -> bool {
-        self.rules.duel() && self.blade
+        self.rules.block_button() && (self.blade || self.bare)
     }
 
     /// What the body `seat` moves holds in `last` (`Snapshot::body`: its own
@@ -1545,6 +1804,7 @@ impl InHand {
             rules: last.saber_rules,
             blade: matches!(delivery, Some(Delivery::Saber(_) | Delivery::Melee)),
             blaster: matches!(delivery, Some(Delivery::Blaster(_))),
+            bare: matches!(delivery, Some(Delivery::Unarmed)),
             single_blade,
         }
     }
@@ -1618,6 +1878,8 @@ struct Landed {
     notices: Vec<(Seat, sim::notice::Notice)>,
     for_net: Option<crate::sim_worker::ForNet>,
     stepped_at: net::NetTime,
+    step_us: u64,
+    published_epoch: Option<u16>,
 }
 
 impl Authority {
@@ -1637,7 +1899,7 @@ impl Authority {
                 Recorder::new(
                     self.setup.rate.hz(),
                     after.clone(),
-                    self.world.level().id(),
+                    self.world.level(),
                     RECORD_EVERY,
                     self.world.stance_ids(),
                 )
@@ -1656,16 +1918,27 @@ impl Authority {
         self.world.script_report().runs.clone()
     }
 
-    /// The world home, if it was being stepped: each of its ticks
-    /// recorded, in order, and the newest made the last. The rest is kept
-    /// for `advance` (`landed`). The actions of the ticks the step thread
-    /// did not step wait for the next tick again (`Solo::unstepped`).
-    fn settle(&mut self) {
-        let Some(away) = Stepper::land(&mut self.world, &mut self.stepper) else {
-            return;
-        };
-        self.stepped_beside += away.stepped.len() as u64;
-        for stepped in away.stepped {
+    fn is_checked_in(&self) -> bool {
+        self.stepper.as_ref().is_some_and(Stepper::is_checked_in)
+    }
+
+    fn in_flight(&self) -> usize {
+        self.stepper.as_ref().map_or(0, Stepper::in_flight)
+    }
+
+    fn reset_clock(&mut self, tick: u64) {
+        self.metrics.dropped_ms_total += self.clock.dropped().as_millis() as u64;
+        self.clock = Accumulator::new(self.setup.rate, tick);
+    }
+
+    fn record_stepped(&mut self, stepped: Vec<crate::sim_worker::Stepped>) {
+        self.stepped_beside += stepped.len() as u64;
+        if !stepped.is_empty() {
+            self.metrics.last_step_at = Some(Instant::now());
+        }
+        for stepped in stepped {
+            self.metrics.step_busy_us_total += stepped.step_us;
+            self.pacing.stepped(stepped.step_us);
             if let Source::Live {
                 recorder: Some(recorder),
             } = &mut self.source
@@ -1683,11 +1956,134 @@ impl Authority {
                 notices: stepped.notices,
                 for_net: stepped.for_net,
                 stepped_at: stepped.stepped_at,
+                step_us: stepped.step_us,
+                published_epoch: stepped.published_epoch,
             });
         }
-        if !away.unstepped.is_empty() {
+    }
+
+    fn finish_drained(&mut self, drained: crate::sim_worker::Drained) {
+        self.record_stepped(drained.stepped);
+        if drained.ended {
             self.cut = true;
-            self.solo.unstepped(away.unstepped);
+            self.reset_clock(self.last.tick);
+        }
+        if !drained.unstepped.is_empty() {
+            self.cut = true;
+            self.solo.unstepped(drained.unstepped);
+        }
+    }
+
+    fn poll_stepped(&mut self) {
+        let drained = Stepper::poll(&mut self.world, &mut self.stepper);
+        self.finish_drained(drained);
+    }
+
+    /// Waits for the `queued_now` ticks this frame has just queued, as long
+    /// as `Pacing::wait_for` says.
+    fn wait_landed(&mut self, queued_now: usize) {
+        if self.in_flight() == 0 {
+            return;
+        }
+        let Some(wait) = self.pacing.wait_for(self.step_policy.landing, queued_now) else {
+            return;
+        };
+        let _span = bevy::log::info_span!("sim.wait").entered();
+        let started = Instant::now();
+        let drained = Stepper::wait_landed(&mut self.world, &mut self.stepper, wait);
+        self.metrics.record_wait(started.elapsed());
+        self.finish_drained(drained);
+    }
+
+    /// Whether a player has called a break and no resume is waiting to
+    /// step past it (`Solo::resume_waiting`).
+    fn on_break(&self) -> bool {
+        self.last.paused_by.is_some() && !self.solo.resume_waiting()
+    }
+
+    fn wait_for_room(&mut self) {
+        if self.in_flight() == 0 {
+            return;
+        }
+        let _span = bevy::log::info_span!("sim.wait").entered();
+        let started = Instant::now();
+        let drained = Stepper::wait_one(&mut self.world, &mut self.stepper);
+        self.metrics.record_wait(started.elapsed());
+        self.metrics.cap_hits += 1;
+        self.finish_drained(drained);
+    }
+
+    fn settle(&mut self) {
+        if self.world.home() {
+            return;
+        }
+        let _span = bevy::log::info_span!("sim.wait").entered();
+        let started = Instant::now();
+        let drained = Stepper::home(&mut self.world, &mut self.stepper);
+        self.metrics.record_wait(started.elapsed());
+        self.finish_drained(drained);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn come_home(
+        &mut self,
+        presented: &mut PresentedSnapshot,
+        authority_snapshot: &mut AuthoritySnapshot,
+        world_tick: &mut WorldTick,
+        ui: &mut Option<ResMut<crate::ui_view::Ui>>,
+        loading: &mut Loading,
+        states: &mut States,
+        stepped: &mut usize,
+        frame_step_us: &mut u64,
+        held_up: &mut bool,
+    ) {
+        self.settle();
+        let settled = ingest_landed(
+            self,
+            presented,
+            authority_snapshot,
+            world_tick,
+            ui,
+            loading,
+            states,
+        );
+        *stepped += settled.stepped;
+        *frame_step_us += settled.step_us;
+        *held_up |= settled.held_up;
+    }
+
+    fn submit_orders(&mut self, orders: Vec<Order>, queued: bool) {
+        if orders.is_empty() {
+            return;
+        }
+        self.metrics.first_step_at.get_or_insert_with(Instant::now);
+        let installs = self.lifecycle.is_some();
+        let reset_checked = std::mem::take(&mut self.reset_checked);
+        let paused_by = self.last.paused_by;
+        let host = self.solo.hosting().then(|| HostLink {
+            hosted: self.solo.shared_hosted(),
+            waker: queued.then(|| self.solo.net_waker()).flatten(),
+        });
+        if queued {
+            Stepper::submit_queued(
+                &mut self.world,
+                &mut self.stepper,
+                orders,
+                installs,
+                reset_checked,
+                paused_by,
+                host,
+            );
+        } else {
+            Stepper::submit_batched(
+                &mut self.world,
+                &mut self.stepper,
+                orders,
+                installs,
+                reset_checked,
+                paused_by,
+                host,
+            );
         }
     }
 
@@ -1711,15 +2107,17 @@ impl Authority {
         ask: Option<HintAsk>,
         loading: &mut Loading,
     ) -> bool {
-        if self.lifecycle.is_none() {
+        if self.lifecycle.is_none() || self.job.is_some() {
             return false;
         }
-        let ask = ask.unwrap_or_else(|| {
-            self.settle();
-            HintAsk {
-                hints: self.world.hints(),
-                visited: self.last.visited(&request.module),
-            }
+        let key = (request.module.clone(), request.arrival.clone());
+        if !commanded && expect.is_none() && self.declined.contains(&key) {
+            return false;
+        }
+        self.settle();
+        let ask = ask.unwrap_or_else(|| HintAsk {
+            hints: self.world.hints(),
+            visited: self.last.visited(&request.module),
         });
         let Some(lifecycle) = &self.lifecycle else {
             return false;
@@ -1846,6 +2244,8 @@ pub(crate) fn current_save(world: &mut World) -> Option<Vec<u8>> {
         script: authority.world.script_state().clone(),
         snapshot,
         stances: authority.world.stance_ids(),
+        power_labels: authority.world.power_labels(),
+        feat_labels: authority.world.feat_labels(),
     };
     Some(save.encode())
 }
@@ -1904,6 +2304,7 @@ fn store(
             snapshot: sim::SNAPSHOT_FORMAT,
             story: saves::STORY_SCHEMA,
         }),
+        cheats: snapshot.cheats.used,
         ..saves::Meta::default()
     };
     let tick = snapshot.tick;
@@ -1913,8 +2314,11 @@ fn store(
         script: authority.world.script_state().clone(),
         snapshot,
         stances: authority.world.stance_ids(),
+        power_labels: authority.world.power_labels(),
+        feat_labels: authority.world.feat_labels(),
     };
     let world = save.encode();
+    let copy_world = save.encode_without_authority();
     let story = saves::Story::of(&save, authority.world.level());
     let root = crate::save_view::folder().ok_or("no folder for saves here")?;
     let id = match slot {
@@ -1927,7 +2331,7 @@ fn store(
     // same (`play::load`).
     let bytes = blake3::hash(&world);
     info!(target: "saves", id, tick, %hash, save = %bytes, "saved");
-    Ok((id, meta, world))
+    Ok((id, meta, copy_world))
 }
 
 /// A session started from a save, or from a save's story
@@ -2019,6 +2423,145 @@ pub fn slow_motion_probes() -> sim::probe::Checks {
             format!("new {slow:?}, option off {off:?}, JA {ja:?}, seen again {seen:?}"),
         ),
     )]
+}
+
+/// `ViewClock` unit probes plus host-level `sim_host::advance` probes verifying
+/// async presentation when `Snapshot::time_ms` diverges from `rate.time_ms(tick)`
+/// (reloaded saves, repeated pauses).
+#[cfg(feature = "probes")]
+pub fn view_clock_probes() -> sim::probe::Checks {
+    let mut checks = view_clock_unit_probes();
+    checks.push((
+        "host_offset_ahead_save_stays_low_latency",
+        probe_host_clock_offset("ahead", 2_763_970, 24_601_536),
+    ));
+    checks.push((
+        "host_offset_behind_pause_or_reload_interpolates_without_holding",
+        probe_host_clock_offset("behind", 2_763_970, 22_000_000),
+    ));
+    checks
+}
+
+#[cfg(feature = "probes")]
+fn probe_host_clock_offset(
+    tag: &str,
+    start_tick: u64,
+    start_time_ms: u64,
+) -> Result<String, String> {
+    let mut world = SimWorld::new(sim::WorldConfig::one_seat(), Level::arena())
+        .map_err(|error| error.to_string())?;
+    let mut snap = world.snapshot();
+    snap.tick = start_tick;
+    snap.time_ms = start_time_ms;
+    let world =
+        SimWorld::from_snapshot(&snap, Level::arena()).map_err(|error| error.to_string())?;
+
+    let dir = std::env::temp_dir().join(format!("kjk-host-clock-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+
+    let mut app = App::new();
+    app.insert_resource(Headless(true))
+        .init_resource::<Time<Real>>()
+        .init_resource::<AnimationTime>()
+        .init_resource::<HeldTick>()
+        .init_resource::<WorldTick>()
+        .init_resource::<DumpFacts>()
+        .init_resource::<ModuleRequest>()
+        .init_resource::<Waited>()
+        .init_resource::<Frozen>()
+        .init_resource::<ReloadRequest>()
+        .init_resource::<CameraAim>()
+        .init_resource::<States>()
+        .insert_resource(RunFolder(dir.clone()));
+
+    let setup = SimSetup {
+        setup: Setup {
+            world: sim::WorldConfig::one_seat(),
+            rate: TickRate::default(),
+            pilot: 1,
+        },
+        level: Level::arena(),
+        driver: Driver::Player(None),
+        aim: None,
+        recording: None,
+        world: Some(world),
+        lifecycle: None,
+        net: Net::Solo,
+        seat: Seat(0),
+        step_policy: StepPolicy {
+            batch: true,
+            async_queue: true,
+            landing: Landing::Always,
+        },
+        rules: Arc::new(rules::RuleBook::defaults()),
+        mod_inputs: session::mod_hooks::ModInputs::default(),
+    };
+    install(app.world_mut(), setup)?;
+    app.add_systems(Update, advance);
+
+    let mut playing_frames = 0usize;
+    let mut fractional_frames = 0usize;
+    let mut max_lag_behind_newest = 0.0f64;
+    let mut held_before_warmup = 0u64;
+
+    for _ in 0..200 {
+        app.world_mut()
+            .resource_mut::<Time<Real>>()
+            .advance_by(Duration::from_micros(16_667));
+        app.update();
+
+        let authority = app.world().resource::<Authority>();
+        if !authority.solo.playing() {
+            continue;
+        }
+        playing_frames += 1;
+        let presented = app.world().resource::<PresentedSnapshot>();
+        if playing_frames <= 25 {
+            held_before_warmup = authority.metrics.view_held_frames;
+        } else {
+            let lag = authority.last.time_ms as f64 - view_ms(&presented.0);
+            max_lag_behind_newest = max_lag_behind_newest.max(lag);
+            let alpha = presented.0.alpha();
+            if alpha > 0.0 && alpha < 1.0 {
+                fractional_frames += 1;
+            }
+        }
+        if playing_frames == 100 {
+            break;
+        }
+    }
+
+    let (held_after_warmup, picture_age_mean) = {
+        let authority = app.world().resource::<Authority>();
+        (
+            authority
+                .metrics
+                .view_held_frames
+                .saturating_sub(held_before_warmup),
+            authority.metrics.picture_age.mean(),
+        )
+    };
+    {
+        let mut authority = app.world_mut().resource_mut::<Authority>();
+        authority.settle();
+        authority.solo.shutdown(&dir);
+    }
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let pass = playing_frames == 100
+        && max_lag_behind_newest <= 40.0
+        && fractional_frames >= 20
+        && held_after_warmup == 0
+        && picture_age_mean > 5.0
+        && picture_age_mean <= 50.0;
+    sim::probe::check(
+        pass,
+        format!(
+            "playing_frames {playing_frames}, max_lag_behind_newest {max_lag_behind_newest:.2}ms, fractional_frames {fractional_frames}, held_after_warmup {held_after_warmup}, picture_age_mean {picture_age_mean:.2}ms"
+        ),
+    )
 }
 
 /// The world held after an install until its area can be drawn
@@ -2229,17 +2772,7 @@ fn send_copies(solo: &mut Solo, host: String, id: &str, meta: &saves::Meta, worl
     }
 }
 
-/// Whether a frame may hand all its ticks to the step thread
-/// (`sim_worker`). The view then shows the world a frame later (docs/SIM.md,
-/// "The step thread").
-fn batches() -> bool {
-    static WANTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *WANTED.get_or_init(|| std::env::var("KJK_STEP_BATCH").as_deref() != Ok("off"))
-}
-
-/// The screens that keep the world going while they are open: pazaak, whose
-/// game is played on the world's ticks, and a computer, whose conversation
-/// goes on with them. The loading screen is no menu.
+/// Screens that allow stepping to continue while open (`loading` is not a menu).
 const LIVE_SCREENS: [&str; 5] = [
     "pazaak_game",
     "pazaak_setup",
@@ -2248,12 +2781,120 @@ const LIVE_SCREENS: [&str; 5] = [
     "loading",
 ];
 
-/// Whether `stack` has a menu open that the world waits for in single
-/// player: any screen but the `LIVE_SCREENS`.
-fn holds_world(stack: &ui::screen::Stack) -> bool {
-    stack
-        .screens()
-        .any(|screen| !LIVE_SCREENS.contains(&screen.0))
+/// Whether the screens open in `stack` hold the world. They do in a game
+/// played alone while any screen is open that is not in `LIVE_SCREENS`,
+/// and never in a game others can join (`hosting`).
+pub(crate) fn menu_holds_world(hosting: bool, stack: &ui::screen::Stack) -> bool {
+    !hosting
+        && stack
+            .screens()
+            .any(|screen| !LIVE_SCREENS.contains(&screen.0))
+}
+
+struct Ingested {
+    stepped: usize,
+    step_us: u64,
+    held_up: bool,
+}
+
+#[derive(Clone, Copy)]
+enum StepMode {
+    Main,
+    Batched,
+    Queued,
+}
+
+fn ingest_landed(
+    authority: &mut Authority,
+    presented: &mut PresentedSnapshot,
+    authority_snapshot: &mut AuthoritySnapshot,
+    world_tick: &mut WorldTick,
+    ui: &mut Option<ResMut<crate::ui_view::Ui>>,
+    loading: &mut Loading,
+    states: &mut States,
+) -> Ingested {
+    let landed = std::mem::take(&mut authority.landed);
+    let cut = std::mem::take(&mut authority.cut);
+    let mut held_up = cut;
+    let mut stepped = 0usize;
+    let mut step_us = 0u64;
+    let any_landed = !landed.is_empty();
+    for landed in landed {
+        step_us += landed.step_us;
+        for (seat, notice) in landed.notices {
+            if authority.took(&notice) {
+                continue;
+            }
+            match notice {
+                sim::notice::Notice::Show(screen) => authority.solo.record_screen(seat, screen),
+                sim::notice::Notice::Sound(sound) => authority.solo.record_sound(seat, sound),
+                sim::notice::Notice::Explosion(explosion) => {
+                    authority.solo.record_explosion(seat, explosion)
+                }
+                notice => {
+                    let text = crate::loot::words(&notice, ui.as_deref_mut());
+                    authority.solo.record_notice(seat, &text);
+                }
+            }
+        }
+        if authority.job.is_none() {
+            match landed.published_epoch {
+                Some(epoch) => authority.solo.record_published_stepped(
+                    &landed.snapshot,
+                    landed.for_net.as_ref().and_then(|for_net| for_net.hash),
+                    epoch,
+                ),
+                None => match landed.for_net.as_ref() {
+                    Some(for_net) => authority.solo.record_stepped_hashed_at(
+                        &landed.input,
+                        &landed.snapshot,
+                        for_net.hash,
+                        for_net.split.clone(),
+                        landed.stepped_at,
+                    ),
+                    None => authority.solo.record_stepped_at(
+                        &landed.input,
+                        &landed.snapshot,
+                        landed.stepped_at,
+                    ),
+                },
+            }
+        }
+        stepped += 1;
+        let transition = landed.snapshot.transition.clone();
+        authority.forget_declined(transition.as_ref());
+        authority.view_clock.push(landed.snapshot.clone());
+        presented.1.push(landed.snapshot);
+        if authority.job.is_none()
+            && let Some(transition) = transition
+            && let Some(lifecycle) = &authority.lifecycle
+        {
+            let request = lifecycle.installer.request_from(
+                &authority.last,
+                &transition.module,
+                Some(&transition.tag),
+            );
+            if authority.start(request, false, None, None, loading) {
+                states.0.insert("loading".into(), true);
+                states.0.insert("world".into(), false);
+                held_up = true;
+            }
+        }
+    }
+    if any_landed {
+        authority.solo.flush();
+        world_tick.0 = (!authority.solo.hosting()).then_some(authority.last.tick);
+        authority_snapshot.0 = authority.last.clone();
+        held_up |= authority.last.paused_by.is_some();
+    }
+    if held_up {
+        authority.reset_clock(authority.last.tick);
+    }
+    Ingested {
+        stepped,
+        step_us,
+        held_up,
+    }
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -2299,10 +2940,13 @@ fn advance(
     ),
 ) {
     let authority = &mut *authority;
+    authority.metrics.frame_wait_ms = 0.0;
     let rate = authority.setup.rate;
-    // The ticks stepped beside the last frame: the session hears of them,
-    // in order, before this frame's commands, as it would have that frame.
-    authority.settle();
+    if authority.is_checked_in() {
+        authority.poll_stepped();
+    } else {
+        authority.settle();
+    }
     // A host publishes no tick, so `tick` holds only a game without co-op.
     world_tick.0 = (!authority.solo.hosting()).then_some(authority.last.tick);
     // This machine's seat as the session has it: a lobby's guest may play
@@ -2315,41 +2959,39 @@ fn advance(
         commands.insert_resource(OwnSeat(seat));
     }
     let own_seat = authority.seat;
-    let landed = std::mem::take(&mut authority.landed);
-    let cut = std::mem::take(&mut authority.cut);
-    for landed in &landed {
-        for (seat, notice) in landed.notices.iter().cloned() {
-            if authority.took(&notice) {
-                continue;
-            }
-            match notice {
-                sim::notice::Notice::Show(screen) => authority.solo.screen(seat, screen),
-                sim::notice::Notice::Sound(sound) => authority.solo.sound(seat, sound),
-                sim::notice::Notice::Explosion(explosion) => {
-                    authority.solo.explosion(seat, explosion)
-                }
-                notice => {
-                    let text = crate::loot::words(&notice, ui.as_deref_mut());
-                    authority.solo.notice(seat, &text);
-                }
-            }
-        }
-        match landed.for_net.as_ref() {
-            Some(for_net) => authority.solo.stepped_hashed_at(
-                &landed.input,
-                &landed.snapshot,
-                for_net.hash,
-                for_net.split.clone(),
-                landed.stepped_at,
-            ),
-            None => authority
-                .solo
-                .stepped_at(&landed.input, &landed.snapshot, landed.stepped_at),
-        }
-    }
     // The first frame keeps the starting snapshot for the views.
     if authority.frames > 0 {
         presented.1.clear();
+    }
+    let fresh = presented.1.len();
+    let initial_ingest = ingest_landed(
+        authority,
+        &mut presented,
+        &mut authority_snapshot,
+        &mut world_tick,
+        &mut ui,
+        &mut loading,
+        &mut states,
+    );
+    let any_landed_initial = initial_ingest.stepped > 0;
+    let mut stepped = initial_ingest.stepped;
+    let mut frame_step_us = initial_ingest.step_us;
+    let mut held_up = initial_ingest.held_up;
+    let behind = authority.is_checked_in() && authority.in_flight() > 0;
+    authority.pacing.framed(behind, initial_ingest.stepped);
+    let saturated = authority.pacing.saturated();
+    if (request.pending.is_some() || reload.0.is_some()) && !authority.world.home() {
+        authority.come_home(
+            &mut presented,
+            &mut authority_snapshot,
+            &mut world_tick,
+            &mut ui,
+            &mut loading,
+            &mut states,
+            &mut stepped,
+            &mut frame_step_us,
+            &mut held_up,
+        );
     }
     // A `module` command's install.
     if let Some((module, arrival)) = request.pending.take() {
@@ -2404,8 +3046,13 @@ fn advance(
                 Some(save) => {
                     let seats = authority.last.seats();
                     let tick = authority.last.tick;
-                    let (mut world, mut first) =
-                        crate::play::from_save(&save, &prepared.plan.level, seats, Some(tick))?;
+                    let (mut world, mut first) = crate::play::from_save(
+                        &save,
+                        &prepared.plan.level,
+                        seats,
+                        Some(tick),
+                        authority.world.rule_book(),
+                    )?;
                     // A headless session has no settings, so a save it
                     // loads takes targeted blocks from the environment.
                     let live = matches!(authority.source, Source::Live { .. });
@@ -2540,10 +3187,13 @@ fn advance(
                     hash: announcement.after.to_string(),
                 });
                 let after = Arc::new(after);
+                authority.reset_checked = true;
                 authority_snapshot.0 = after.clone();
+                authority.view_clock.reset(after.clone());
+                authority.pacing.reset();
                 presented.0 = Presented::shared(after.clone());
                 presented.1 = vec![after.clone()];
-                authority.clock = Accumulator::new(rate, after.tick);
+                authority.reset_clock(after.tick);
                 authority.last = after;
                 authority.generation += 1;
                 let mut body = None;
@@ -2620,26 +3270,17 @@ fn advance(
     // pause is a player's own). A replay steps its recorded ticks.
     let movie_up = input.movie_up();
     let live = matches!(authority.source, Source::Live { .. });
-    let on_break = live && authority.last.paused_by.is_some() && !authority.solo.resume_waiting();
+    let mut on_break = live && authority.on_break();
     let summary_up = live && input.summary_up() && !authority.solo.hosting();
-    // In single player the world also waits while a menu is open, as
-    // KOTOR's does. An action made on the menu (an item equipped, a
-    // purchase) still gets the ticks it needs to take effect.
     let menu_up = live
-        && !authority.solo.hosting()
         && matches!(authority.driver, Driver::Player(None))
-        && ui.as_deref().is_some_and(|ui| holds_world(&ui.stack))
+        && ui
+            .as_deref()
+            .is_some_and(|ui| menu_holds_world(authority.solo.hosting(), &ui.stack))
         && !authority.solo.action_waiting();
-    // It waits too after an install until the new area can be drawn whole
-    // behind the loading screen (`lifecycle_view::Picture`, issue 410): its
-    // scripts, conversations and fights start when the player can see them.
-    // Co-op players wait with it, as for a movie.
     let unseen = picture
         .as_deref()
         .is_some_and(|picture| picture.holds(loading.committed));
-    // Played alone, the world waits too while photo mode holds it, as for
-    // a menu, and a replay steps the one tick its step control lets
-    // through (`photo_mode`).
     let replaying = matches!(authority.source, Source::Replay { .. });
     let photo = input.photo().filter(|_| !authority.solo.hosting());
     let one_tick = replay.as_deref_mut().is_some_and(|replay| {
@@ -2647,36 +3288,142 @@ fn advance(
         std::mem::take(&mut replay.step) && replaying
     });
     let photo_up = photo.is_some_and(crate::photo_mode::PhotoMode::holds_world) && !one_tick;
-    let waiting = movie_up || on_break || summary_up || menu_up || unseen || photo_up;
+    let held_ms = held.0.map(|seconds| f64::from(seconds) * 1000.0);
+    let policy = authority.step_policy;
+    let beside = matches!(authority.source, Source::Live { .. }) && held_ms.is_none();
+    let can_batch = beside
+        && policy.batch
+        && match &authority.driver {
+            Driver::Player(None) => true,
+            Driver::Player(Some(_)) => authority.aim.is_none(),
+            Driver::Pilot => false,
+        }
+        && authority.last.paused_by.is_none()
+        && authority.declined.is_empty();
+    let held_at = held_tick.0.filter(|_| !authority.solo.hosting());
+    let mut waiting = movie_up || on_break || summary_up || menu_up || unseen || photo_up;
+    let installing_or_held_up = installing || held_up || authority.job.is_some();
+    let eligible_for_async = policy.async_queue
+        && can_batch
+        && held_at.is_none()
+        && !waiting
+        && !installing_or_held_up
+        && !one_tick;
+    if !eligible_for_async && authority.is_checked_in() {
+        authority.come_home(
+            &mut presented,
+            &mut authority_snapshot,
+            &mut world_tick,
+            &mut ui,
+            &mut loading,
+            &mut states,
+            &mut stepped,
+            &mut frame_step_us,
+            &mut held_up,
+        );
+        on_break = live && authority.on_break();
+        waiting = movie_up || on_break || summary_up || menu_up || unseen || photo_up;
+    }
+    let installing = authority.job.is_some();
     authority.solo.hold(waiting);
     frozen.0 = waiting;
-    // The session answers its players (the own client joins and loads
-    // before the world steps; a host waits for loaders after an install).
     authority.solo.pump();
     let playing = authority.solo.playing();
+    if !playing && authority.is_checked_in() {
+        authority.come_home(
+            &mut presented,
+            &mut authority_snapshot,
+            &mut world_tick,
+            &mut ui,
+            &mut loading,
+            &mut states,
+            &mut stepped,
+            &mut frame_step_us,
+            &mut held_up,
+        );
+    }
+    let mut step_mode = if policy.async_queue
+        && can_batch
+        && held_at.is_none()
+        && !waiting
+        && !installing
+        && playing
+        && !one_tick
+        && !held_up
+    {
+        StepMode::Queued
+    } else if beside {
+        StepMode::Batched
+    } else {
+        StepMode::Main
+    };
 
-    // The ticks due: by wall time, or up to the held animation time (less
-    // what the world waited); none while a module is being installed (its
-    // time is not the sim's), before the player's client plays, or while
-    // the world waits (`Waited`). A movie up takes the keys and the mouse
-    // too (`PlayerInput`).
-    let held_ms = held.0.map(|seconds| f64::from(seconds) * 1000.0);
     waited.frame(waiting, held_ms, time.delta_secs_f64() * 1000.0);
-    // The time the ticks are due up to, while it is held.
     let held_target = held_ms.map(|ms| (ms - waited.ms).max(0.0) as u64);
-    // Whether the world has reached the held time (`wait arrived`: an `anim`
-    // far ahead takes modules and frames to get to), or a replay ran out.
     let arrived = !installing
         && (held_target.is_none_or(|target| rate.time_ms(authority.last.tick) >= target)
             || matches!(&authority.source, Source::Replay { recording, next, .. } if *next == recording.ticks.len()));
     states.0.insert("arrived".into(), arrived);
-    let due: Vec<(u64, u32)> = if installing || !playing || waiting {
-        if !playing || waiting {
-            authority.clock = Accumulator::new(rate, authority.last.tick);
+    let scale = {
+        let open = wheel.as_ref().is_some_and(|wheel| wheel.open);
+        let wheel = crate::wheel_view::time_scale(open, authority.last.seats());
+        let photo = photo.map_or(1.0, crate::photo_mode::PhotoMode::scale);
+        (authority.slowed.scale(time.elapsed_secs_f64()))
+            .min(wheel)
+            .min(photo)
+    };
+    if matches!(step_mode, StepMode::Queued) && authority.in_flight() >= sim::MAX_CATCH_UP as usize
+    {
+        authority.wait_for_room();
+        let roomed = ingest_landed(
+            authority,
+            &mut presented,
+            &mut authority_snapshot,
+            &mut world_tick,
+            &mut ui,
+            &mut loading,
+            &mut states,
+        );
+        stepped += roomed.stepped;
+        frame_step_us += roomed.step_us;
+        held_up |= roomed.held_up;
+        if held_up || authority.job.is_some() || authority.last.paused_by.is_some() {
+            authority.come_home(
+                &mut presented,
+                &mut authority_snapshot,
+                &mut world_tick,
+                &mut ui,
+                &mut loading,
+                &mut states,
+                &mut stepped,
+                &mut frame_step_us,
+                &mut held_up,
+            );
+            step_mode = if beside {
+                StepMode::Batched
+            } else {
+                StepMode::Main
+            };
+        }
+    }
+    let due: Vec<(u64, u32)> = if installing || !playing || waiting || held_up {
+        if !playing || waiting || held_up {
+            authority.reset_clock(authority.last.tick);
         }
         Vec::new()
+    } else if matches!(step_mode, StepMode::Queued) {
+        let queue_cap = authority.pacing.queue_cap(saturated);
+        let room = queue_cap.saturating_sub(authority.in_flight() as u32);
+        // Under saturation, drop unsteppable catch-up time instead of banking
+        // multi-frame debt in `residual_ns` (which keeps `in_flight` stuffed
+        // and adds tens of milliseconds of input lag). When unsaturated, carry
+        // at most one tick across brief frame jitter.
+        let max_carry = if saturated { 0 } else { 1 };
+        authority
+            .clock
+            .advance_budget(time.delta().mul_f32(scale), room, max_carry)
     } else {
-        match held_target {
+        let due = match held_target {
             Some(target) => {
                 let mut due = Vec::new();
                 let mut tick = authority.last.tick;
@@ -2684,49 +3431,30 @@ fn advance(
                     tick += 1;
                     due.push((tick, rate.msec(tick)));
                 }
-                authority.clock = Accumulator::new(rate, tick);
+                authority.reset_clock(tick);
                 due
             }
-            // The step control of a stopped replay lets one tick through.
             None if one_tick => {
                 let tick = authority.last.tick + 1;
-                authority.clock = Accumulator::new(rate, tick);
+                authority.reset_clock(tick);
                 vec![(tick, rate.msec(tick))]
             }
-            // A perfect block slows the clock for a moment (`Slowed`). The
-            // power wheel slows it while it is open in a session of one
-            // seat (`wheel_view::time_scale`), and photo mode's speed does
-            // while it runs the world slowly (`photo_mode::Speed`). The
-            // scales never multiply. The clock runs at the slowest of them.
-            None => {
-                let open = wheel.as_ref().is_some_and(|wheel| wheel.open);
-                let wheel = crate::wheel_view::time_scale(open, authority.last.seats());
-                let photo = photo.map_or(1.0, crate::photo_mode::PhotoMode::scale);
-                let scale = (authority.slowed.scale(time.elapsed_secs_f64()))
-                    .min(wheel)
-                    .min(photo);
-                authority.clock.advance(time.delta().mul_f32(scale))
+            None => authority.clock.advance(time.delta().mul_f32(scale)),
+        };
+        match held_at {
+            Some(at) if due.last().is_some_and(|(tick, _)| *tick > at) => {
+                authority.reset_clock(at.max(authority.last.tick));
+                due.into_iter().filter(|(tick, _)| *tick <= at).collect()
             }
+            _ => due,
         }
     };
-    // Only a game without co-op is held (`tick`). A host that stopped its
-    // ticks would stop the world for every guest.
-    let held_at = held_tick.0.filter(|_| !authority.solo.hosting());
-    let due = match held_at {
-        Some(at) if due.last().is_some_and(|(tick, _)| *tick > at) => {
-            authority.clock = Accumulator::new(rate, at.max(authority.last.tick));
-            due.into_iter().filter(|(tick, _)| *tick <= at).collect()
-        }
-        _ => due,
-    };
-    let Read { actions, turn } = input.read();
+    let Read { actions, turn } = input.read(&authority.last, own_seat);
     if let (Some(degrees), Driver::Player(_)) = (turn, &authority.driver) {
         let held = held_pitch(&authority.last, own_seat);
         authority.look.turn(degrees, held);
     }
     let picked = replies.as_deref_mut().and_then(|input| input.pick.take());
-    // A scripted player, and a headless run without keys (`ui reply` in a
-    // run's commands), answer here: no key reading below takes the pick.
     let scripted = matches!(authority.driver, Driver::Player(Some(_))) || actions.is_none();
     if let Some(pick) = picked
         && authority.last.talk_for(own_seat).is_some()
@@ -2761,81 +3489,11 @@ fn advance(
     if let Some(exploded) = exploded.as_deref_mut() {
         exploded.0.extend(authority.solo.take_explosions());
     }
-    // The snapshots this frame steps are pushed after the first `fresh`.
-    let fresh = presented.1.len();
-    let mut stepped = 0;
-    // The ticks stepped beside the last frame are this frame's first; a
-    // transition or a break the last of them asked for holds the world
-    // from it. The step thread stopped at that tick (`cut`), and the
-    // clock goes back to it, so the ticks after it are due again later.
-    // There are at most `MAX_CATCH_UP` of them: the clock hands out no
-    // more in a frame.
-    let mut held_up = cut;
-    let any_landed = !landed.is_empty();
-    for landed in landed {
-        stepped += 1;
-        let transition = landed.snapshot.transition.clone();
-        authority.forget_declined(transition.as_ref());
-        presented.1.push(landed.snapshot);
-        if let Some(transition) = transition
-            && let Some(lifecycle) = &authority.lifecycle
-        {
-            let request = lifecycle.installer.request_from(
-                &authority.last,
-                &transition.module,
-                Some(&transition.tag),
-            );
-            if authority.start(request, false, None, None, &mut loading) {
-                states.0.insert("loading".into(), true);
-                states.0.insert("world".into(), false);
-                held_up = true;
-            }
-        }
-    }
-    if any_landed {
-        authority_snapshot.0 = authority.last.clone();
-        held_up |= authority.last.paused_by.is_some();
-    }
-    if held_up {
-        authority.clock = Accumulator::new(rate, authority.last.tick);
-    }
-    let due = if held_up { Vec::new() } else { due };
-    // A live frame's ticks are stepped beside the next frame's work
-    // (`sim_worker`); a held time's (a recording, `anim`) here, so the
-    // frame shows the moment it holds.
-    let beside = matches!(authority.source, Source::Live { .. }) && held_ms.is_none();
-    // The frame hands all its ticks to the step thread when it can make
-    // their commands before any of them is stepped, with nothing changed
-    // by that. It cannot in these cases, and then steps all but its last
-    // tick itself, as every frame does with `KJK_STEP_BATCH=off`:
-    // - A pilot or a minigame's bot drives. Their commands are kept as
-    //   they were, each made from the tick before it.
-    // - A break holds, and this frame's first tick may end it. The ticks
-    //   after it take the players' actions by whether it did
-    //   (`Solo::commands_for`).
-    // - A transition failed to plan (`declined`). The world goes on while
-    //   its steps still ask for it, and the step thread would stop at each.
-    // - Players can join over the network. The server takes a guest's
-    //   command for a tick when the tick's input is made, and counts a
-    //   command as late by the ticks it has been told were stepped. With
-    //   all the inputs made at the frame's start, a guest's commands would
-    //   have less time to arrive, and a late one would not be counted.
-    // A person's keys are read once a frame, so their commands are the
-    // same either way. One thing differs: which button a shared Block
-    // press stands for is decided by what the character held at the
-    // frame's start (`InHand`), for all the frame's ticks.
-    let batched = beside
-        && batches()
-        && match &authority.driver {
-            Driver::Player(None) => true,
-            Driver::Player(Some(_)) => authority.aim.is_none(),
-            Driver::Pilot => false,
-        }
-        && authority.last.paused_by.is_none()
-        && authority.declined.is_empty();
     let mut orders = Vec::new();
+    let due_len = due.len();
     let last_due = due.last().map(|(tick, _)| *tick);
     let module = authority.world.level().name().to_owned();
+    let queued = matches!(step_mode, StepMode::Queued);
     for (tick, msec) in due {
         let start_ms = rate.time_ms(tick - 1);
         // The player's command for the tick, made on its client: the
@@ -2943,31 +3601,21 @@ fn advance(
         let hosting = authority.solo.hosting();
         let snapshot = match &mut authority.source {
             Source::Live { recorder } => {
-                if beside && batched && hosting {
-                    let prepare = Prepare {
-                        hash: crate::solo::net_audit_enabled(),
-                        split: false,
-                        check: false,
-                    };
+                if hosting && can_batch {
                     orders.push(Order {
                         tick,
-                        input: TickInput::default(),
+                        input: OrderInput::Live,
                         msec,
-                        prepare,
-                        live: Some(crate::sim_worker::LiveInput {
-                            hosted: authority.solo.shared_hosted(),
-                            paused_by: authority.last.paused_by,
-                        }),
+                        prepare: Prepare {
+                            hash: crate::solo::net_audit_enabled(),
+                            split: false,
+                            check: false,
+                        },
                     });
                     if last_due != Some(tick) {
                         continue;
                     }
-                    Stepper::send(
-                        &mut authority.world,
-                        &mut authority.stepper,
-                        std::mem::take(&mut orders),
-                        authority.lifecycle.is_some(),
-                    );
+                    authority.submit_orders(std::mem::take(&mut orders), queued);
                     break;
                 }
                 // What the server has (the player's), and the pilot for the
@@ -2980,32 +3628,22 @@ fn advance(
                         input.insert(seat, *command);
                     }
                 }
-                if beside && (batched || last_due == Some(tick)) {
-                    // A host's tick is hashed on the step thread (when
-                    // auditing), and split there when a frame can be made
-                    // of it. A solo host's tick that its own client checks
-                    // is split on a thread of its own.
+                if queued || (beside && (can_batch || last_due == Some(tick))) {
                     let prepare = Prepare {
-                        hash: hosting && crate::solo::net_audit_enabled(),
-                        split: hosting && authority.solo.sends_on(tick),
-                        check: !hosting && authority.solo.checks_on(tick),
+                        hash: !queued && hosting && crate::solo::net_audit_enabled(),
+                        split: !queued && hosting && authority.solo.sends_on(tick),
+                        check: (queued || !hosting) && authority.solo.checks_on(tick),
                     };
                     orders.push(Order {
                         tick,
-                        input,
+                        input: OrderInput::Fixed(input),
                         msec,
                         prepare,
-                        live: None,
                     });
                     if last_due != Some(tick) {
                         continue;
                     }
-                    Stepper::send(
-                        &mut authority.world,
-                        &mut authority.stepper,
-                        std::mem::take(&mut orders),
-                        authority.lifecycle.is_some(),
-                    );
+                    authority.submit_orders(std::mem::take(&mut orders), queued);
                     break;
                 }
                 let snapshot = step(
@@ -3086,6 +3724,7 @@ fn advance(
         authority.forget_declined(transition.as_ref());
         let snapshot = Arc::new(snapshot);
         authority.solo.stepped(&input, &snapshot);
+        authority.view_clock.push(snapshot.clone());
         presented.1.push(snapshot.clone());
         // A replay's jump (`anim` far ahead) steps its ticks in one frame:
         // the view reads the last of them, and each holds about 100 KB.
@@ -3096,7 +3735,7 @@ fn advance(
         authority.last = snapshot;
         // A replay's install after this tick: the world waits for it.
         if authority.replay_install(tick, &mut loading) {
-            authority.clock = Accumulator::new(rate, tick);
+            authority.reset_clock(tick);
             states.0.insert("loading".into(), true);
             states.0.insert("world".into(), false);
             break;
@@ -3112,7 +3751,7 @@ fn advance(
                 Some(&transition.tag),
             );
             if authority.start(request, false, None, None, &mut loading) {
-                authority.clock = Accumulator::new(rate, tick);
+                authority.reset_clock(tick);
                 states.0.insert("loading".into(), true);
                 states.0.insert("world".into(), false);
                 break;
@@ -3120,9 +3759,32 @@ fn advance(
         }
         // A break called this tick: the world waits from here.
         if authority.last.paused_by.is_some() && matches!(authority.source, Source::Live { .. }) {
-            authority.clock = Accumulator::new(rate, tick);
+            authority.reset_clock(tick);
             break;
         }
+    }
+    let queue_depth = authority.in_flight();
+    let mut any_landed = any_landed_initial;
+    let mut held_while_waiting = false;
+    if queued && due_len > 0 && authority.job.is_none() {
+        authority.wait_landed(due_len);
+        let caught = ingest_landed(
+            authority,
+            &mut presented,
+            &mut authority_snapshot,
+            &mut world_tick,
+            &mut ui,
+            &mut loading,
+            &mut states,
+        );
+        stepped += caught.stepped;
+        frame_step_us += caught.step_us;
+        any_landed |= caught.stepped > 0;
+        // This says whether a tick that landed during the wait started a
+        // transition or a break, which the frame's earlier checks did not
+        // see.
+        held_while_waiting =
+            caught.held_up && (authority.job.is_some() || (live && authority.on_break()));
     }
     // Where the play is, for a crash's report.
     let last = &authority.last;
@@ -3141,40 +3803,109 @@ fn advance(
             crumbs.conversation = talk.map(|talk| (talk.dialog.clone(), talk.entry));
         }
     });
-    // The views blend the frame's last two snapshots; the rest they read
-    // from the list (all of them shared, none copied).
+    let tick_ms = 1000.0 / f64::from(rate.hz());
+    let dt_ms = time.delta_secs_f64() * 1000.0;
+    let issued_tick = authority
+        .stepper
+        .as_ref()
+        .and_then(Stepper::issued_tick)
+        .unwrap_or(authority.last.tick)
+        .max(authority.last.tick);
+    let paused_view = waiting || installing || held_while_waiting || !playing;
+    let unlanded = crate::view_clock::in_flight(
+        rate,
+        &authority.last,
+        issued_tick,
+        authority.clock.alpha(),
+        paused_view,
+    );
+    let in_flight_ms = unlanded.ms();
     let (previous, newest) = match &presented.1[fresh..] {
         [] => (None, None),
         [only] => (None, Some(only.clone())),
         [.., previous, newest] => (Some(previous.clone()), Some(newest.clone())),
     };
-    if let Some(newest) = newest {
-        if let Some(previous) = previous {
-            presented.0.push_shared(previous);
-        }
-        presented.0.push_shared(newest);
-    }
-    let alpha = match held_ms {
-        Some(ms) => {
-            let (from, to) = (
-                presented.0.previous().time_ms as f32,
-                presented.0.current().time_ms as f32,
-            );
-            if to > from {
-                ((ms - waited.ms) as f32 - from) / (to - from)
-            } else {
-                1.0
+    let apply_sync_presentation = |presented: &mut Presented| {
+        if let Some(newest) = &newest {
+            if let Some(previous) = &previous {
+                presented.push_shared(previous.clone());
             }
+            presented.push_shared(newest.clone());
         }
-        None if authority.job.is_some() => 1.0,
-        // The newest tick shown was the clock's at the frame before: the
-        // view is that frame's time, a tick behind, so it moves evenly
-        // however many ticks each frame hands over.
-        None if batched && presented.0.current().tick == authority.before.0 => authority.before.1,
-        None => authority.clock.alpha(),
+        let alpha = match held_ms {
+            Some(ms) => {
+                let (from, to) = (
+                    presented.previous().time_ms as f32,
+                    presented.current().time_ms as f32,
+                );
+                if to > from {
+                    ((ms - waited.ms) as f32 - from) / (to - from)
+                } else {
+                    1.0
+                }
+            }
+            None if authority.job.is_some() => 1.0,
+            // Match the previous frame's clock when the newest tick is from that frame.
+            None if can_batch && presented.current().tick == authority.before.0 => {
+                authority.before.1
+            }
+            None => authority.clock.alpha(),
+        };
+        presented.set_alpha(alpha);
     };
-    presented.0.set_alpha(alpha);
+    let frame_view = authority.view_clock.present(&FrameIn {
+        dt_ms,
+        scale,
+        tick_ms,
+        in_flight: unlanded,
+        newest_landed: &authority.last,
+        queued,
+        saturated,
+        paused: paused_view,
+        snap_to_sync: held_ms.is_some() || authority.job.is_some(),
+        current_view_ms: view_ms(&presented.0),
+    });
+    if frame_view.held {
+        authority.metrics.view_held_frames += 1;
+    }
+    match frame_view.presented {
+        Some(bracketed) => presented.0 = bracketed,
+        None => apply_sync_presentation(&mut presented.0),
+    }
     authority.before = (authority.clock.tick(), authority.clock.alpha());
+
+    authority.metrics.max_queue_depth = authority.metrics.max_queue_depth.max(queue_depth);
+    if queued && (queue_depth > 0 || due_len > 0) && !any_landed {
+        authority.metrics.frames_without_new_tick_while_due += 1;
+    }
+    let shown_ms = view_ms(&presented.0);
+    let issued_world_ms = authority.last.time_ms as f64 + in_flight_ms;
+    let newest_age_ms = in_flight_ms;
+    let picture_age_ms = (issued_world_ms - shown_ms).max(0.0);
+    if queued {
+        authority.metrics.record_picture_age(picture_age_ms);
+    }
+    if crate::perf::enabled() {
+        let frame_us = (time.delta_secs_f64() * 1_000_000.0).max(1.0);
+        let step_busy_pct = (frame_step_us as f64 / frame_us * 100.0).min(100.0);
+        crate::perf::counter(
+            "sim.step",
+            &[
+                ("wait_ms", authority.metrics.frame_wait_ms),
+                ("ticks_sent", due_len as f64),
+                ("ticks_landed", stepped as f64),
+                ("queue_depth", queue_depth as f64),
+                ("cap_hits", authority.metrics.cap_hits as f64),
+                (
+                    "view_held_frames",
+                    authority.metrics.view_held_frames as f64,
+                ),
+                ("picture_age_ms", picture_age_ms),
+                ("newest_age_ms", newest_age_ms),
+                ("step_busy_pct", step_busy_pct),
+            ],
+        );
+    }
 
     // A replay is over once its ticks and its installs are: its end must be
     // the recording's.
@@ -3206,10 +3937,14 @@ fn advance(
     };
     let last = &authority.last;
     let census = last.census();
+    let step_busy_share = authority.metrics.step_busy_share();
+    let dropped_ms =
+        authority.metrics.dropped_ms_total + authority.clock.dropped().as_millis() as u64;
     facts.0.insert(
         "sim".into(),
         serde_json::json!({
             "source": source,
+            "step_async": authority.step_policy.async_queue,
             "hz": authority.setup.rate.hz(),
             "tick": last.tick,
             "time_ms": last.time_ms,
@@ -3220,12 +3955,20 @@ fn advance(
             "script_runs": authority.script_runs(),
             "frames": authority.frames,
             "frames_without_tick": authority.idle_frames,
+            "frames_without_new_tick_while_due": authority.metrics.frames_without_new_tick_while_due,
+            "view_held_frames": authority.metrics.view_held_frames,
             "most_ticks_in_a_frame": authority.most,
-            // Ticks the main thread stepped itself, and ticks the step
-            // thread stepped (`sim_worker`).
             "ticks_on_main_thread": authority.stepped_here,
             "ticks_on_step_thread": authority.stepped_beside,
-            "dropped_ms": authority.clock.dropped().as_millis() as u64,
+            "dropped_ms": dropped_ms,
+            "wait_ms_total": authority.metrics.wait.sum,
+            "wait_ms_max": authority.metrics.wait.max,
+            "wait_frames": authority.metrics.wait.samples,
+            "max_queue_depth": authority.metrics.max_queue_depth,
+            "cap_hits": authority.metrics.cap_hits,
+            "picture_age_ms_mean": authority.metrics.picture_age.mean(),
+            "picture_age_ms_max": authority.metrics.picture_age.max,
+            "step_busy_share": step_busy_share,
             "replay_matched": replay,
         }),
     );
@@ -3273,10 +4016,13 @@ fn write_transcript(
     folder: Res<RunFolder>,
     mut written: Local<usize>,
 ) {
-    let Some(authority) = authority.filter(|authority| authority.world.home()) else {
+    let Some(authority) = authority else {
         return;
     };
-    let talk = &authority.world.script_report().talk;
+    let talk = authority.world.talk();
+    if talk.len() < *written {
+        *written = 0;
+    }
     if talk.len() <= *written {
         return;
     }
@@ -3345,6 +4091,8 @@ fn write_session(
         snapshot: (*authority.last).clone(),
         script: authority.world.script_state().clone(),
         stances: authority.world.stance_ids(),
+        power_labels: authority.world.power_labels(),
+        feat_labels: authority.world.feat_labels(),
     };
     for (name, bytes) in [("inputs.kjkr", recording), ("end.kjkv", save.encode())] {
         let path = folder.0.join(name);

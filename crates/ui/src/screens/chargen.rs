@@ -51,7 +51,7 @@ use rules::progression::creation::{HIGHEST, LOWEST, POINTS, RAISE_COST};
 
 use crate::edit::EditBox;
 use crate::intent::{CharacterDesc, GameAction, Intent, SessionIntent};
-use crate::paint::{Cell, CellLook, ControlState};
+use crate::paint::{Cell, CellLook, ControlState, Look};
 use crate::screen::{Grow, Screen, ScreenId, grown_extent};
 use crate::screens::tab::{enabled, hidden, image, shown, signed, skin_line, text, told};
 use crate::vm::{CharacterView, ClassView, Entry, PicksView, SceneView, ViewModel};
@@ -1122,7 +1122,10 @@ impl Chargen {
             // KOTOR 2's executable pulses each class button's highlight
             // border, which only the focused button shows.
             tag if tag.starts_with("BTN_SEL") => ControlState {
-                pulsing: self.lit.is_some_and(|at| TILES[at].0 == tag),
+                look: Look {
+                    pulsing: self.lit.is_some_and(|at| TILES[at].0 == tag),
+                    ..Look::default()
+                },
                 ..ControlState::default()
             },
             // Each class button's figure.
@@ -1522,13 +1525,20 @@ impl Screen for Chargen {
         }
     }
 
-    fn pointed(&mut self, list: &str, index: usize, _: &ViewModel) {
+    fn select(&mut self, list: &str, index: usize, _: &ViewModel) {
         if matches!(list, "LB_FEATS" | "LB_POWERS") {
             self.row = Some(index);
         }
     }
 
-    fn cell(&mut self, list: &str, index: usize, cell: usize, _: &ViewModel) {
+    fn select_cell(&mut self, list: &str, index: usize, cell: usize, _: &ViewModel) {
+        if matches!(list, "LB_FEATS" | "LB_POWERS") {
+            self.row = Some(index);
+            self.cell = cell;
+        }
+    }
+
+    fn hover_cell(&mut self, list: &str, index: usize, cell: usize, _: &ViewModel) {
         if matches!(list, "LB_FEATS" | "LB_POWERS") {
             self.row = Some(index);
             self.cell = cell;
@@ -1589,4 +1599,14 @@ impl Screen for Chargen {
             Step::Powers => "ACCEPT_BTN",
         })
     }
+}
+
+/// Character creation's choices, as the game reads them from its tables,
+/// for character creation and level up.
+pub fn stand_in(
+    source: &mut dyn crate::catalogue::Source,
+    vm: &mut crate::vm::ViewModel,
+) -> Result<(), String> {
+    vm.chargen = Some(source.chargen());
+    Ok(())
 }

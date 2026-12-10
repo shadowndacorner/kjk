@@ -301,6 +301,15 @@ pub fn passes_break(seat: Seat, action: &Action) -> bool {
     }
 }
 
+/// As `passes_break`, also letting through `Action::Mod` when that mod
+/// declared `during_pause = true` in `mod.toml`.
+pub fn passes_break_with(seat: Seat, action: &Action, hooks: &crate::hooks::Hooks) -> bool {
+    match action {
+        Action::Mod { mod_index, tag, .. } => hooks.action_passes_break(*mod_index, *tag),
+        _ => passes_break(seat, action),
+    }
+}
+
 /// The step runs: no break holds, or the step carries an action that
 /// passes one (`passes_break`).
 pub(super) fn running(party: Res<PartyState>) -> bool {
@@ -320,6 +329,7 @@ pub(super) fn breaks(
     mut party: ResMut<PartyState>,
     mut module: ResMut<super::Module>,
     mut notices: ResMut<crate::notice::Notices>,
+    hooks: Res<crate::hooks::Hooks>,
 ) {
     let held = party.paused_by.is_some();
     party.through = false;
@@ -339,7 +349,7 @@ pub(super) fn breaks(
                 .0
                 .actions()
                 .iter()
-                .any(|(seat, action)| passes_break(*seat, action));
+                .any(|(seat, action)| passes_break_with(*seat, action, &hooks));
     }
     if party.paused_by.is_some() && !party.through {
         clock.time_ms -= u64::from(clock.msec);
@@ -419,7 +429,13 @@ pub fn bit(seat: Seat) -> u64 {
 /// trigger's or an open doorway's tenant, or within a door's reach
 /// (`script::DOOR_REACH`) of the door's shape, open or closed, wherever
 /// along it (a door is run into or used, not stood in).
-fn at_exit(level: &Level, object: &Object, seat: Seat, body: &MotionState) -> bool {
+fn at_exit(
+    level: &Level,
+    object: &Object,
+    seat: Seat,
+    body: &MotionState,
+    book: &rules::RuleBook,
+) -> bool {
     let tenant = object.state.tenants & bit(seat) != 0;
     match object.kind {
         ObjectKind::Trigger => tenant,
@@ -430,7 +446,7 @@ fn at_exit(level: &Level, object: &Object, seat: Seat, body: &MotionState) -> bo
                     object.index,
                     body.origin,
                     body.maxs_z,
-                    crate::script::DOOR_REACH / UNIT,
+                    book.scripts.moves.door_reach / UNIT,
                 )
         }
         _ => false,
@@ -458,6 +474,7 @@ pub(super) fn ready(
     mut module: ResMut<super::Module>,
     mut notices: ResMut<crate::notice::Notices>,
     level: Res<super::Static>,
+    rulebook: Res<super::RuleBookRes>,
     (scripts, talking, holding, tabled, mut leaving): (
         Res<super::scripts::Scripts>,
         Res<super::Talking>,
@@ -546,7 +563,8 @@ pub(super) fn ready(
         let there: Vec<Seat> = standing
             .iter()
             .filter(|(seat, _, body)| {
-                walked.contains(&(proposal.via, *seat)) || at_exit(&level.0, exit, *seat, body)
+                walked.contains(&(proposal.via, *seat))
+                    || at_exit(&level.0, exit, *seat, body, &rulebook.0)
             })
             .map(|(seat, ..)| *seat)
             .collect();
@@ -587,7 +605,8 @@ pub(super) fn ready(
                 }
                 (Action::Force, _) if in_combat => notices.0.push((seat, Notice::InCombat)),
                 (Action::Force, Some(proposal))
-                    if seat == Seat(0) && now >= proposal.since_ms + FORCE_AFTER_MS =>
+                    if seat == Seat(0)
+                        && now >= proposal.since_ms + rulebook.0.party.exits.force_after_ms =>
                 {
                     forced = true;
                 }
