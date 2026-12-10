@@ -856,11 +856,11 @@ applies = ["spell:FORCE_POWER_SPEED_BURST", "spell:FORCE_POWER_KNIGHT_SPEED", "s
 
 [speed.scale]
 name = "Speed Bonus"
-value = 1.15
+value = 1.5
 unit = "×"
 range = [1, 3]
 summary = "All three ranks increase combat movement speed to {force.speed.scale:bare}×."
-source = "the owner's call, over JA's 1.7"
+source = "the owner's request in shadowndacorner/kjk#26 (opened 2026-11-22)"
 see = "sim::world::powers::Cast::upkeep"
 
 [speed.length_ms]
