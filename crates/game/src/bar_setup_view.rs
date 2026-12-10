@@ -40,6 +40,7 @@ fn named(content: Content) -> BarContent {
         Content::Mine => BarContent::Mine,
         Content::Feat(line) => BarContent::Feat(line as u8),
         Content::Stealth => BarContent::Stealth,
+        Content::Device(row) => BarContent::Device(row),
     }
 }
 
@@ -52,6 +53,7 @@ fn content_of(content: BarContent) -> Option<Content> {
         BarContent::Mine => Content::Mine,
         BarContent::Feat(at) => Content::Feat(*FeatLine::ALL.get(usize::from(at))?),
         BarContent::Stealth => Content::Stealth,
+        BarContent::Device(row) => Content::Device(row),
     })
 }
 
@@ -69,7 +71,13 @@ pub(crate) fn edit_of(edit: BarEdit) -> Option<sim::action::BarEdit> {
 
 /// The name the info box gives each kind of item, by `Shelf`. No line of
 /// either game names these kinds, so these are kjk's own words.
-const KIND_NAMES: [&str; 4] = ["Medpacs", "Stims", "Energy shields", "Grenades"];
+const KIND_NAMES: [&str; 5] = [
+    "Medpacs",
+    "Stims",
+    "Energy shields",
+    "Grenades",
+    "Wrist launcher",
+];
 
 /// What the info box says of a kind of item after the item's name, when the
 /// character carries two or more different items of the kind. It names the
@@ -117,6 +125,11 @@ fn view(
     let identity = (means.me, &means.sheet, means.fighter);
     let (chosen, counts) = crate::hud::chosen_items(snapshot, identity, library, picking);
     let mine = library.and_then(|library| sim::traps::laid_kit(&snapshot.goods, library.items()));
+    let stock = crate::hud::Stock {
+        chosen: &chosen,
+        mine: mine.as_ref(),
+        devices: &means.devices,
+    };
     let labels = BAR
         .iter()
         .map(|key| {
@@ -127,7 +140,7 @@ fn view(
         .collect();
     let mut view = BarSetupView {
         who: means.me.0,
-        slots: crate::hud::setup_slots(ui, means, (&chosen, &counts, mine.as_ref()), labels),
+        slots: crate::hud::setup_slots(ui, means, (stock, &counts), labels),
         keys: BAR.iter().map(|key| prompts.raw_key(*key)).collect(),
         contents: (means.sheet.bar.slots().iter())
             .map(|content| content.map(named))
@@ -135,8 +148,8 @@ fn view(
         ..BarSetupView::default()
     };
     for content in &means.assignable {
-        let mut entry = crate::hud::bar_entry(ui, *content, means, &chosen, mine.as_ref());
-        entry.description = crate::hud::bar_description(ui, *content, &means.sheet, &chosen);
+        let mut entry = crate::hud::bar_entry(ui, *content, means, stock);
+        entry.description = crate::hud::bar_description(ui, *content, &means.sheet, stock);
         if let Content::Item(shelf) = content {
             let several = counts[*shelf as usize] >= 2;
             told_as_kind(&mut entry, *shelf, several);

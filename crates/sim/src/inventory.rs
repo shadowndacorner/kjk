@@ -95,6 +95,13 @@ pub mod slots {
         mask & (bit(slot) | bit(rules(slot))) != 0
     }
 
+    /// Whether both weapon hands are locked (TSL's B4-D4 and Remote): a
+    /// creature without usable weapon hands cannot ready grenades or use
+    /// hand-operated consumables.
+    pub fn hands_locked(mask: u32) -> bool {
+        locked(mask, RIGHT_WEAPON) && locked(mask, LEFT_WEAPON)
+    }
+
     /// Whether an item equipped in `slot` is worn, its properties in force:
     /// all but the second set's (TSL's `EquipItem` applies no item
     /// properties for slots `0x40000`, `0x80000`).
@@ -204,6 +211,8 @@ pub struct ItemFacts {
     /// `Wrist_Launcher`): worn, grenades are fired and rockets and darts
     /// usable (`gear::traits::WRIST_LAUNCHER`).
     pub launcher: bool,
+    /// A datapad (`baseitems.2da` `itemtype` 24).
+    pub datapad: bool,
     /// The bit it sets, worn in any slot, in the mask that Force powers are
     /// checked against (`Gear::force_items`): its base item's `itemtype`
     /// as both games' executables read it (`session::items`). 0 for an
@@ -547,6 +556,7 @@ impl ItemFacts {
             stealth_unit: false,
             shield: false,
             launcher: false,
+            datapad: false,
             force_item: 0,
         }
     }
@@ -757,6 +767,10 @@ pub struct Goods {
     /// so this is how every seat tells an empty one: its name then says
     /// "Empty", as KOTOR 2's target menu shows it.
     pub empty: Vec<u32>,
+    /// Lowercased templates previously carried by the party (`PARTY`),
+    /// persisted across module transitions and saves so UI toasts (such as
+    /// datapad previews) do not re-fire on re-acquisition (e.g. TSF locker).
+    pub seen_templates: BTreeSet<String>,
 }
 
 /// Where an item lies on an area's floor (`CreateItemOnFloor`): metres,
@@ -845,6 +859,10 @@ impl Goods {
         for id in &self.empty {
             out.u32(*id);
         }
+        out.u32(self.seen_templates.len() as u32);
+        for template in &self.seen_templates {
+            out.string(template);
+        }
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<Goods, DecodeError> {
@@ -912,6 +930,12 @@ impl Goods {
                 empty.push(id);
             }
         }
+        let mut seen_templates = BTreeSet::new();
+        if input.since(crate::since::snapshot::PERAGUS_TELOS_2026_12_04) {
+            for _ in 0..input.u32()? {
+                seen_templates.insert(input.string()?);
+            }
+        }
         Ok(Goods {
             gold,
             items,
@@ -920,6 +944,7 @@ impl Goods {
             costs,
             known,
             empty,
+            seen_templates,
         })
     }
 }
@@ -1198,9 +1223,8 @@ pub fn dress<'a>(sheet: Sheet, worn: impl IntoIterator<Item = (u8, &'a ItemFacts
 
 /// Whether `left` may be held in the off hand with `right` in the main
 /// hand (KOTOR's pairing; the equip screen offers only these): both
-/// one-handed and not double-bladed, both melee or both ranged. No saber
-/// beside a pistol, nothing beside a two-handed weapon [verify: the K1
-/// executable's own test].
+/// one-handed, not double-bladed, and both melee or both ranged. No saber
+/// beside a pistol, nothing beside a two-handed weapon.
 pub fn pairs(right: &Weapon, left: &Weapon) -> bool {
     use crate::combat::sheet::build;
     let single = |weapon: &Weapon| {
@@ -1316,6 +1340,64 @@ pub fn kinds<'a>(
         }
     }
     kinds
+}
+
+/// The `spells.2da` row an item casts when it is a device. A device is an
+/// item that a character carries and uses on itself, whose row no item key
+/// takes (`items::use_of`), such as K1's Sonic Emitter on the Manaan sea
+/// floor. The item must not be one that is worn in a slot to be used, it
+/// must be for race `race`, and `rows` must say that the row has an impact
+/// script and is used on the item's own user. The player can put a device
+/// on the action bar (`combat::bar::Content::Device`). The power wheel
+/// never lists one.
+pub fn device_row(facts: &ItemFacts, race: u8, rows: impl Fn(u16) -> RowUse) -> Option<u16> {
+    let row = facts.spell?.row;
+    let data = rows(row);
+    let device = facts.slots == 0
+        && items::use_of(row).is_none()
+        && facts.fits(race)
+        && data.scripted
+        && data.on_user;
+    device.then_some(row)
+}
+
+/// A device the party carries (`device_row`): the `spells.2da` row it
+/// casts, and the first item of the party's goods that casts it, by its id
+/// and its template.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Device {
+    pub row: u16,
+    pub item: u32,
+    pub template: String,
+}
+
+/// The devices the party carries in `goods` that a character of race `race`
+/// may use, one for each `spells.2da` row, the lowest row first. `catalog`
+/// is the module's.
+pub fn devices(
+    goods: &Goods,
+    catalog: &Catalog,
+    race: u8,
+    rows: impl Fn(u16) -> RowUse,
+) -> Vec<Device> {
+    let mut devices: Vec<Device> = Vec::new();
+    for (item, held) in goods.carried(PARTY) {
+        let Some(facts) = goods.facts(catalog, &held.template) else {
+            continue;
+        };
+        let Some(row) = device_row(facts, race, &rows) else {
+            continue;
+        };
+        if devices.iter().all(|known| known.row != row) {
+            devices.push(Device {
+                row,
+                item,
+                template: held.template.clone(),
+            });
+        }
+    }
+    devices.sort_by_key(|device| device.row);
+    devices
 }
 
 /// The `kinds` that fit a sheet's `items::KINDS` slots: the first, or those a

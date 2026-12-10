@@ -555,13 +555,17 @@ fn float_check(
     }
 }
 
-/// A creature's vitality, whole points over its most.
+/// A creature's vitality at `now`, whole points over its most as effects
+/// and worn items leave it.
 fn vitality(
     entity: &sim::EntityState,
     facts: Option<&sim::module::ObjectData>,
+    now: u64,
 ) -> Option<(i32, i32)> {
     let sheet = entity.sheet.or(facts.and_then(|facts| facts.sheet))?;
-    Some((entity.fighter?.whole_hp(), i32::from(sheet.max_hp)))
+    let fighter = entity.fighter?;
+    let most = sim::combat::effects::sheet_now(sheet, &fighter, now).max_hp;
+    Some((fighter.whole_hp(), i32::from(most)))
 }
 
 /// How far along the revive of `body` is, if one is under way.
@@ -617,7 +621,13 @@ impl Plugin for TargetViewPlugin {
             .init_resource::<Autopilot>()
             .init_resource::<Acted>()
             .init_resource::<Pinned>()
-            .add_systems(PostUpdate, target.after(crate::play_view::Drawn))
+            // Photo mode takes the wheel that cycles the targets.
+            .add_systems(
+                PostUpdate,
+                target
+                    .run_if(crate::photo_mode::off)
+                    .after(crate::play_view::Drawn),
+            )
             .add_systems(
                 PostUpdate,
                 project
@@ -851,7 +861,7 @@ fn target(
             return Some((
                 ObjectKind::Creature,
                 name_of(entity, &instances),
-                vitality(entity, instances.of_entity(entity)),
+                vitality(entity, instances.of_entity(entity), snapshot.time_ms),
                 sim::target::body_choices(entity),
                 false,
             ));
@@ -876,7 +886,7 @@ fn target(
         // placed with more than their most (`CurrentHP` 60, `HP` 20).
         let state = entity.object.unwrap_or(sim::ObjectState::default());
         let hp = match facts.kind {
-            ObjectKind::Creature => vitality(entity, Some(facts)),
+            ObjectKind::Creature => vitality(entity, Some(facts), snapshot.time_ms),
             _ => (state.damage > 0 && state.bashable(facts))
                 .then(|| state.hit_points(facts))
                 .flatten()
@@ -889,12 +899,17 @@ fn target(
             .trap
             .as_ref()
             .and_then(|trap| level.module()?.traps.get(usize::from(trap.row)).cloned());
-        let hostile = hostile || (row.is_some() && hostile_to_player(facts.faction));
+        let standing = level.module().map(|module| snapshot.standings(module));
+        let hostile = hostile
+            || (row.is_some() && hostile_to_player(facts.faction))
+            || sim::target::hostile_placeable(facts, &state, standing);
+        let stunned = fighter.is_some_and(|fighter| fighter.force.stunned(snapshot.time_ms));
         let choices = sim::target::choices(
             facts.kind,
             facts,
             state,
             hostile,
+            stunned,
             security,
             demolitions.then(|| sim::target::Demolitions {
                 recover: row.as_ref().is_some_and(|row| !row.kit.is_empty()),

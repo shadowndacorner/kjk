@@ -20,10 +20,12 @@
 
 pub mod action;
 pub mod combat;
+pub mod components;
 pub mod creation;
 pub mod determinism;
 pub mod fixtures;
 pub mod fog;
+pub mod hooks;
 mod input;
 mod install;
 pub mod instance;
@@ -42,7 +44,7 @@ pub mod notice;
 pub mod pack;
 pub mod pazaak;
 /// The bumps pending on the branch, per format (`build.rs`).
-mod pending {
+pub mod pending {
     include!(concat!(env!("OUT_DIR"), "/pending.rs"));
 }
 pub mod flight;
@@ -68,6 +70,8 @@ pub mod spawner;
 pub mod stealth;
 pub mod target;
 #[cfg(feature = "probes")]
+pub mod timing;
+#[cfg(feature = "probes")]
 #[allow(
     clippy::disallowed_methods,
     reason = "checks and traces set up their own cases on one machine"
@@ -82,19 +86,24 @@ mod world;
 
 pub use input::{Command, Seat, TickInput, buttons, holds};
 pub use install::{Announcement, InstallError, Mismatch, Restamp, WALKER_HALF_WIDTH_M, counts};
+#[cfg(feature = "probes")]
+pub use install::{origin_at, probe_party_place};
 pub use instance::Instances;
 pub use rate::{Accumulator, MAX_CATCH_UP, TICK_HZ, TickRate};
-pub use replay::{Divergence, RecordedTick, Recorder, Recording};
-pub use rng::SimRng;
+pub use replay::{CheckpointPoint, Divergence, RecordedTick, Recorder, Recording};
+pub use rules::RuleBook;
 pub use save::{FORMAT as SAVE_FORMAT, OLDEST as SAVE_OLDEST, Save, ScriptVmState, StoredVersions};
+#[cfg(feature = "probes")]
+pub use script::flee_probes;
+pub use sim_core::{CellId, DecodeError, SimId, SimRng, SnapshotHash};
 pub use snapshot::FORMAT as SNAPSHOT_FORMAT;
 pub use snapshot::{
-    AreaSound, Busy, Census, Departing, Departure, EntityState, Fade, Feedback, Going, Kill, Kind,
-    ObjectState, Parts, Place, Presented, PresentedEntity, Progress, ReadyCheck, RequestWait,
-    RoomAnim, Screens, SimId, Snapshot, SnapshotHash, Spawned, Stash, Stashed, Status, StatusKind,
-    Track, Transit, Transition, cannot_equip, lock, look, pin, room_key, sound, trap,
+    AreaSound, Busy, Census, Departing, Departure, EntityPart, EntityState, Fade, Feedback, Going,
+    Kill, Kind, ObjectState, Parts, Place, Presented, PresentedEntity, Progress, ReadyCheck,
+    RequestWait, RoomAnim, Screens, Snapshot, Spawned, Stash, Stashed, Status, StatusKind, Track,
+    Transit, Transition, WorldFadeIn, cannot_equip, lock, look, pin, room_key, sound, trap,
 };
-pub use wire::{DecodeError, Since, Stored};
+pub use wire::{Since, Stored};
 #[cfg(feature = "probes")]
 pub use world::aim_probes;
 pub use world::arena;
@@ -108,7 +117,16 @@ pub use world::arrival_probes;
 pub use world::bloom_shot_probes;
 #[cfg(feature = "probes")]
 pub use world::bulk_probes;
+#[cfg(feature = "probes")]
+pub use world::cantina_probes;
 pub use world::charting;
+pub use world::cheats;
+#[cfg(feature = "probes")]
+pub use world::cheats_probes;
+#[cfg(feature = "probes")]
+pub use world::choice_probes;
+#[cfg(feature = "probes")]
+pub use world::companion_talent_probes;
 pub use world::containers;
 #[cfg(feature = "probes")]
 pub use world::coop_items;
@@ -121,12 +139,18 @@ pub use world::drivers;
 #[cfg(feature = "probes")]
 pub use world::effects_probes;
 #[cfg(feature = "probes")]
+pub use world::enemy_choice_probes;
+#[cfg(feature = "probes")]
 pub use world::facing_probes;
 pub use world::falls;
+#[cfg(feature = "probes")]
+pub use world::feat_choice_probes;
 #[cfg(feature = "probes")]
 pub use world::feats;
 #[cfg(feature = "probes")]
 pub use world::floor_probes;
+#[cfg(feature = "probes")]
+pub use world::force_points_probes;
 #[cfg(feature = "probes")]
 pub use world::force_probes;
 #[cfg(feature = "probes")]
@@ -142,7 +166,7 @@ pub use world::locks;
 #[cfg(feature = "probes")]
 pub use world::made_waypoint_probes;
 #[cfg(feature = "probes")]
-pub use world::minds_probes;
+pub use world::medpac_hit_probes;
 pub use world::objects;
 #[cfg(feature = "probes")]
 pub use world::own_item_probes;
@@ -153,6 +177,8 @@ pub use world::pair_probes;
 pub use world::party;
 #[cfg(feature = "probes")]
 pub use world::party_fights_probes;
+#[cfg(feature = "probes")]
+pub use world::persuade_roll_probes;
 #[cfg(feature = "probes")]
 pub use world::picks_probes;
 #[cfg(feature = "probes")]
@@ -184,6 +210,8 @@ pub use world::scream_probes;
 pub use world::spawner_probes;
 #[cfg(feature = "probes")]
 pub use world::speaker_probes;
+#[cfg(feature = "probes")]
+pub use world::special_choice_probes;
 pub use world::stances::{played_ids, row_set};
 #[cfg(feature = "probes")]
 pub use world::step_down_probes;
@@ -206,3 +234,8 @@ pub use world::{
     SimWorld, StepReason, UseCame, UseHeard, WorkedOut, WorldConfig, bodies_pass, body, bulk_of,
     hand_muzzle, lent, muzzle, party_member, seen_cuts, step,
 };
+pub use world::{Phase, Stage};
+#[cfg(feature = "probes")]
+pub use world::{ScheduledSystem, scheduled_systems, stage_order};
+#[cfg(feature = "probes")]
+pub use world::{battle_ring_probes, minds_probes, tactic_probes};

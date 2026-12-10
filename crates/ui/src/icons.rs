@@ -9,6 +9,56 @@
 /// The prefix of the textures made here.
 pub const PREFIX: &str = "kjkpad_";
 
+/// A family of textures that kjk draws itself in place of reading them,
+/// such as a pad's buttons. The assets look a name up here before they
+/// read it from the game (`made`), so a new family is one entry of `MADE`.
+pub struct Made {
+    /// The start of the names of the family's textures.
+    pub prefix: &'static str,
+    /// The texture a name names, drawn: its width, its height and its RGBA
+    /// bytes. It is given whether KOTOR 2's art is recoloured for a KOTOR 1
+    /// campaign, for a family drawn in the skin's colours.
+    pub make: fn(&str, bool) -> Option<Drawn>,
+    /// The family's probe, by name, which `kjk gui probes` runs.
+    pub probe: Option<(&'static str, Probe)>,
+}
+
+/// A made texture: its width, its height and its RGBA bytes.
+pub type Drawn = (u32, u32, Vec<u8>);
+/// A probe's run, as `probes::Check` takes it.
+pub type Probe = fn() -> Result<String, String>;
+
+/// Every family of made textures.
+pub const MADE: &[Made] = &[
+    Made {
+        prefix: PREFIX,
+        make: |name, _| pad_icon(name),
+        probe: Some(("pad_icons", probe)),
+    },
+    Made {
+        prefix: EYE_PREFIX,
+        make: |name, _| eye_icon(name),
+        probe: None,
+    },
+    Made {
+        prefix: KEY_PREFIX,
+        make: |name, _| key_icon(name),
+        probe: None,
+    },
+    Made {
+        prefix: crate::components::datapad::PREFIX,
+        make: crate::components::datapad::made,
+        probe: Some(("datapad_textures", crate::components::datapad::probe)),
+    },
+];
+
+/// The made texture `name` names, if it is one (`MADE`).
+pub fn made(name: &str, recoloured: bool) -> Option<Drawn> {
+    (MADE.iter())
+        .filter(|family| name.starts_with(family.prefix))
+        .find_map(|family| (family.make)(name, recoloured))
+}
+
 /// A button's height (pixels); the chord's `+` and the gap between.
 const SIDE: u32 = 48;
 const PLUS: u32 = 22;
@@ -24,15 +74,10 @@ const INK: Rgba = [0.93, 0.94, 0.95, 1.0];
 pub fn pad_icon(name: &str) -> Option<(u32, u32, Vec<u8>)> {
     let (kind, chord) = name.strip_prefix(PREFIX)?.split_once('_')?;
     let kind = Kind::named(kind)?;
-    // The bumper held with the button, if the chord has one.
-    let (bumper, button) = [("lb+", Button::LeftBumper), ("rb+", Button::RightBumper)]
-        .into_iter()
-        .find_map(|(prefix, bumper)| Some((Some(bumper), chord.strip_prefix(prefix)?)))
-        .unwrap_or((None, chord));
-    let button = Button::named(button)?;
+    let (modifier, button) = buttons(chord)?;
     let mut parts = Vec::new();
-    if let Some(bumper) = bumper {
-        parts.push(Part::Button(bumper));
+    if let Some(modifier) = modifier {
+        parts.push(Part::Button(modifier));
         parts.push(Part::Plus);
     }
     parts.push(Part::Button(button));
@@ -52,6 +97,31 @@ pub fn pad_icon(name: &str) -> Option<(u32, u32, Vec<u8>)> {
         left += part.width() as f32;
     }
     Some((width, SIDE, canvas.bytes()))
+}
+
+/// The buttons of a chord as the settings name it (`LB+South`,
+/// `LeftTrigger2+South`, written in any case): the button held with it, if
+/// any, and the button.
+fn buttons(chord: &str) -> Option<(Option<Button>, Button)> {
+    let chord = chord.to_ascii_lowercase();
+    let (modifier, button) = match chord.split_once('+') {
+        Some((held, button)) => {
+            let modifier = match held {
+                "lb" => Button::LeftBumper,
+                "rb" => Button::RightBumper,
+                other => Button::named(other)?,
+            };
+            (Some(modifier), button)
+        }
+        None => (None, chord.as_str()),
+    };
+    Some((modifier, Button::named(button)?))
+}
+
+/// Whether `chord` names a pad's button or chord (`LeftTrigger`,
+/// `LB+South`), as `pad_texture` takes it.
+pub fn is_chord(chord: &str) -> bool {
+    buttons(chord).is_some()
 }
 
 /// The equip page's headgear eye (`pages::Equip`): open while what is worn
@@ -198,8 +268,9 @@ impl Button {
     }
 }
 
+/// A kind of pad, by its maker: whose glyphs and button names are drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub enum Kind {
     Xbox,
     PlayStation,
     Nintendo,
@@ -223,14 +294,20 @@ const PS_FACE: [Rgba; 4] = [
 ];
 
 impl Kind {
-    fn named(name: &str) -> Option<Kind> {
-        Some(match name {
-            "xbox" => Kind::Xbox,
-            "playstation" => Kind::PlayStation,
-            "nintendo" => Kind::Nintendo,
-            "deck" => Kind::Deck,
-            _ => return None,
-        })
+    pub const ALL: [Kind; 4] = [Kind::Xbox, Kind::PlayStation, Kind::Nintendo, Kind::Deck];
+
+    pub fn named(name: &str) -> Option<Kind> {
+        Kind::ALL.into_iter().find(|kind| kind.key() == name)
+    }
+
+    /// As the view model and the textures name it (`pad_texture`).
+    pub fn key(self) -> &'static str {
+        match self {
+            Kind::Xbox => "xbox",
+            Kind::PlayStation => "playstation",
+            Kind::Nintendo => "nintendo",
+            Kind::Deck => "deck",
+        }
     }
 
     /// The words on a shoulder, a trigger, a stick (`LB`, `L2`, `ZL`, `LS`).
@@ -653,7 +730,6 @@ const STROKES: &[(char, &[&[[f32; 2]]])] = &[
     ('-', &[&[[0.12, 0.5], [0.88, 0.5]]]),
 ];
 
-#[cfg(feature = "probes")]
 pub(crate) fn probe() -> Result<String, String> {
     let kinds = ["xbox", "playstation", "nintendo", "deck"];
     let buttons = [
@@ -678,7 +754,11 @@ pub(crate) fn probe() -> Result<String, String> {
     let mut made = 0;
     for kind in kinds {
         for button in buttons {
-            for chord in [button.to_string(), format!("lb+{button}")] {
+            for chord in [
+                button.to_string(),
+                format!("lb+{button}"),
+                format!("lefttrigger2+{button}"),
+            ] {
                 let name = format!("{PREFIX}{kind}_{chord}");
                 let (width, height, rgba) =
                     pad_icon(&name).ok_or_else(|| format!("{name}: not made"))?;

@@ -9,7 +9,8 @@ use fmt_odyssey::gui::{Control, Gui};
 
 use crate::draw::{DrawList, Quad};
 use crate::intent::{GameAction, GuiSound, Intent};
-use crate::paint::{ControlState, ListView, Painter, Row, bonus_colour, rect_of};
+use crate::paint::{ControlState, ListView, Look, Painter, Row, bonus_colour, rect_of};
+use crate::screen::ListMode;
 use crate::screens::copy_beside;
 use crate::screens::filter::{self, Filter};
 use crate::screens::tab::{Page, disabled, enabled, hidden, image, rows, signed, skin_line, text};
@@ -59,7 +60,10 @@ fn described_refused(entry: Option<&Entry>, lead: &[u8], refused: Option<&[u8]>)
             0,
             Row {
                 text: line,
-                refused: true,
+                look: Look {
+                    refused: true,
+                    ..Look::default()
+                },
                 ..Row::default()
             },
         );
@@ -439,7 +443,10 @@ impl Page for Equip {
         // A locked slot's button in red, as TSL's equip screen draws it.
         if let Some((.., slot)) = SLOTS.iter().find(|(_, button, ..)| *button == tag) {
             return ControlState {
-                refused: locked(me.locked, *slot),
+                look: Look {
+                    refused: locked(me.locked, *slot),
+                    ..Look::default()
+                },
                 ..ControlState::default()
             };
         }
@@ -484,7 +491,7 @@ impl Page for Equip {
                     list.fit = true;
                     list.pick = true;
                     for (row, red) in list.rows.iter_mut().zip(red) {
-                        row.refused = red;
+                        row.look.refused = red;
                     }
                 }
                 state
@@ -562,9 +569,15 @@ impl Page for Equip {
         }
     }
 
-    /// As in both games, the row the pointer or the cursor comes to is the
-    /// chosen one: only it is lit (as the inventory's, `Inventory`).
-    fn pointed(&mut self, list: &str, index: usize, _: &ViewModel) {
+    fn list_mode(&self, list: &str) -> ListMode {
+        if list == "LB_ITEMS" && self.slot.is_some() {
+            ListMode::Select
+        } else {
+            ListMode::Scroll
+        }
+    }
+
+    fn select(&mut self, list: &str, index: usize, _: &ViewModel) {
         if list == "LB_ITEMS" {
             self.pointed = index;
             if self.slot.is_some() {
@@ -692,6 +705,7 @@ pub struct Inventory {
     wanted: Option<u32>,
     /// The list's cursor was put on the wanted item (`cursor_to`).
     placed: bool,
+    anew: bool,
 }
 
 impl Default for Inventory {
@@ -702,6 +716,7 @@ impl Default for Inventory {
             pointed: 0,
             wanted: None,
             placed: false,
+            anew: false,
         }
     }
 }
@@ -772,6 +787,7 @@ impl Page for Inventory {
             self.selected = None;
             self.wanted = None;
             self.pointed = 0;
+            self.anew = true;
         } else if tag == "BTN_USEITEM" {
             let me = character(vm);
             if let Some(item) = self.usable(vm, &me) {
@@ -780,12 +796,16 @@ impl Page for Inventory {
         }
     }
 
+    fn lists_anew(&mut self) -> bool {
+        std::mem::take(&mut self.anew)
+    }
+
     fn row(&mut self, _: &str, index: usize, _: &ViewModel) {
         self.selected = Some(index);
         self.wanted = None;
     }
 
-    fn pointed(&mut self, list: &str, index: usize, _: &ViewModel) {
+    fn select(&mut self, list: &str, index: usize, _: &ViewModel) {
         if list == "LB_ITEMS" {
             self.pointed = index;
             self.selected = Some(index);
@@ -911,7 +931,8 @@ impl Page for Character {
                 Some(_) => ControlState::default(),
                 None => hidden(),
             },
-            "BTN_LEVELUP" | "BTN_AUTO" | "LBL_FORCEMASTERY" | "BTN_3DCHAR" => hidden(),
+            "LBL_FORCEMASTERY" => me.mastery.as_deref().map(text).unwrap_or_else(hidden),
+            "BTN_LEVELUP" | "BTN_AUTO" | "BTN_3DCHAR" => hidden(),
             "LBL_3DCHAR" => ControlState {
                 scene: Some(SceneView::Member {
                     nth: vm.viewed,
@@ -921,7 +942,10 @@ impl Page for Character {
             },
             STANCE => match &me.stance_setting {
                 Some(_) => ControlState {
-                    greyed: !Character::stances_on(vm),
+                    look: Look {
+                        greyed: !Character::stances_on(vm),
+                        ..Look::default()
+                    },
                     ..text(Character::stance(&me))
                 },
                 None => hidden(),
@@ -1021,6 +1045,7 @@ enum Kind {
 pub struct Abilities {
     kind: Kind,
     selected: Option<usize>,
+    anew: bool,
 }
 
 impl Abilities {
@@ -1056,6 +1081,10 @@ impl Page for Abilities {
         let told = || description(&chosen.map_or(Vec::new(), |entry| entry.description.clone()));
         let pick = |kind: Kind| ControlState {
             selected: self.kind == kind,
+            look: Look {
+                tab: true,
+                ..Look::default()
+            },
             ..ControlState::default()
         };
         match control.tag.as_str() {
@@ -1111,15 +1140,19 @@ impl Page for Abilities {
         if kind != self.kind {
             self.kind = kind;
             self.selected = None;
+            self.anew = true;
         }
     }
 
-    fn row(&mut self, list: &str, index: usize, vm: &ViewModel) {
-        self.pointed(list, index, vm);
+    fn lists_anew(&mut self) -> bool {
+        std::mem::take(&mut self.anew)
     }
 
-    /// The row the pointer or the cursor comes to is chosen, as in KOTOR 2.
-    fn pointed(&mut self, list: &str, index: usize, _: &ViewModel) {
+    fn row(&mut self, list: &str, index: usize, vm: &ViewModel) {
+        self.select(list, index, vm);
+    }
+
+    fn select(&mut self, list: &str, index: usize, _: &ViewModel) {
         if list == "LB_ABILITY" {
             self.selected = Some(index);
         }
@@ -1187,6 +1220,10 @@ impl Page for Messages {
         if let Some((_, _, log)) = LOGS.iter().find(|(button, ..)| *button == tag) {
             return ControlState {
                 selected: *log == self.log,
+                look: Look {
+                    tab: true,
+                    ..Look::default()
+                },
                 ..ControlState::default()
             };
         }
@@ -1231,7 +1268,21 @@ impl Page for Messages {
         }
     }
 
+    fn list_mode(&self, _list: &str) -> ListMode {
+        ListMode::Scroll
+    }
+
     fn first_focus(&self) -> Option<&str> {
         Some("LB_MESSAGES")
     }
+}
+
+/// The character page's member and the stance sets offered.
+pub fn character_stand_in(
+    source: &mut dyn crate::catalogue::Source,
+    vm: &mut crate::vm::ViewModel,
+) -> Result<(), String> {
+    vm.character = Some(source.member());
+    vm.stances = source.stances();
+    Ok(())
 }

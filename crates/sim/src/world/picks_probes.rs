@@ -3,6 +3,8 @@
 //! - the next-feat action moves a gun round the lines known, the first known
 //!   first, and its alternate takes the choice; each gun type keeps its own;
 //! - one line known leaves nothing to cycle; a single blade has no choice;
+//! - a melee feat attack chosen on the action bar switches a single blade's
+//!   style, and two blades take it as their choice as before;
 //! - two blades and a double-bladed weapon carry none until one is chosen,
 //!   each known line in turn, then none, each its own; only the lines known;
 //! - a blow carries the chosen line's feat, and only Flurry's attacks faster;
@@ -15,6 +17,7 @@
 use super::SimWorld;
 use crate::action::Action;
 use crate::combat::Sheet;
+use crate::combat::bar::FeatLine;
 use crate::combat::picks::{Melee, Picks, Shown};
 use crate::combat::saber::{Kit, Style};
 use crate::combat::sheet::{Blaster, Delivery, SaberShape, Weapon, feats};
@@ -121,6 +124,94 @@ fn nothing_to_cycle() -> Result<String, String> {
     )
 }
 
+/// How many steps of 8 ms the bar probe waits after a choice: longer than
+/// any weapon timer the proving ground's fighter runs.
+const SETTLE_STEPS: u32 = 150;
+
+/// A fighter's style and the two blades' feat choice.
+type StyleAndChoice = (Option<Style>, [Melee; 2]);
+
+/// The style and the two blades' feat choice after each feat attack chosen
+/// on the action bar (`Action::Feat`), through the world, the first before
+/// any choice.
+fn bar_choices(sheet: Sheet, lines: &[FeatLine]) -> Result<Vec<StyleAndChoice>, String> {
+    let library = crate::probe::library::<String>("void ActionWait(float fSeconds);", []);
+    let level = crate::determinism::proving_ground().with_scripts(library);
+    let config = WorldConfig {
+        sheet,
+        ..WorldConfig::one_seat()
+    };
+    let mut world = SimWorld::new(config, level).map_err(|error| error.to_string())?;
+    let mut tick = 0;
+    let mut seen = Vec::new();
+    for line in std::iter::once(None).chain(lines.iter().copied().map(Some)) {
+        let mut snapshot = None;
+        for at in 0..SETTLE_STEPS {
+            tick += 1;
+            let mut input = TickInput::default();
+            input.insert(Seat(0), Command::default());
+            if let Some(line) = line.filter(|_| at == 0) {
+                input.act(Seat(0), Action::Feat { hand: 0, line });
+            }
+            snapshot = Some(crate::step(
+                &mut world,
+                tick,
+                &input,
+                8,
+                StepReason::Authority,
+            ));
+        }
+        let body = snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.body(Seat(0)));
+        let style = body
+            .and_then(|body| body.fighter)
+            .and_then(|fighter| fighter.saber.style);
+        let picks = body
+            .and_then(|body| body.sheet)
+            .map(|sheet| sheet.picks.blades());
+        seen.push((style, picks.ok_or("no sheet")?));
+    }
+    Ok(seen)
+}
+
+/// The melee feat attacks chosen on the action bar. With one blade, Flurry,
+/// Power Attack and Critical Strike switch it to the fast, strong and
+/// medium style, and the feat choice stays empty. A feat the character
+/// does not know changes nothing. With two blades each choice is taken as
+/// the pair's feat attack as before, and the pair keeps the dual style.
+fn bar_feat_styles() -> Result<String, String> {
+    let lines = [
+        FeatLine::Flurry,
+        FeatLine::PowerAttack,
+        FeatLine::CriticalStrike,
+    ];
+    let single = holding(Delivery::Saber(SaberShape::Single), 1, &BLADE_LINES);
+    let one = bar_choices(single, &lines)?;
+    let none = [Melee::None; 2];
+    let one_want = [
+        (Some(Style::Medium), none),
+        (Some(Style::Fast), none),
+        (Some(Style::Strong), none),
+        (Some(Style::Medium), none),
+    ];
+    let unknown = holding(Delivery::Saber(SaberShape::Single), 1, &BLADE_LINES[1..2]);
+    let refused = bar_choices(unknown, &[FeatLine::Flurry])?;
+    let refused_want = [(Some(Style::Medium), none), (Some(Style::Medium), none)];
+    let pair = bar_choices(dual(&BLADE_LINES), &lines)?;
+    let chose = |melee| (Some(Style::Dual), [melee, Melee::None]);
+    let pair_want = [
+        chose(Melee::None),
+        chose(Melee::Flurry),
+        chose(Melee::Power),
+        chose(Melee::Critical),
+    ];
+    check(
+        one == one_want && refused == refused_want && pair == pair_want,
+        format!("one blade {one:?}; Flurry not known {refused:?}; two blades {pair:?}"),
+    )
+}
+
 /// The blade lines in turn, then none; each weapon's its own.
 fn blade_cycle() -> Result<String, String> {
     let lines = |make: fn(&[u16]) -> Sheet, known: &[u16], at: usize| {
@@ -176,7 +267,7 @@ fn blows_carry() -> Result<String, String> {
         }
         let kit = Kit::of(&sheet);
         (
-            kit.swing(style, sheet.main_weapon()),
+            kit.swing(style, sheet.main_weapon(), crate::combat::passive::Game::K1),
             (
                 kit.paced(style, QUICK_MS),
                 kit.paced(style, WHOLE),
@@ -227,12 +318,11 @@ const WHOLE: u32 = crate::combat::damage::WHOLE_CADENCE_MS;
 /// style counts up to `STRONG_TIME_MS` of time between attacks, the others
 /// a whole roll's (issue 481).
 fn fast_style_damage() -> Result<String, String> {
-    let ranks = [(1, false), (2, false), (2, true)];
+    let ranks = [1u8, 2, 3];
     let mut wrong = Vec::new();
-    for (rank, (flurry, master_flurry)) in ranks.into_iter().enumerate() {
+    for (rank, flurry) in ranks.into_iter().enumerate() {
         let kit = Kit {
             flurry,
-            master_flurry,
             ..Kit::default()
         };
         let times = u32::from(styles::FAST_DAMAGE[rank]);
@@ -354,7 +444,7 @@ fn round_trip() -> Result<String, String> {
     Picks::next(&mut sheet, 0);
     let mut out = Writer::default();
     sheet.picks.encode(&mut out);
-    let got = Picks::decode(&mut Reader::new("picks", &out.0), true, true)
+    let got = Picks::decode(&mut Reader::new("picks", &out.0), true, true, true, true)
         .map_err(|e| format!("{e:?}"))?;
     let action = Action::NextFeat { hand: 1 };
     let back = Action::from_bytes(&action.to_bytes());
@@ -364,12 +454,125 @@ fn round_trip() -> Result<String, String> {
     )
 }
 
+/// The combat AI's choice (`Picks::steer`) on each weapon, and the
+/// player's mark that stops it. Each row is one case: the sheet, the feat
+/// row the AI steers to, and whether the line changes. The AI's own choice
+/// leaves no mark, so it may steer the same weapon again. The mark comes
+/// back from its bytes, and old bytes read no mark.
+fn steered() -> Result<String, String> {
+    let picked = |mut sheet: Sheet| {
+        Picks::next(&mut sheet, 0);
+        sheet
+    };
+    let clicked = |mut sheet: Sheet| {
+        Picks::set(&mut sheet, 0, FeatLine::PowerBlast);
+        sheet
+    };
+    let steered_once = |mut sheet: Sheet, row: u16| {
+        Picks::steer(&mut sheet, 0, row);
+        sheet
+    };
+    let single = holding(Delivery::Saber(SaberShape::Single), 1, &BLADE_LINES);
+    let cases: [(&str, Sheet, u16, bool); 11] = [
+        ("two blades", dual(&BLADE_LINES), BLADE_LINES[2], true),
+        ("a staff", staff(&BLADE_LINES), BLADE_LINES[0], true),
+        ("a pistol", pistol(&GUN_LINES), GUN_LINES[2], true),
+        (
+            "a pistol's own line",
+            pistol(&GUN_LINES),
+            GUN_LINES[0],
+            false,
+        ),
+        (
+            "an unknown line",
+            dual(&BLADE_LINES[..1]),
+            BLADE_LINES[2],
+            false,
+        ),
+        ("a single blade", single, BLADE_LINES[0], false),
+        (
+            "blades the player picked",
+            picked(dual(&BLADE_LINES)),
+            BLADE_LINES[2],
+            false,
+        ),
+        (
+            "a pistol the player picked",
+            picked(pistol(&GUN_LINES)),
+            GUN_LINES[2],
+            false,
+        ),
+        (
+            "a pistol whose line in use the player clicked",
+            clicked(pistol(&GUN_LINES)),
+            GUN_LINES[2],
+            false,
+        ),
+        (
+            "the line in use",
+            steered_once(dual(&BLADE_LINES), BLADE_LINES[2]),
+            BLADE_LINES[2],
+            false,
+        ),
+        (
+            "after the AI's own choice",
+            steered_once(dual(&BLADE_LINES), BLADE_LINES[2]),
+            BLADE_LINES[0],
+            true,
+        ),
+    ];
+    let mut wrong: Vec<String> = cases
+        .into_iter()
+        .filter_map(|(name, mut sheet, row, expected)| {
+            let changed = Picks::steer(&mut sheet, 0, row);
+            (changed != expected).then(|| format!("{name} changed {changed}"))
+        })
+        .collect();
+    let marked = picked(dual(&BLADE_LINES));
+    let mut out = Writer::default();
+    marked.picks.encode(&mut out);
+    let back = Picks::decode(&mut Reader::new("picks", &out.0), true, true, true, true);
+    let mut old = Writer::default();
+    marked.picks.encode_as(&mut old, false, false);
+    let mut unmarked = marked;
+    unmarked.picks = Picks::decode(&mut Reader::new("picks", &old.0), true, true, false, false)
+        .map_err(|e| format!("{e:?}"))?;
+    if back != Ok(marked.picks) {
+        wrong.push(format!("read back {back:?}"));
+    }
+    if !Picks::steer(&mut unmarked, 0, BLADE_LINES[2]) {
+        wrong.push("old bytes kept the player's mark".into());
+    }
+    // Clicking the line in use changes no line, but marks the slot.
+    let mut gun = pistol(&GUN_LINES);
+    let line_changed = Picks::set(&mut gun, 0, FeatLine::PowerBlast);
+    if line_changed || !Picks::player_picked(&gun, 0) {
+        wrong.push(format!("a click on the line in use changed {line_changed}"));
+    }
+    // Choosing a single-blade feat style on the action bar marks the single
+    // blade so the AI keeps it, while `Picks::steer` still leaves single
+    // blades alone.
+    let mut single_picked = holding(Delivery::Saber(SaberShape::Single), 1, &BLADE_LINES);
+    let _ = Picks::set(&mut single_picked, 0, FeatLine::Flurry);
+    if !Picks::player_picked(&single_picked, 0) {
+        wrong.push("single-blade action bar feat did not mark player_picked".into());
+    }
+    check(wrong.is_empty(), format!("wrong: {wrong:?}"))
+}
+
+/// The combat AI's feat lines through `Picks` (`kjk sim probes --only
+/// "feat steering"`).
+pub fn steer_probes() -> Checks {
+    vec![("picks_steered", steered())]
+}
+
 pub fn probes() -> Checks {
     type Case = fn() -> Result<String, String>;
-    let cases: [(&'static str, Case); 10] = [
+    let cases: [(&'static str, Case); 11] = [
         ("picks_gun_cycle", gun_cycle),
         ("picks_gun_types_apart", gun_types_apart),
         ("picks_nothing_to_cycle", nothing_to_cycle),
+        ("picks_bar_feat_styles", bar_feat_styles),
         ("picks_blade_cycle", blade_cycle),
         ("picks_blows_carry", blows_carry),
         ("picks_fast_style_damage", fast_style_damage),

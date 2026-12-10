@@ -91,10 +91,15 @@ pub struct Display {
     pub frame_limit: Option<u32>,
     /// Multisampling, TAA or DLSS (`temporal`).
     pub antialias: Antialias,
+    /// How strongly a temporal choice's frame is sharpened, 0 to 1
+    /// (`sharpen`).
+    pub sharpening: f32,
     /// The frame's encoded values to the power of 1 / this.
     pub gamma: f32,
     /// The area's grass is drawn (`grass::option`).
     pub grass: bool,
+    /// Frame generation mode (`frame_gen`).
+    pub frame_gen: crate::frame_gen::FrameGenMode,
 }
 
 impl Default for Display {
@@ -105,8 +110,10 @@ impl Default for Display {
             vsync: true,
             frame_limit: None,
             antialias: Antialias::Msaa(4),
+            sharpening: crate::sharpen::MEDIUM,
             gamma: 1.0,
             grass: true,
+            frame_gen: crate::frame_gen::FrameGenMode::Off,
         }
     }
 }
@@ -214,6 +221,85 @@ impl Default for ScreenModes {
 /// The smallest fullscreen mode offered.
 const SMALLEST: UVec2 = UVec2::new(800, 600);
 
+/// The mode the game's window is made in. It is borderless when the saved
+/// settings ask for borderless, or for fullscreen on a system that takes
+/// fullscreen as borderless. It is a window when the settings ask for
+/// anything else, or when the last start did not get going with its
+/// display (its trial's file is still there).
+///
+/// A window made borderless does not switch to borderless at startup. On
+/// Windows, v0.22.0 made that switch 76 ms after the window was made, and
+/// the window then kept drawing at its first size of 1280 x 720.
+pub fn opening_mode() -> WindowMode {
+    let saved: std::collections::BTreeMap<String, String> = crate::settings::file()
+        .and_then(|file| std::fs::read(file).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_else(std::collections::BTreeMap::new);
+    let get = |key: &str| saved.get(key).map_or("", String::as_str);
+    let on_trial = trial_file().is_some_and(|file| file.exists());
+    opening(
+        DisplayMode::named(get("display.mode")),
+        size_named(get("display.size")),
+        on_trial,
+        exclusive_on(std::env::consts::OS),
+    )
+}
+
+/// `opening_mode` for a saved `mode` and `size`. A mode that needs the
+/// screen to be known (a window of a size, a screen's own mode) is made as
+/// a window, and `show` puts it to the window later.
+fn opening(mode: DisplayMode, size: Option<UVec2>, on_trial: bool, exclusive: bool) -> WindowMode {
+    let place = placed(mode, size, None, u32::MAX, exclusive);
+    if place.settled && !on_trial {
+        place.mode
+    } else {
+        WindowMode::Windowed
+    }
+}
+
+/// How long a borderless window may differ from its screen's size before
+/// `fill_screen` puts it to the screen's size.
+const FILL_SECONDS: f64 = 1.0;
+
+/// How many times `fill_screen` puts one borderless window to its screen's
+/// size before it stops trying.
+const FILL_TRIES: u8 = 3;
+
+/// On Windows, a borderless window that is not its screen's size for
+/// `FILL_SECONDS` is put to the screen's size, and the log says so.
+///
+/// Windows reports a window's new size after each change. When the report
+/// of the window's first size (1280 x 720) comes after the report of its
+/// borderless size, Bevy takes the first size as the window's size. Bevy
+/// then draws at 1280 x 720 and asks Windows for a window of that size. A
+/// minimized window (0 x 0) is left alone.
+fn fill_screen(
+    mut windows: Query<(&mut Window, Option<&OnMonitor>), With<PrimaryWindow>>,
+    monitors: Query<(Entity, &Monitor, Has<PrimaryMonitor>)>,
+    time: Res<Time<Real>>,
+    mut wrong: Local<(Option<f64>, u8)>,
+) {
+    let Ok((mut window, on)) = windows.single_mut() else {
+        return;
+    };
+    let size = window.resolution.physical_size();
+    let full = screen(on, &monitors)
+        .map(|monitor| UVec2::new(monitor.physical_width, monitor.physical_height));
+    let borderless = matches!(window.mode, WindowMode::BorderlessFullscreen(_));
+    let Some(full) = full.filter(|full| borderless && size != UVec2::ZERO && size != *full) else {
+        *wrong = (None, 0);
+        return;
+    };
+    let now = time.elapsed_secs_f64();
+    let since = *wrong.0.get_or_insert(now);
+    if now - since < FILL_SECONDS || wrong.1 >= FILL_TRIES {
+        return;
+    }
+    *wrong = (Some(now), wrong.1 + 1);
+    warn!(target: "display", ?size, screen = ?full, try_number = wrong.1, "the borderless window is not its screen's size; it is put to the screen's size");
+    window.resolution.set_physical_resolution(full.x, full.y);
+}
+
 pub struct DisplayPlugin;
 
 impl Plugin for DisplayPlugin {
@@ -221,13 +307,16 @@ impl Plugin for DisplayPlugin {
         app.init_resource::<Display>()
             .init_resource::<Trial>()
             .init_resource::<ScreenModes>()
-            .add_systems(Update, (alt_enter, offer))
+            .add_systems(Update, (alt_enter, offer, area_has))
             .add_systems(
                 PostUpdate,
                 cameras_in_step.before(bevy::camera::CameraUpdateSystems),
             )
             .add_systems(Last, (show, trial_settles, brightness, facts))
             .add_systems(Pace, pace);
+        if cfg!(windows) {
+            app.add_systems(Last, fill_screen.after(show));
+        }
     }
 
     /// `Pace` runs last of all the frame's schedules, after every plugin
@@ -280,6 +369,35 @@ fn paced_rate(display: &Display, resting: bool, ceilings: bool) -> Option<u32> {
     play
 }
 
+/// Effective real-frame pacer target when `fg_generating` is active: halves
+/// the play ceiling so the player's `frame_limit` (and `PLAY_CEILING`) caps
+/// **presented** output frames rather than real frames alone.
+pub fn paced_rate_for_fg(
+    display: &Display,
+    resting: bool,
+    ceilings: bool,
+    fg_generating: bool,
+) -> Option<u32> {
+    let base = paced_rate(display, resting, ceilings)?;
+    if fg_generating && !resting {
+        Some(base.div_ceil(2).max(1))
+    } else {
+        Some(base)
+    }
+}
+
+/// The most frames a second `pace` lets the game draw in this run, as the
+/// bug report tells them: in play, then while a screen is open or the window
+/// is in the background. None means no limit. `window` says whether the run has a
+/// window, since the ceilings apply only then.
+pub(crate) fn paced_rates(display: &Display, window: bool) -> (Option<u32>, Option<u32>) {
+    let ceilings = window && !uncapped();
+    (
+        paced_rate(display, false, ceilings),
+        paced_rate(display, true, ceilings),
+    )
+}
+
 /// Holds each frame until its time while a frame rate is due (`paced_rate`),
 /// so the GPU and CPU rest between frames. It runs in every frame the app
 /// runs, a menu's too. The ceilings apply only to a game with a window.
@@ -291,6 +409,7 @@ fn pace(
     display: Res<Display>,
     windows: Query<&Window, With<PrimaryWindow>>,
     screens: Option<Res<crate::ui_view::UiOpen>>,
+    fg_status: Option<Res<crate::frame_gen::FrameGenStatus>>,
     mut ceilings: Local<Option<bool>>,
     mut next: Local<Option<Instant>>,
 ) {
@@ -298,7 +417,10 @@ fn pace(
     let resting =
         window.is_some_and(|window| !window.focused) || screens.is_some_and(|open| open.0);
     let ceilings = window.is_some() && *ceilings.get_or_insert_with(|| !uncapped());
-    let Some(fps) = paced_rate(&display, resting, ceilings) else {
+    let fg_generating = fg_status
+        .as_deref()
+        .is_some_and(crate::frame_gen::FrameGenStatus::is_actively_generating);
+    let Some(fps) = paced_rate_for_fg(&display, resting, ceilings, fg_generating) else {
         *next = None;
         return;
     };
@@ -376,7 +498,51 @@ pub fn probes() -> sim::probe::Checks {
             fullscreen_by_system(),
         ),
         ("a_display_change_is_put_once", change_put_once()),
+        ("window_opens_borderless", window_opens_borderless()),
     ]
+}
+
+/// The mode the window is made in: borderless for borderless, and for
+/// fullscreen where fullscreen is borderless. A window for a window of a
+/// size, for a screen's own mode, and for a borderless display whose last
+/// start did not get going.
+#[cfg(feature = "probes")]
+fn window_opens_borderless() -> Result<String, String> {
+    let full = WindowMode::BorderlessFullscreen(MonitorSelection::Current);
+    let hd = Some(UVec2::new(1920, 1080));
+    let cases = [
+        (DisplayMode::Borderless, None, false, true, full),
+        (DisplayMode::Fullscreen, hd, false, false, full),
+        (
+            DisplayMode::Fullscreen,
+            hd,
+            false,
+            true,
+            WindowMode::Windowed,
+        ),
+        (DisplayMode::Window, hd, false, false, WindowMode::Windowed),
+        (
+            DisplayMode::Window,
+            None,
+            false,
+            false,
+            WindowMode::Windowed,
+        ),
+        (
+            DisplayMode::Borderless,
+            None,
+            true,
+            false,
+            WindowMode::Windowed,
+        ),
+    ];
+    let wrong: Vec<_> = cases
+        .iter()
+        .filter(|(mode, size, on_trial, exclusive, wanted)| {
+            opening(*mode, *size, *on_trial, *exclusive) != *wanted
+        })
+        .collect();
+    sim::probe::check(wrong.is_empty(), format!("wrong opening modes {wrong:?}"))
 }
 
 /// A 1920 x 1080 screen at 60 Hz with that one mode.
@@ -971,7 +1137,7 @@ fn screen<'a>(
 }
 
 /// `screen`, with its entity.
-fn screen_entity<'a>(
+pub(crate) fn screen_entity<'a>(
     window: Option<&OnMonitor>,
     monitors: &'a Query<(Entity, &Monitor, Has<PrimaryMonitor>)>,
 ) -> Option<(Entity, &'a Monitor)> {
@@ -1000,7 +1166,7 @@ fn modes(monitor: &Monitor) -> Vec<UVec2> {
 /// What the resolution page offers: windows that fit the screen (with
 /// room for a title bar), the largest first; borderless; the screen's
 /// own modes where `exclusive`. The one `window` is shown as now is marked.
-fn choices(monitor: &Monitor, window: &Window, exclusive: bool) -> Vec<DisplayChoice> {
+pub(crate) fn choices(monitor: &Monitor, window: &Window, exclusive: bool) -> Vec<DisplayChoice> {
     let full = UVec2::new(monitor.physical_width, monitor.physical_height);
     let (shown, now) = match window.mode {
         WindowMode::Windowed => (DisplayMode::Window, Some(window.resolution.physical_size())),
@@ -1032,11 +1198,60 @@ fn choices(monitor: &Monitor, window: &Window, exclusive: bool) -> Vec<DisplayCh
     let fullscreen = own
         .into_iter()
         .map(|size| choice(DisplayMode::Fullscreen, Some(size)));
-    windows.chain([borderless]).chain(fullscreen).collect()
+    // A window of a size the list does not have, made so by hand, is
+    // offered too, as the one in use.
+    let own_size = (shown == DisplayMode::Window)
+        .then_some(now)
+        .flatten()
+        .filter(|size| !WINDOWS.contains(&(size.x, size.y)))
+        .map(|size| choice(DisplayMode::Window, Some(size)));
+    own_size
+        .into_iter()
+        .chain(windows)
+        .chain([borderless])
+        .chain(fullscreen)
+        .collect()
+}
+
+/// The one choice of a run with no window: a window as large as the frame
+/// it draws.
+fn headless_choice(frame: (f32, f32)) -> DisplayChoice {
+    let size = UVec2::new(frame.0.round() as u32, frame.1.round() as u32);
+    DisplayChoice {
+        mode: DisplayMode::Window.name().into(),
+        size: size_name(size),
+        label: label(DisplayMode::Window, Some(size)),
+        current: true,
+    }
+}
+
+/// Whether the area being played has water that Modern Water draws and
+/// grass, for the graphics menu's descriptions. Nothing outside an area.
+/// It is looked at only while a screen is open, as nothing else reads it.
+fn area_has(
+    ui: Option<ResMut<Ui>>,
+    scene: Option<Res<crate::scene::SceneContent>>,
+    materials: Option<Res<crate::scene::AnimatedMaterials>>,
+) {
+    let Some(mut ui) = ui.filter(|ui| ui.stack.is_open()) else {
+        return;
+    };
+    let has = scene.map(|scene| ui::vm::AreaHas {
+        water: materials.is_some_and(|materials| materials.has_modern_water()),
+        grass: scene
+            .0
+            .grass
+            .as_ref()
+            .is_some_and(|grass| !grass.patches.is_empty()),
+    });
+    if ui.vm.area_has != has {
+        ui.vm.area_has = has;
+    }
 }
 
 /// The resolution page's choices, for the screen the window is on now. Also
-/// the anti-aliasing choices and Shadows at Ultra this machine offers.
+/// the anti-aliasing choices and Shadows at Ultra this machine offers, and
+/// Lighting at Enhanced Lightmaps where the lighting download is installed.
 fn offer(
     windows: Query<(&Window, Option<&OnMonitor>), With<PrimaryWindow>>,
     monitors: Query<(Entity, &Monitor, Has<PrimaryMonitor>)>,
@@ -1053,6 +1268,12 @@ fn offer(
     if ui.vm.ultra_shadows != ultra {
         ui.vm.ultra_shadows = ultra;
     }
+    // Lighting at Enhanced Lightmaps, where the lighting download is
+    // installed for the game being played.
+    let baked = crate::lighting_bakes::offered();
+    if ui.vm.baked_lighting != baked {
+        ui.vm.baked_lighting = baked;
+    }
     // The anti-aliasing choices, when what the machine offers is first known
     // or changes.
     if ui.vm.antialias.is_empty() || temporal.as_ref().is_some_and(|t| t.is_changed()) {
@@ -1060,6 +1281,16 @@ fn offer(
         ui.vm.antialias = crate::temporal::offered(dlss);
     }
     let Ok((window, on)) = windows.single() else {
+        let frame = crate::ui_view::frame_size(&ui);
+        if frame.0 > 0.0
+            && ui
+                .vm
+                .displays
+                .first()
+                .is_none_or(|first| *first != headless_choice(frame))
+        {
+            ui.vm.displays = vec![headless_choice(frame)];
+        }
         return;
     };
     let offered = screen(on, &monitors)
@@ -1401,6 +1632,7 @@ fn facts(
                 "present": format!("{:?}", window.present_mode),
                 "frame_limit": display.frame_limit,
                 "antialias": display.antialias.name(),
+                "sharpening": display.sharpening,
                 "gamma": display.gamma,
                 "screens": monitors
                     .iter()

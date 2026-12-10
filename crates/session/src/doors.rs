@@ -8,15 +8,17 @@
 //!
 //! And each placeable's and door's action points (`ObjectData::use_points`):
 //! the two use positions its walkmesh keeps (`<model>.pwk`, a door's closed
-//! `<model>0.dwk`).
+//! `<model>0.dwk`). And each placeable's drawn meshes, as boxes
+//! (`ObjectData::drawn`).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use asset_odyssey::module::{AreaIr, Kind, Source};
 use fmt_odyssey::ResType;
 use fmt_odyssey::bwm::Walkmesh;
 use fmt_odyssey::mdl::Model;
-use sim::module::{ModuleData, Placement, Ways};
+use sim::module::{Bulk, ModuleData, Placement, Ways};
 
 /// How far off its closed doorway an open walkmesh's middle must stand to
 /// open to a side (metres): a swung leaf's is half its width out.
@@ -31,7 +33,9 @@ pub(crate) fn fill(source: &dyn Source, data: &mut ModuleData, area: &AreaIr) {
     let mut known: BTreeMap<&str, Ways> = BTreeMap::new();
     let mut points: BTreeMap<&str, Vec<[f32; 3]>> = BTreeMap::new();
     let mut door_points: BTreeMap<&str, Vec<[f32; 3]>> = BTreeMap::new();
+    let mut door_open_ms: BTreeMap<&str, u16> = BTreeMap::new();
     let mut clips: BTreeMap<&str, Vec<(u16, u32)>> = BTreeMap::new();
+    let mut drawn: BTreeMap<&str, Arc<[Bulk]>> = BTreeMap::new();
     for (placement, instance) in data.placements.iter_mut().zip(&area.instances) {
         let (Placement::Own(facts), Some(model)) = (placement, &instance.model) else {
             continue;
@@ -43,11 +47,18 @@ pub(crate) fn fill(source: &dyn Source, data: &mut ModuleData, area: &AreaIr) {
                     .entry(model)
                     .or_insert_with(|| door_use_points(source, model))
                     .clone();
+                facts.open_ms = *door_open_ms
+                    .entry(model)
+                    .or_insert_with(|| clip_ms(source, model, "opening1").unwrap_or(0));
             }
             Kind::Placeable => {
                 facts.use_points = points
                     .entry(model)
                     .or_insert_with(|| use_points(source, model))
+                    .clone();
+                facts.drawn = drawn
+                    .entry(model)
+                    .or_insert_with(|| drawn_boxes(source, model))
                     .clone();
                 facts.transitions = clips
                     .entry(model)
@@ -68,9 +79,26 @@ pub(crate) fn use_points(source: &dyn Source, model: &str) -> Vec<[f32; 3]> {
     walkmesh_use_points(source, &model.to_ascii_lowercase(), ResType::PWK)
 }
 
-/// The transition clips a placeable model has (`ObjectData::transitions`),
-/// found in the model or its supermodels, each with its length in ms.
-pub(crate) fn transitions(source: &dyn Source, model: &str) -> Vec<(u16, u32)> {
+/// A placeable model's drawn meshes, each as the box round it at rest
+/// (`ObjectData::drawn`); none for a model that does not read.
+pub(crate) fn drawn_boxes(source: &dyn Source, model: &str) -> Arc<[Bulk]> {
+    let model = model.to_ascii_lowercase();
+    let Some(mdl) = source.read(&model, ResType::MDL) else {
+        return Arc::from([]);
+    };
+    let mdx = source.read(&model, ResType::MDX).unwrap_or_else(Vec::new);
+    let Ok(parsed) = Model::parse(&mdl, &mdx) else {
+        return Arc::from([]);
+    };
+    asset_odyssey::model::ModelIr::from_model(&parsed)
+        .rest_mesh_bounds()
+        .into_iter()
+        .map(Bulk::from)
+        .collect()
+}
+
+/// All `(lowercase_clip_name, length_seconds)` on `model` or its supermodels.
+fn clip_lengths(source: &dyn Source, model: &str) -> Vec<(String, f32)> {
     let mut lengths: Vec<(String, f32)> = Vec::new();
     let mut next = Some(model.to_ascii_lowercase());
     for _ in 0..=SUPERMODELS {
@@ -92,6 +120,21 @@ pub(crate) fn transitions(source: &dyn Source, model: &str) -> Vec<(u16, u32)> {
             .map(|name| name.trim().to_ascii_lowercase())
             .filter(|name| !name.is_empty() && name != "null" && *name != at);
     }
+    lengths
+}
+
+/// Duration (ms) of clip `name` on `model` or its supermodels, if found.
+fn clip_ms(source: &dyn Source, model: &str, name: &str) -> Option<u16> {
+    let (_, seconds) = clip_lengths(source, model)
+        .into_iter()
+        .find(|(clip, _)| clip == name)?;
+    Some((seconds * 1000.0).round().clamp(0.0, f32::from(u16::MAX)) as u16)
+}
+
+/// The transition clips a placeable model has (`ObjectData::transitions`),
+/// found in the model or its supermodels, each with its length in ms.
+pub(crate) fn transitions(source: &dyn Source, model: &str) -> Vec<(u16, u32)> {
+    let lengths = clip_lengths(source, model);
     sim::look::TRANSITIONS
         .iter()
         .filter_map(|(animation, name)| {
@@ -143,34 +186,9 @@ fn ways(source: &dyn Source, model: &str) -> Ways {
     let doorway = walkmesh(0).map_or(0.0, |closed| middle(&closed));
     let (first, second) = (middle(&first) - doorway, middle(&second) - doorway);
     let sides = first.abs() >= SIDE_M && second.abs() >= SIDE_M && (first > 0.0) != (second > 0.0);
-    match sides && has_clip(source, model, "opening2") {
+    match sides && clip_ms(source, model, "opening2").is_some() {
         false => Ways::One,
         true if first > 0.0 => Ways::FirstToFront,
         true => Ways::FirstToBack,
     }
-}
-
-/// Whether `model` or one of its supermodels has the clip `name`.
-fn has_clip(source: &dyn Source, model: &str, name: &str) -> bool {
-    let mut next = Some(model.to_ascii_lowercase());
-    for _ in 0..=SUPERMODELS {
-        let Some(at) = next.take() else {
-            return false;
-        };
-        let Some(mdl) = source.read(&at, ResType::MDL) else {
-            return false;
-        };
-        let mdx = source.read(&at, ResType::MDX).unwrap_or_else(Vec::new);
-        let Ok(parsed) = Model::parse(&mdl, &mdx) else {
-            return false;
-        };
-        if parsed.animations.iter().any(|clip| clip.name == name) {
-            return true;
-        }
-        next = parsed
-            .supermodel
-            .map(|name| name.trim().to_ascii_lowercase())
-            .filter(|name| !name.is_empty() && name != "null" && *name != at);
-    }
-    false
 }

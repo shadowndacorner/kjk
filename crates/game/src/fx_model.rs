@@ -263,7 +263,7 @@ impl Spawning<'_, '_, '_> {
         }
         let sprays = model_fx::sprays(
             (&model.fx, &model.placed.ir, &model.chunks),
-            (&self.spawner.textures, &self.area),
+            (&self.spawner.textures, self.textures, &self.area),
             &mut self.stores,
             self.hazes,
             self.commands,
@@ -473,11 +473,8 @@ pub fn animate(
             .into_iter()
             .flatten()
         {
-            if let (Some(k), Some(scale)) = (
-                ir.node_index(node),
-                model_fx::sample_alpha(&surface.scale, playing.at),
-            ) {
-                keys[k].scale = Some(scale);
+            if let Some(scale) = model_fx::sample_alpha(&surface.scale, playing.at) {
+                keys[*node].scale = Some(scale);
             }
         }
         let age = ((now_ms - playing.since) / 1000.0) as f32;
@@ -659,10 +656,9 @@ impl Drawing<'_, '_> {
                 ),
             );
         }
-        let model = (&*spawned.model.fx, &spawned.model.placed.ir);
         for lit in spawned.lit.iter_mut().flatten() {
             for playing in ended.iter().chain(&playing) {
-                lit.key(model, playing.name, playing.at);
+                lit.key(&spawned.model.fx, playing.name, playing.at);
             }
             lit.show(&mut self.materials, self.animated.as_deref_mut());
         }
@@ -720,7 +716,7 @@ impl Drawing<'_, '_> {
                 );
             }
             spawned.glowing.extend(step.glow.take());
-            let drawn = if step.runs {
+            let drawn = if step.runs && !spray.is_empty() {
                 Visibility::Inherited
             } else {
                 Visibility::Hidden
@@ -741,10 +737,31 @@ pub struct Begun<'a> {
 }
 
 impl Begun<'_> {
+    /// Its sprays lit by the room's light at their emitters, `dt` seconds
+    /// on (`particle_light`). `globals` says where the entities its sprays
+    /// hang from are.
+    pub(crate) fn light(
+        &mut self,
+        room_light: &crate::particle_light::ParticleLight,
+        globals: &Query<&GlobalTransform>,
+        dt: f32,
+    ) {
+        let spawned = &mut *self.spawned;
+        room_light.light_sprays(
+            (&spawned.model.fx, &mut spawned.sprays, &spawned.spaces),
+            globals,
+            dt,
+        );
+    }
+
     pub(crate) fn particles(&self) -> usize {
         (self.spawned.sprays.iter())
             .map(model_fx::Spray::particles)
             .sum()
+    }
+
+    pub(crate) fn root(&self) -> Entity {
+        self.spawned.root
     }
 }
 
@@ -754,10 +771,21 @@ impl Begun<'_> {
 /// particles light. A model gone from view bears no new particles, and its
 /// particles live out their lives.
 pub(crate) fn step_sprays(
+    begun: &mut Begun,
+    surfaces: Option<model_fx::Surfaces>,
+    dt: f32,
+    facing: (Vec3, Vec3),
+) {
+    step_sprays_viewed(begun, surfaces, dt, facing, None);
+}
+
+/// [`step_sprays`] with an optional camera `QuadView` for coarsest-mip sprite trimming.
+pub(crate) fn step_sprays_viewed(
     Begun { spawned }: &mut Begun,
     surfaces: Option<model_fx::Surfaces>,
     dt: f32,
     facing: (Vec3, Vec3),
+    view: Option<model_fx::QuadView>,
 ) {
     let (fx, chunks) = (&*spawned.model.fx, &*spawned.model.chunks);
     let shown = spawned.shown_now;
@@ -766,7 +794,7 @@ pub(crate) fn step_sprays(
         if step.runs {
             spray.step(fx, (dt, step.detonated), (space, surfaces), shown);
         }
-        step.laid = spray.build((fx, chunks), space, facing, step.runs);
+        step.laid = spray.build((fx, chunks), space, facing, view, step.runs);
         if step.runs {
             step.glow = spray.glow(fx);
         }

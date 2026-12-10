@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `99e4a0aff324c12e`.
+Edition `bd0ac65166996b4d`.
 
 ## Contents
 
@@ -21,7 +21,7 @@ Edition `99e4a0aff324c12e`.
   - [The Action Bar and the Power Wheel](#controls-bar)
   - [Grenades and Items](#controls-items)
   - [Fists](#controls-unarmed)
-  - [Grabs (Advanced rules)](#controls-grab)
+  - [Grabs](#controls-grab)
   - [Rolls, Getting Up and Stealth](#controls-moving)
 - [Combat](#combat)
   - [Damage](#combat-damage)
@@ -66,6 +66,17 @@ Edition `99e4a0aff324c12e`.
   - [Unarmed Specialist](#feats-unarmed-specialist)
   - [Evasion](#feats-evasion)
   - [Class Skill Feats](#feats-class-skill)
+  - [Ignore Pain and Inner Strength](#feats-damage-reduction)
+  - [Increase Combat and Melee Damage](#feats-increase-damage)
+  - [Superior Weapon Focus Lightsaber](#feats-superior-focus)
+  - [Deflect](#feats-deflect)
+  - [Echani Strike](#feats-echani-strike)
+  - [Repulsor Strike](#feats-repulsor-strike)
+  - [Assassin Protocols](#feats-assassin-protocols)
+  - [Shield Breaker](#feats-shield-breaker)
+  - [Force Immunities and Mandalorian Courage](#feats-immunities)
+  - [Class Defense Feats](#feats-class-defence)
+  - [Armor, Implants, and Droid Upgrades](#feats-equipment-proficiency)
 - [Items](#items)
   - [Using Items in Combat](#items-using)
   - [Medpacs](#items-medpacs)
@@ -161,6 +172,7 @@ Edition `99e4a0aff324c12e`.
   - [Haste](#force-effects-haste)
   - [Knockdown](#force-effects-knockdown)
   - [Damage Shield](#force-effects-damage-shield)
+  - [Force Jump Effect](#force-effects-force-jump)
 - [Lightsaber Forms and Force Forms](#forms)
   - [Shii-Cho (Form I)](#forms-shii-cho)
   - [Makashi (Form II)](#forms-makashi)
@@ -178,6 +190,7 @@ Edition `99e4a0aff324c12e`.
   - [Melee Combat](#ai-blades)
   - [Ranged Combat](#ai-gunners)
   - [Duelling Behavior](#ai-duelling)
+  - [Choosing Powers and Items](#ai-choices)
 - [Perception and Tactics](#minds)
   - [Perception](#minds-looking)
   - [Combat Tactics](#minds-tasks)
@@ -210,6 +223,7 @@ Edition `99e4a0aff324c12e`.
   - [Set Mine](#traps-lay)
   - [Triggering Mines](#traps-springing)
   - [Mines on Locks](#traps-door-mines)
+  - [Shooting Mines](#traps-shooting)
 - [Doors, Locks and Bashing](#interaction)
   - [Skill Checks](#interaction-checks)
   - [Locks and Security](#interaction-security)
@@ -232,6 +246,7 @@ Edition `99e4a0aff324c12e`.
   - [Character Creation](#progression-creation)
   - [Party Size](#progression-party)
   - [Influence](#progression-influence)
+  - [Alignment Mastery](#progression-mastery)
 - [The World](#world)
   - [Heartbeat](#world-timings)
   - [Factions](#world-factions)
@@ -239,6 +254,7 @@ Edition `99e4a0aff324c12e`.
   - [Triggers](#world-triggers)
   - [Area Map](#world-map)
   - [Combat Arena](#world-arena)
+  - [Console Limits](#world-console)
   - [Force Point Cost](#world-force-costs)
   - [Sniper Bonus](#world-shots)
   - [Healing Over Time](#world-healing)
@@ -265,6 +281,11 @@ Edition `99e4a0aff324c12e`.
   - [Walking in Conversations](#walking-walker)
   - [Getting Unstuck](#walking-jam)
   - [Finding the Floor](#walking-searches)
+  - [Scripted Walkmesh Paths](#walking-walkmesh)
+  - [Avoiding Blocking Bodies](#walking-avoid)
+  - [Crowd Pass-Through](#walking-escalation)
+  - [Stepping Aside](#walking-yield)
+  - [Corner Blending](#walking-steering)
 - [Targeting](#targeting)
   - [Selecting a Target](#targeting-pick)
   - [Target Size](#targeting-volumes)
@@ -308,6 +329,7 @@ Edition `99e4a0aff324c12e`.
   - [Disarms](#duel-disarm)
   - [Difficulty](#duel-difficulty)
   - [Swing Speed](#duel-speed)
+  - [Punch Chains](#duel-fists)
   - [Blaster Bolts](#duel-bolts)
   - [Saber Locks](#duel-locks)
   - [Saber Wear](#duel-wear)
@@ -327,6 +349,8 @@ Edition `99e4a0aff324c12e`.
   - [Game Time](#scripts-clock)
   - [Placing Characters](#scripts-jumps)
   - [Events the Engine Raises](#scripts-hooks)
+- [Lighting](#lighting)
+  - [Room Light on Smoke and Dust](#lighting-particles)
 - [Time and Messages](#engine)
   - [Game Steps](#engine-tick)
   - [Messages](#engine-shown)
@@ -373,9 +397,8 @@ Y. A slot contains a Force power, a feat attack, mines, stealth mode, or one
 kind of item: medpacs, stims, energy shields or grenades. Hold [Power wheel]
 to open the power wheel. The wheel lists what the character can use that is
 not on the bar and that the player has not hidden. An item kind on the bar
-stays on the wheel while the character carries two or more different items
-of that kind. The player points at an entry and lets go of [Power wheel] to
-use it. The Action bar button on the
+stays on the wheel while the character carries any item of that kind. The
+player points at an entry and lets go of [Power wheel] to use it. The Action bar button on the
 Abilities page opens the action bar setup screen. On that screen the player
 puts Force powers, feat attacks, items, mines and stealth mode on the bar.
 [Stealth mode] acts at once.
@@ -412,6 +435,10 @@ styles. The fast style requires Flurry. The medium style requires Critical
 Strike, or only proficiency with the weapon. The strong style requires Power
 Attack.
 
+Flurry, Critical Strike and Power Attack on the action bar or the power wheel
+also switch the style of a single blade. Flurry switches to the fast style,
+Critical Strike to the medium style and Power Attack to the strong style.
+
 With a double-bladed lightsaber, [Saber style] turns the second blade off and
 on. With one blade lit, it fights like a single lightsaber. It then has no
 special attacks except the fast style's lunge. A character with two weapons
@@ -420,7 +447,8 @@ always fights in the dual style.
 A style change made during a swing takes effect when the swing ends. 
 [Next feat attack] chooses which melee feat a character with two weapons or a
 double-bladed lightsaber uses. Each press moves on to the next feat the
-character knows, and then to no feat.
+character knows, and then to no feat. With a single blade, [Next feat attack]
+changes the style in the same way as [Saber style].
 
 ### <a id="controls-specials"></a>Special Attacks
 
@@ -650,7 +678,7 @@ the item kinds, and the last group of mines, stealth mode and feat attacks.
 
 The wheel leaves out the powers the player hid and what is on the bar. An
 item kind on the bar is the one exception. It stays on the wheel while the
-character carries two or more different items of that kind. Mines show only
+character carries any item of that kind. Mines show only
 while the party carries a mine and the character has at least 1 rank in
 Demolitions. A lower version of a power the character knows, such as Shock
 for a character who knows Force Lightning, is hidden until the player shows
@@ -724,79 +752,124 @@ Letting go after choosing uses nothing.
 
 ### <a id="controls-unarmed"></a>Fists
 
-With no weapon in hand, hold [Attack] to punch. The character punches with
-the left fist, then the right. Fists have no swing directions. Under Jedi
-Academy's rules the character throws one punch each round, and fists have
-no special attacks.
+With no weapon in hand, hold [Attack] to punch. Fists have no swing
+directions. Under both rule sets, the character punches again as soon as
+the last punch ends. Each press of [Attack] throws a punch, and holding
+[Attack] keeps punching. A press made during a punch is remembered, and the
+next punch follows as soon as the current one ends.
 
-Under the Advanced rules the character punches again as soon as the last
-punch ends. Each press of [Attack] throws a punch, and holding [Attack]
-keeps punching. A press made during a punch is remembered, and the next
-punch follows as soon as the current one ends. Each punch deals a smaller
-share of damage, so the punches of one round deal as much damage together
-as the single punch of Jedi Academy's rules. Weapon effects that trigger on
-a hit trigger by the same share, so they do not trigger more often in a
-round.
+The punches form a chain. The character throws 2
+quick punches, first with the left fist and then with the right, and the
+next punch is a finisher. A finisher is a longer blow that deals more damage,
+and it strikes partway through. Each style has three finishers, and the
+character throws one of them at random. A character who stops punching for
+1800 ms starts the chain again from the first punch.
+
+Each punch deals a part of a round's damage that matches how long it takes,
+so the punches of one round deal as much damage together as one round's
+attack. Weapon effects that trigger on a hit trigger by the same part, so
+they do not trigger more often in a round.
 
 With a stun baton or a plasma torch in hand, hold [Attack] to swing it. The
 character swings first one way and then the other, and each swing flows into
 the next. The character can walk while swinging. A baton swings about four
 times a round, and each hit deals about a quarter of a round's damage.
 
-[Next feat attack] chooses which melee feat the fists or a stun baton use:
-Power Attack, Critical Strike or Flurry. Each press moves on to the next
-feat the character knows, and then to no feat. Every punch uses the chosen
-feat. Flurry makes every punch come sooner, under both rule sets.
+[Next feat attack] and [Saber style] choose the style the fists punch in.
+Power Attack is the strong style. Its punches and finishers play at
+80% of the normal speed. Critical Strike, or no feat,
+is the medium style, at 100% speed. Flurry is the fast
+style, at 125% speed. Under the Advanced rules, a punch
+uses 2 Stamina in the strong style,
+1 in the medium style and
+1 in the fast style. Under Jedi Academy's rules,
+punches use no Stamina. A stun baton uses [Next feat attack]. One round of
+punches deals the same damage in every style.
 
-Under the Advanced rules, a character with no weapon can also kick. Press
-[Kick] right after a punch to follow it with a spinning kick. The player can
-press [Kick] from the moment the fist is fully out until
-0.3 seconds after the punch ends. This works whether or not
-the punch hit anyone. The spinning kick hits
-every enemy around the character. The next punch waits until the spinning
-kick is over. A spinning kick after a punch never adds a second blow of
-that punch.
+Under both rule sets, a character with no weapon can also kick with [Kick]
+or [Alt attack], on the ground or in the air. Tap the key to throw a quick
+kick. A quick kick staggers the target, and never knocks it down. A target
+that a quick kick staggered cannot be staggered by another quick kick for
+2000 ms. Hold the key to charge a heavy kick, and
+release it to kick. A full charge takes 800 ms. A heavy
+kick can knock the target down. A player that a kick knocked down cannot be
+knocked down by another kick for 3000 ms. Any other
+character cannot be knocked down again for 5000 ms.
+Under the
+Advanced rules, a quick kick uses 12 Stamina, and
+charging uses up to 16 more. Under Jedi
+Academy's rules, kicks use no Stamina.
 
-Press [Kick] with [Strafe left] or [Strafe right] while another character
-stands on each side of the kicking character, within
-2.5 meters. The kicking character then does a split
-kick, which kicks both of them at once, whether they are enemies or
-companions. The split
-kick plays at 60% of its normal speed. Every
-kick, the spinning kick and the split kick included, uses up
-40 Stamina. A kick with no weapon in hand also deals
-the character's Strength modifier and Unarmed Specialist dice as extra
-damage. Under Jedi Academy's rules, a character with
-no weapon cannot kick.
+Press [Kick] or [Alt attack] right after a punch to follow it with a
+spinning kick. Under the Advanced rules, a spinning kick uses
+18 Stamina. The player can press the key from the
+moment the fist is fully out until 0.3 seconds after the
+punch ends, whether or not the punch hit anyone. The spinning kick hits every
+enemy around the character. The next punch waits until the spinning kick is
+over. A spinning kick after a punch never adds a second blow of that punch.
 
-### <a id="controls-grab"></a>Grabs (Advanced rules)
+Press [Kick] or [Alt attack] with [Strafe left] or [Strafe right] while
+another character stands on each side of the kicking character, within
+2.5 meters. The kicking character then jumps into
+a split kick, which kicks both of them at once, whether they are enemies or
+companions. The split kick plays at 60% of its
+normal speed. Under the Advanced rules, it uses
+18 Stamina. A character with too little Stamina
+for it kicks to that side instead.
 
-Under the Advanced rules, a character with no weapon in hand grabs the enemy
-in front with [Alt attack]. The enemy must stand within a punch's reach. A
-grab uses 40 Stamina, and a character with less cannot
-grab. Beasts and droids cannot be grabbed.
+A kick with no weapon in hand also deals the character's Strength modifier
+and Unarmed Specialist dice as extra damage under both rule sets.
 
-A grab is rolled like an attack. It holds far more often on an enemy that
-has less than 40% of its health left. Such an
-enemy counts its Defense 10 lower. Any other enemy
-counts its Defense 5 higher. A grab that misses
-leaves the character stumbling for a moment, unable to act.
+### <a id="controls-grab"></a>Grabs
+
+Under both rule sets, a character with no weapon in hand grabs the enemy in
+front of them with [Saber throw/kata/ranged feat]. The enemy must stand
+within a punch's reach. Under the Advanced rules, starting a grab uses
+12 Stamina, and a grab that holds uses
+13 more. Under Jedi Academy's rules, a grab uses no
+Stamina. Beasts and droids cannot be grabbed.
+
+An enemy who faces the grabber with a ready blade parries the grab and
+pushes the grabber back. A blade is ready when it is a lit lightsaber or
+another melee weapon, and the enemy is not tired, staggered or in the middle
+of a swing. A grab from behind is never parried.
+
+An enemy who does not parry makes a Fortitude save. The save's difficulty is
+10, plus half the grabber's level, plus the grabber's Strength modifier, plus
+the grabber's Unarmed Specialist ranks. An enemy with an opening takes a
+-5 penalty on the save. An enemy has an
+opening when it is staggered or tired, when it has less than
+40% of its health, or when it is grabbed from
+behind. An enemy who makes the save breaks free. An enemy with the Force
+pushes the grabber back and knocks them down. Any other enemy shoves the
+grabber away into a stumble. A character let go by a grab cannot be grabbed
+again for 5000 ms.
 
 A grab that holds plays a finisher on both characters. A movement key picks
-the finisher. The key held when the grab reaches the enemy picks it. When
-no key is held then, the key held when [Alt attack] was pressed picks it.
-When no key is held at either moment, the first finisher plays. No key or
-[Forward] punches the enemy and knocks it down. [Strafe left] or
-[Strafe right] catches its kick by the foot, swings it over and slams it to
-the ground. The slam always kills it. [Backward] chokes it and throws it to
-the ground. Each blow of a finisher deals the damage of
-a whole round of punches, and it always hits. An enemy that a blow would
-kill dies when the finisher lets it go. After [Backward], such an enemy
-dies as it is thrown and flies limp. While a finisher plays, neither
-character can attack, change weapons or use anything. Knocking the grabber down breaks the grab. Pushing
-the two apart breaks it too, once they stand about 40% farther apart than
-the finisher placed them. Enemies with bare hands grab too, but only a character
-below 40% of its health.
+the finisher. The key held when the grab reaches the enemy picks it. When no
+key is held then, the key held when [Saber throw/kata/ranged feat] was
+pressed picks it. When no key is held at either moment, the first finisher
+plays. No key or [Forward] punches the enemy and knocks it down.
+[Strafe left] or [Strafe right] catches its kick by the foot, swings it over
+and slams it to the ground, knocking it down. [Backward] chokes it and throws
+it to the ground.
+
+Against a healthy enemy, all the finisher's blows together deal
+125 hundredths of a round's damage. Against an
+enemy with less than 40% of its health, they
+deal 225 hundredths. A grab from behind
+deals the same against an enemy with 60% of its
+health or less. An enemy that a blow would kill dies when the finisher lets
+it go. After [Backward], such an enemy dies as it is thrown and flies limp.
+
+While a finisher plays, neither character can attack, change weapons or use
+anything, and Stamina does not refill. Knocking the grabber down breaks the
+grab. Pushing the two apart breaks it too, once they stand about 40% farther
+apart than the finisher placed them.
+
+Enemies with bare hands grab too. An enemy only grabs a character with less
+than 40% of its health, and never one who faces
+it with a ready blade.
 
 ### <a id="controls-moving"></a>Rolls, Getting Up and Stealth
 
@@ -1344,7 +1417,7 @@ A blaster bolt can be deflected by a lightsaber.
 
 ### <a id="weapons-pistol"></a>Blaster Pistols
 
-Blaster pistols, heavy blasters and hold-out blasters fire one slow, powerful shot at a time.
+Fires one shot every 0.8 seconds. Dual-wielding pistols alternates hands (firing twice as fast) and grants +3 to hit to offset two-weapon penalties.
 
 <a id="weapons-pistol-refire-ms"></a>**Rate of Fire** = **0.8 seconds** (`800 ms`) · `weapons.pistol.refire_ms`
 
@@ -1398,7 +1471,7 @@ Each shot of a blaster pistol kicks the aim up by 0.8 degrees and to one side by
 
 ### <a id="weapons-rifle"></a>Blaster Rifles
 
-Blaster rifles and carbines fire a steady stream of bolts.
+Fires a steady stream of bolts (one every 0.35 seconds).
 
 <a id="weapons-rifle-refire-ms"></a>**Rate of Fire** = **0.35 seconds** (`350 ms`) · `weapons.rifle.refire_ms`
 
@@ -1436,7 +1509,7 @@ Each shot of a blaster rifle kicks the aim up by 0.35 degrees and to one side by
 
 ### <a id="weapons-repeater"></a>Repeating Blasters
 
-Repeating blasters and heavy repeating blasters fire a spray of small, fast bolts.
+Fires a rapid spray of bolts (one every 0.1 seconds, 80% damage per shot for players).
 
 <a id="weapons-repeater-refire-ms"></a>**Rate of Fire** = **0.1 seconds** (`100 ms`) · `weapons.repeater.refire_ms`
 
@@ -1446,7 +1519,7 @@ A repeating blaster fires once every 0.1 seconds.
 
 <a id="weapons-repeater-damage"></a>**Repeating Blaster Damage** = **80%** (`800 ‰`) · `weapons.repeater.damage`
 
-A repeating blaster fired by a character that a player controls deals 80% of its normal damage, in KOTOR and in KOTOR II.
+Player-controlled repeating blasters deal 80% of normal damage.
 
 The damage of each shot grows with the time between the weapon's shots, so a fast weapon deals small hits. A repeating blaster's spray of bolts hits nearly every time, and in KOTOR II a heavy repeating blaster rolls 2d8 damage where a blaster rifle rolls 1d12. Players found it much stronger than any other gun. A creature's shots follow the creature's own rate of fire, so this rule does not change the damage of a creature's repeating blaster.
 
@@ -1496,7 +1569,7 @@ Each shot of a repeating blaster kicks the aim up by 0.2 degrees and to one side
 
 ### <a id="weapons-bowcaster"></a>Bowcaster
 
-The bowcaster fires one slow, wide bolt with each pull of the trigger.
+Fires a slow, wide bolt every 1 second.
 
 <a id="weapons-bowcaster-refire-ms"></a>**Rate of Fire** = **1 second** (`1000 ms`) · `weapons.bowcaster.refire_ms`
 
@@ -1548,7 +1621,7 @@ Each shot of a bowcaster kicks the aim up by 1.2 degrees and to one side by up t
 
 ### <a id="weapons-disruptor"></a>Disruptors
 
-Disruptor pistols and disruptor rifles fire no bolt. Their shot hits the first thing in its path instantly. A lightsaber cannot deflect it.
+Fires an instant hitscan beam every 0.6 seconds. Cannot be deflected by a lightsaber.
 
 <a id="weapons-disruptor-refire-ms"></a>**Rate of Fire** = **0.6 seconds** (`600 ms`) · `weapons.disruptor.refire_ms`
 
@@ -1600,7 +1673,7 @@ Each shot of a disruptor kicks the aim up by 2 degrees and to one side by up to 
 
 ### <a id="weapons-ion"></a>Ion Weapons
 
-Ion blasters and ion rifles fire a wide bolt that passes through lightsaber blades.
+Fires a wide bolt every 0.5 seconds that cannot be deflected by a lightsaber.
 
 <a id="weapons-ion-refire-ms"></a>**Rate of Fire** = **0.5 seconds** (`500 ms`) · `weapons.ion.refire_ms`
 
@@ -1650,7 +1723,7 @@ Each shot of an ion weapon kicks the aim up by 0.6 degrees and to one side by up
 
 ### <a id="weapons-sonic"></a>Sonic Weapons
 
-Sonic pistols and sonic rifles fire several shards with each shot. The first shard flies straight at the aim, and the others spread out. The shot's damage is split equally between the shards.
+Fires a 5-shard spread every 0.7 seconds (damage split evenly across shards).
 
 <a id="weapons-sonic-refire-ms"></a>**Rate of Fire** = **0.7 seconds** (`700 ms`) · `weapons.sonic.refire_ms`
 
@@ -1716,9 +1789,7 @@ A bolt that hits nothing disappears after 10 seconds.
 
 ### <a id="weapons-unarmed"></a>Unarmed Combat
 
-A character with no weapon fights with its fists. An unarmed attack deals
-bludgeoning damage. The character's Strength modifier is added to the
-damage.
+Fists deal 1d3 bludgeoning damage plus your Strength mod (×2 on a natural 20).
 
 Beasts fight with their own claws, bites and gores instead.
 
@@ -1878,49 +1949,50 @@ Sense and the droid Logic Upgrades add to Defense as class bonuses.
 
 ### <a id="feats-weapon"></a>Weapon Training
 
-A character needs a weapon's proficiency feat to equip it. Weapon Focus
-adds a bonus to hit with that type of weapon. Weapon Specialization adds a
-bonus to its damage.
+You need a weapon's proficiency feat to equip it. Weapon Focus grants
++1 to hit with that weapon type; Weapon
+Specialization grants +2 to damage.
 
 <a id="feats-weapon-focus"></a>**Weapon Focus** = **1 points** · `feats.weapon.focus`
 
-Weapon Focus adds a +1 bonus to hit with weapons of the feat's type.
+Grants +1 to hit with this weapon type.
 
 <sub>Source: the feats' descriptions. Code: `sim::combat::damage::attack_bonus`.</sub>
 
 <a id="feats-weapon-not-proficient"></a>**Nonproficiency Penalty** = **4 points** · `feats.weapon.not_proficient`
 
-A character using a weapon without the matching proficiency feat suffers a -4 penalty to hit. The Proficiency All feat counts as every proficiency.
+Lets you equip this weapon type (fighting without proficiency inflicts -4 to hit). Proficiency All covers every weapon.
 
-A player character cannot equip such a weapon. A creature that already has one equipped fights with it at this penalty.
+Player characters cannot equip a weapon without its proficiency. Creatures that spawn with one equipped fight with it at this penalty.
 
 <sub>Source: KOTOR's d20 rules (reone). Code: `sim::combat::damage::attack_bonus`.</sub>
 
 <a id="feats-weapon-specialization"></a>**Weapon Specialization** = **2 points** · `feats.weapon.specialization`
 
-Weapon Specialization adds a +2 bonus to damage with weapons of the feat's type.
+Grants +2 damage with this weapon type.
 
 <sub>Source: the feats' descriptions. Code: `sim::combat::damage::weapon_roll`.</sub>
 
 ### <a id="feats-two-weapon"></a>Two-Weapon Fighting and Dueling
 
-A character fighting with a double weapon, or with a weapon in each hand,
-suffers a penalty to hit with both hands. Two-Weapon Fighting, Improved
-Two-Weapon Fighting and Master Two-Weapon Fighting reduce this penalty. A
-balanced weapon in the off hand further reduces the main hand's penalty. A
-small weapon, such as a short sword or a short lightsaber, is balanced. A
-double weapon counts as its own balanced off-hand weapon. A character
-fighting with a single one-handed weapon and nothing in the other hand
-gains the Dueling bonus instead. The three tiers of Dueling add +1, +2 and
-+3 to hit and to Defense.
+Dual-wielding or using a double weapon inflicts a hit penalty
+(-6/-10
+untrained, -6/-6
+with Two-Weapon Fighting, -4/-4
+Improved, -2/-2
+Master). A balanced off-hand weapon (such as a short sword or short
+lightsaber) or a double weapon reduces the main-hand penalty by
+2. Fighting with a single one-handed weapon
+and an empty off hand — or fighting unarmed in KOTOR 2 — gains Dueling
+instead: +1 / +2 / +3 to hit and Defense.
 
-The double weapons are the double-bladed sword, the double-bladed vibroblade, the double-bladed lightsaber, the quarterstaff, the gaffi stick, the Wookiee warblade and the force pike. The equip page shows the main-hand numbers for one end of a double weapon and the off-hand numbers for the other end. In a real-time fight, every swing with a double weapon counts as a main-hand attack.
+Double weapons: double-bladed sword, double-bladed vibroblade, double-bladed lightsaber, quarterstaff, gaffi stick, Wookiee warblade, and force pike. The equip page shows main-hand numbers for one end and off-hand for the other; in real-time combat, every swing counts as a main-hand attack.
 
 <a id="feats-two-weapon-main-hand"></a>**Main Hand Penalty** = **-6 points / -6 points / -4 points / -2 points** (`-6 / -6 / -4 / -2 points`) · `feats.two_weapon.main_hand`
 
 untrained **-6 points** · Two-Weapon Fighting **-6 points** · Improved **-4 points** · Master **-2 points**
 
-The main hand suffers a -6 penalty to hit without training, -6 with Two-Weapon Fighting, -4 with Improved Two-Weapon Fighting and -2 with Master Two-Weapon Fighting.
+Main-hand hit penalty: -6 (untrained), -6 (Two-Weapon Fighting), -4 (Improved), -2 (Master).
 
 <sub>Source: the feats' descriptions. Code: `sim::combat::passive::hand_attack`.</sub>
 
@@ -1928,13 +2000,13 @@ The main hand suffers a -6 penalty to hit without training, -6 with Two-Weapon F
 
 untrained **-10 points** · Two-Weapon Fighting **-6 points** · Improved **-4 points** · Master **-2 points**
 
-The off hand suffers a -10 penalty to hit without training, -6 with Two-Weapon Fighting, -4 with Improved Two-Weapon Fighting and -2 with Master Two-Weapon Fighting.
+Off-hand hit penalty: -10 (untrained), -6 (Two-Weapon Fighting), -4 (Improved), -2 (Master).
 
 <sub>Source: the feats' descriptions. Code: `sim::combat::passive::hand_attack`.</sub>
 
 <a id="feats-two-weapon-balanced"></a>**Balanced Weapon** = **2 points** · `feats.two_weapon.balanced`
 
-A balanced weapon in the off hand, or a double weapon, reduces the main hand's penalty by 2.
+A balanced off-hand weapon or a double weapon reduces the main-hand penalty by 2.
 
 <sub>Source: the feats' descriptions (the game's "Balanced"); both games' attack rolls count a weapon with weaponwield 3 as its own balanced off-hand weapon. Code: `sim::combat::passive::hand_attack`.</sub>
 
@@ -1942,9 +2014,9 @@ A balanced weapon in the off hand, or a double weapon, reduces the main hand's p
 
 I **1 points** · II **2 points** · III **2 points**
 
-In KOTOR 2, Superior Two-Weapon Fighting I reduces the main hand's penalty by 1 more. Superior Two-Weapon Fighting II and III reduce it by 2 more.
+Reduces the main-hand dual-wield penalty by 1 (rank I) or 2 (ranks II and III). Rank III also reduces the off-hand penalty by 1.
 
-These feats belong to the Jedi Weapon Master and the Sith Marauder. They apply to blasters as well as to melee weapons and lightsabers.
+KOTOR 2 Jedi Weapon Master / Sith Marauder feats. Applies to blasters as well as melee weapons and lightsabers.
 
 <sub>Source: TSL's executable (its melee and ranged attack bonuses: +1 with the first feat, +2 with the second or third) and the feats' descriptions. Code: `sim::combat::passive::hand_attack`.</sub>
 
@@ -1952,81 +2024,86 @@ These feats belong to the Jedi Weapon Master and the Sith Marauder. They apply t
 
 I **0 points** · II **0 points** · III **1 points**
 
-In KOTOR 2, Superior Two-Weapon Fighting III reduces the off hand's penalty by 1. The first two ranks leave the off hand's penalty as it is.
+Superior Two-Weapon Fighting III reduces the off-hand penalty by 1.
 
 <sub>Source: TSL's executable (its melee and ranged attack bonuses: +1 to the off hand with the third feat only) and the feats' descriptions. Code: `sim::combat::passive::hand_attack`.</sub>
 
 ### <a id="feats-saves"></a>Saving Throws
 
-Conditioning, Improved Conditioning and Master Conditioning add +1, +2 and
-+3 to all saving throws. Uncanny Dodge 1 and Uncanny Dodge 2 add a bonus to
-saving throws against grenades.
+Conditioning, Improved Conditioning, and Master Conditioning grant +1 / +2
+/ +3 to all saving throws.
 
 <a id="feats-saves-uncanny-dodge"></a>**Uncanny Dodge Grenade Bonus** = **2 points** · `feats.saves.uncanny_dodge`
 
-Uncanny Dodge 1 and Uncanny Dodge 2 each add +2 to Reflex saves against grenades.
+Grants +2 to Reflex saves against grenades (for both Uncanny Dodge 1 and 2).
 
 <sub>Source: the feats' descriptions. Code: `sim::combat::passive::grenade_save_bonus`.</sub>
 
 ### <a id="feats-skills"></a>Skill Feats
 
-Caution adds to Demolitions and Stealth. Empathy adds to Persuade,
-Awareness and Treat Injury. Gear Head adds to Repair, Security and Computer
-Use. Each tier of these feats adds its bonus again. Perceptive adds to
-Stealth and Awareness, and each Skill Focus feat adds to its own skill. A
-skill feat adds to a skill even when the character has no ranks in it.
-Demolitions, Stealth and Security are the exception. Only a character who
-has ranks in these skills can use them, so without ranks their total is 0.
-Both games' executables work this way.
+Caution boosts Demolitions and Stealth; Empathy boosts Persuade, Awareness,
+and Treat Injury; Gear Head boosts Repair, Security, and Computer Use;
+Perceptive boosts Stealth and Awareness; Skill Focus boosts its named
+skill. Skill bonuses apply even with 0 ranks, except for trained-only
+skills (Demolitions, Stealth, and Security).
 
 <a id="feats-skills-line-per-tier"></a>**Skill Feat Bonus** = **1 points / 1 points / 1 points / 2 points** (`1 / 1 / 1 / 2 points`) · `feats.skills.line_per_tier`
 
 Caution **1 points** · Empathy **1 points** · Gear Head **1 points** · Perceptive **2 points**
 
-Each tier of Caution adds +1 to each of its skills. Each tier of Empathy adds +1, and each tier of Gear Head adds +1. Perceptive adds +2.
+Grants +1 per tier (Caution), +1 per tier (Empathy), +1 per tier (Gear Head), or +2 (Perceptive) to each of its skills.
 
 <sub>Source: the feats' descriptions. Code: `sim::combat::passive::skill_bonus`.</sub>
 
 <a id="feats-skills-skill-focus"></a>**Skill Focus** = **2 points** · `feats.skills.skill_focus`
 
-Skill Focus adds a +2 bonus to its skill.
+Grants +2 to this skill.
 
 <sub>Source: the feats' descriptions. Code: `sim::combat::passive::skill_bonus`.</sub>
 
 ### <a id="feats-toughness"></a>Toughness
 
-Toughness and Master Toughness each add +1 vitality point per level. This
-includes the levels the character gained before learning the feat. Wookiee
-Toughness adds more vitality points per level. Improved Toughness and
-Wookiee Toughness also reduce the damage of every hit.
+Toughness and Master Toughness each add +1 Vitality per level
+(retroactively). Improved Toughness reduces incoming damage by
+2 (physical hits in KOTOR 1) or by 1 per
+10 damage above
+20 (KOTOR 2). Wookiee Toughness I /
+II / III adds +2 /
++3 /
++4 Vitality per level and reduces every
+hit by 2 /
+5 /
+8 (plus 1 per
+20 /
+10 remaining damage at ranks II /
+III).
 
-In KOTOR, Improved Toughness reduces only physical damage, which is
-bludgeoning, piercing and slashing damage. Damage reduction never removes
-more damage than the hit deals.
+In KOTOR 1, Improved Toughness reduces only physical damage (bludgeoning,
+piercing, and slashing). Damage reduction never lowers a hit below 0.
 
 <a id="feats-toughness-wookiee-hp"></a>**Wookiee Toughness Vitality** = **0 HP / 2 HP / 3 HP / 4 HP** (`0 / 2 / 3 / 4 HP`) · `feats.toughness.wookiee_hp`
 
 none **0 HP** · Wookiee Toughness **2 HP** · II **3 HP** · III **4 HP**
 
-Wookiee Toughness adds +2 vitality points per level. Wookiee Toughness II adds +3 and Wookiee Toughness III adds +4.
+Adds +2 (rank I), +3 (rank II), or +4 (rank III) Vitality per level.
 
 <sub>Source: the feats' descriptions. Code: `sim::combat::passive::hp_per_level`.</sub>
 
 <a id="feats-toughness-improved-k1"></a>**Improved Toughness (KOTOR)** = **2 points** · `feats.toughness.improved_k1`
 
-In KOTOR, Improved Toughness reduces the physical damage of every hit by 2 points.
+In KOTOR 1, reduces physical damage from every hit by 2.
 
 <sub>Source: K1's description. Code: `sim::combat::passive::toughness`.</sub>
 
 <a id="feats-toughness-improved-tsl-over"></a>**Improved Toughness Threshold (KOTOR 2)** = **20 points** · `feats.toughness.improved_tsl_over`
 
-In KOTOR 2, Improved Toughness reduces every hit by 1 point for every 10 points of damage above 20.
+In KOTOR 2, reduces every hit by 1 per 10 damage above 20.
 
 <sub>Source: TSL's description. Code: `sim::combat::passive::toughness`.</sub>
 
 <a id="feats-toughness-improved-tsl-share"></a>**Improved Toughness Reduction (KOTOR 2)** = **10** · `feats.toughness.improved_tsl_share`
 
-In KOTOR 2, Improved Toughness reduces every hit by 1 point for every 10 points of damage above 20.
+In KOTOR 2, reduces every hit by 1 per 10 damage above 20.
 
 <sub>Source: TSL's description. Code: `sim::combat::passive::toughness`.</sub>
 
@@ -2034,7 +2111,7 @@ In KOTOR 2, Improved Toughness reduces every hit by 1 point for every 10 points 
 
 Wookiee Toughness **2 points** · II **5 points** · III **8 points**
 
-Wookiee Toughness reduces the damage of every hit by 2 points. Wookiee Toughness II reduces it by 5 points and Wookiee Toughness III by 8 points.
+Reduces every hit by 2 (rank I), 5 (rank II), or 8 (rank III).
 
 <sub>Source: the feats' descriptions (K1's; TSL's II and III). Code: `sim::combat::passive::toughness`.</sub>
 
@@ -2042,61 +2119,61 @@ Wookiee Toughness reduces the damage of every hit by 2 points. Wookiee Toughness
 
 II **20** · III **10**
 
-Wookiee Toughness II also reduces the damage that remains by 1 point for every 20 points. Wookiee Toughness III reduces it by 1 point for every 10 points.
+Reduces remaining damage by 1 per 20 (rank II) or 1 per 10 (rank III).
 
 <sub>Source: TSL's descriptions. Code: `sim::combat::passive::toughness`.</sub>
 
 ### <a id="feats-force-sensitive"></a>Force Sensitive
 
-Force Sensitive grants Force points once, when the character learns the feat.
+Grants +40 Force points once when learned.
 
 <a id="feats-force-sensitive-points"></a>**Force Sensitive Points** = **40 FP** · `feats.force_sensitive.points`
 
-Force Sensitive grants 40 Force points.
+Grants +40 Force points.
 
 <sub>Source: TSL's description. Code: `sim::combat::passive::learn`.</sub>
 
 ### <a id="feats-force-focus"></a>Force Focus
 
-Force Focus, Advanced Force Focus and Force Focus Mastery make a character's Force powers harder to resist. Only the highest of these feats counts.
+Adds +1 (Force Focus), +2 (Advanced), or +4 (Mastery) to your Force power save DCs. Only your highest rank applies.
 
 <a id="feats-force-focus-dc"></a>**Force Focus DC Bonus** = **1 points / 2 points / 4 points** (`1 / 2 / 4 points`) · `feats.force_focus.dc`
 
 Force Focus **1 points** · Advanced **2 points** · Mastery **4 points**
 
-Force Focus adds +1 to the DC of the character's Force powers. Advanced Force Focus adds +2 and Force Focus Mastery adds +4. Only the highest of these bonuses counts.
+Adds +1 (Force Focus), +2 (Advanced), or +4 (Mastery) to Force power save DCs.
 
 <sub>Source: the feats' descriptions. Code: `sim::combat::force`.</sub>
 
 ### <a id="feats-specials"></a>Feat Attacks for Ranged Weapons
 
-With a ranged weapon in hand, [Saber throw/kata/ranged feat] fires a feat
-attack that the character knows. The feat attacks are Power Blast, Rapid
-Shot and Sniper Shot. The type of gun does not decide which one is used.
-[Next feat attack] switches between the feat attacks the character knows,
-and each type of gun remembers its own choice. Until the character makes a
-choice, the first feat attack the character knows is used, in the order
-Power Blast, Rapid Shot, Sniper Shot. While [Saber throw/kata/ranged feat]
-is held, [Attack] does nothing. A character without any of these feats, or
-without enough stamina, fires normally with [Saber throw/kata/ranged feat].
-The penalties of a feat attack last for one round
-(3 seconds).
+Press [Saber throw/kata/ranged feat] with a ranged weapon to use your
+selected feat attack (Power Blast, Rapid Shot, or Sniper Shot), regardless
+of gun type. Press [Next feat attack] to switch (remembered per gun type;
+defaults to the first you know in that order). Feat attack penalties last
+one round (3 seconds). If you lack stamina or any ranged
+feat, it fires normally.
 
 <a id="feats-specials-cost-percent"></a>**Feat Attack Cost** = **15%** · `feats.specials.cost_percent`
 
-A feat attack uses up 15% of the character's maximum stamina. It never uses Force points. Under the Advanced rules every character has Stamina and pays it. Under Jedi Academy's rules only a character who does not use the Force has stamina, so a Force user's feat attacks cost nothing there.
+Costs 15% of your max Stamina (never Force points). Under Jedi Academy rules, Force users pay nothing.
 
 <sub>Source: ours; Force users pay nothing under Jedi Academy's rules since Discord 2026-11-17 (feat attacks took Force points). Code: `sim::combat::specials::cost`.</sub>
 
 #### <a id="feats-specials-power-blast"></a>Power Blast
 
-Keep [Saber throw/kata/ranged feat] pressed to charge a Power Blast, and
-release it to fire one shot. The shot deals bonus damage and suffers a penalty to hit. The longer
-the charge, the stronger the shot.
+Hold [Saber throw/kata/ranged feat] to charge (up to
+5 steps of
+0.2 seconds; auto-fires at
+5 seconds), then release to fire a single
+charged shot. Grants +5 (Power
+Blast), +8 (Improved), or
++10 (Master) damage at a
+-3 penalty to hit.
 
 <a id="feats-specials-power-blast-step-ms"></a>**Charge Step** = **0.2 seconds** (`200 ms`) · `feats.specials.power_blast.step_ms`
 
-A Power Blast charges in steps of 0.2 seconds.
+Charges in steps of 0.2 seconds.
 
 The shot's damage counts the charge's whole steps as part of the attack's time, along with the weapon's time between shots. A shot let go before the first step ends counts no charge time, so tapping [Saber throw/kata/ranged feat] deals no more damage per second than holding it.
 
@@ -2104,13 +2181,13 @@ The shot's damage counts the charge's whole steps as part of the attack's time, 
 
 <a id="feats-specials-power-blast-steps"></a>**Charge Steps** = **5** · `feats.specials.power_blast.steps`
 
-A Power Blast charges for up to 5 steps.
+Charges for up to 5 steps.
 
 <sub>Source: JA (the Bryar's charge). Code: `sim::combat::specials::pull`.</sub>
 
 <a id="feats-specials-power-blast-limit-ms"></a>**Maximum Charge** = **5 seconds** (`5000 ms`) · `feats.specials.power_blast.limit_ms`
 
-A Power Blast that is charged for 5 seconds fires by itself.
+Auto-fires after 5 seconds of charging.
 
 <sub>Source: JA: weapon charge. Code: `sim::combat::specials::pull`.</sub>
 
@@ -2118,34 +2195,36 @@ A Power Blast that is charged for 5 seconds fires by itself.
 
 Power Blast **5 points** · Improved **8 points** · Master **10 points**
 
-Power Blast adds +5 damage. Improved Power Blast adds +8 and Master Power Blast adds +10.
++5 (Power Blast), +8 (Improved), or +10 (Master) damage.
 
 <sub>Source: the feats' descriptions. Code: `sim::combat::specials::Special::shot`.</sub>
 
 <a id="feats-specials-power-blast-attack-penalty"></a>**Power Blast Penalty** = **3 points** · `feats.specials.power_blast.attack_penalty`
 
-A Power Blast suffers a -3 penalty to hit.
+Inflicts -3 to hit.
 
 <sub>Source: the feats' descriptions. Code: `sim::combat::specials::Special::shot`.</sub>
 
 #### <a id="feats-specials-rapid-shot"></a>Rapid Shot
 
-[Saber throw/kata/ranged feat] shoots a burst of shots as soon as the
-weapon is ready.
-The weapon is ready to fire again one normal shot's time after the first
-shot of the burst, or when the burst ends if that is later. Every shot
-after the first is therefore an extra attack. For the round after the
-burst, the character suffers a penalty to attacks and Defense.
+Press [Saber throw/kata/ranged feat] to fire a burst of
+3 shots (Rapid Shot / Improved) or
+4 shots (Master), spaced
+0.15 seconds apart. For one round afterward, you
+take -4 (Rapid Shot),
+-2 (Improved), or
+-1 (Master) to attack and Defense
+(reduced by 1 per equipped item with a Rapid Shot bonus).
 
 <a id="feats-specials-rapid-shot-gap-ms"></a>**Burst Interval** = **0.15 seconds** (`150 ms`) · `feats.specials.rapid_shot.gap_ms`
 
-The shots of a burst are 0.15 seconds apart. They are closer together if the weapon's own rate of fire is faster.
+Shots in a burst fire 0.15 seconds apart (or faster if the weapon's own fire rate is faster).
 
 <sub>Source: JA (the E-11's alternate refire). Code: `sim::combat::specials::pull`.</sub>
 
 <a id="feats-specials-rapid-shot-shots"></a>**Rapid Shot Burst** = **3** · `feats.specials.rapid_shot.shots`
 
-Rapid Shot and Improved Rapid Shot fire a burst of 3 shots.
+Rapid Shot and Improved Rapid Shot fire 3 shots.
 
 In KOTOR, these feats allow one extra attack. The owner asked for more shots on 2 November 2026, because a single extra shot was worth little after its penalty to hit (`kjk combat duel --only gun_worth`).
 
@@ -2153,7 +2232,7 @@ In KOTOR, these feats allow one extra attack. The owner asked for more shots on 
 
 <a id="feats-specials-rapid-shot-multi-shots"></a>**Master Rapid Shot Burst** = **4** · `feats.specials.rapid_shot.multi_shots`
 
-Master Rapid Shot fires a burst of 4 shots.
+Master Rapid Shot fires 4 shots.
 
 In KOTOR, this feat allows two extra attacks. kjk adds one more shot, as it does for Rapid Shot (2 November 2026).
 
@@ -2163,30 +2242,37 @@ In KOTOR, this feat allows two extra attacks. kjk adds one more shot, as it does
 
 Rapid Shot **-4 points** · Improved **-2 points** · Master **-1 points**
 
-For the round after a burst, the character suffers a -4 penalty to attacks and Defense with Rapid Shot, -2 with Improved Rapid Shot and -1 with Master Rapid Shot. Each equipped item with a Rapid Shot bonus reduces these penalties by 1.
+For one round after a burst, inflicts -4 (Rapid Shot), -2 (Improved), or -1 (Master) to attack and Defense.
 
 <sub>Source: the feats' descriptions. Code: `sim::combat::specials::Special::exposure`.</sub>
 
+<a id="feats-specials-rapid-shot-min-cadence-ms"></a>**Rapid Shot Minimum Cadence** = **0.35 seconds** (`350 ms`) · `feats.specials.rapid_shot.min_cadence_ms`
+
+Each shot of a Rapid Shot burst counts at least 0.35 seconds of attack time when scaling damage and setting burst recovery. Repeating blasters fire faster than 0.35 seconds per shot, so this floor raises their Rapid Shot damage per bolt and burst recovery to match a blaster rifle.
+
+<sub>Source: ours (matching Blaster Rifle refire rate for heavy weapon Rapid Shot). Code: `sim::combat::specials::pull`.</sub>
+
 #### <a id="feats-specials-sniper-shot"></a>Sniper Shot
 
-Hold [Saber throw/kata/ranged feat] to steady the gun, then let go to fire
-one shot. A
-character with a pistol in each hand fires both pistols at once. The shot
-has no spread. It gets a bonus to hit, and its critical threat range is
-multiplied. The critical threat range is the set of d20 rolls that can
-score a critical hit. The character can start to steady the gun while it
-is still cooling down after the last shot. If the character lets go once
-the gun is steady but before it is ready to fire again, the shot leaves as
-soon as the gun is ready. Until the shot leaves, the character moves at
-walking speed and cannot jump. Letting go before the gun is steady fires
-nothing and uses nothing. For the round after the shot, the character suffers a
-penalty to Defense. In kjk, Sniper Shot does not stun.
+Hold [Saber throw/kata/ranged feat] for
+0.5 seconds
+(0.25 seconds while aiming) to steady your
+shot, then release to fire with no spread (fires both pistols if
+dual-wielding). Grants +4 /
++6 /
++8 to hit and
+2× /
+3× /
+4× critical threat range
+(Sniper / Improved / Master). While steadying, you walk and cannot jump;
+for one round after firing, you take
+-5 Defense. Does not stun.
 
 <a id="feats-specials-sniper-shot-steady-ms"></a>**Sniper Shot Steadying** = **0.5 seconds / 0.25 seconds** (`500 / 250 ms`) · `feats.specials.sniper_shot.steady_ms`
 
 from the hip **0.5 seconds** · while aiming **0.25 seconds**
 
-A character steadies a Sniper Shot for 0.5 seconds before it can fire. A character who is already aiming steadies it for 0.25 seconds.
+Steadies in 0.5 seconds from the hip, or 0.25 seconds while aiming.
 
 <sub>Source: the owner's design, 2026-11-17. Code: `sim::combat::specials::pull, sim::combat::ai::choose_special`.</sub>
 
@@ -2194,7 +2280,7 @@ A character steadies a Sniper Shot for 0.5 seconds before it can fire. A charact
 
 Sniper Shot **×2** · Improved **×3** · Master **×4**
 
-Sniper Shot multiplies the critical threat range by 2. Improved Sniper Shot multiplies it by 3 and Master Sniper Shot by 4.
+Multiplies critical threat range by 2× (Sniper), 3× (Improved), or 4× (Master).
 
 <sub>Source: the feats' descriptions. Code: `sim::combat::specials::Special::shot`.</sub>
 
@@ -2202,7 +2288,7 @@ Sniper Shot multiplies the critical threat range by 2. Improved Sniper Shot mult
 
 Sniper Shot **4 points** · Improved **6 points** · Master **8 points**
 
-A Sniper Shot gets +4 to hit with Sniper Shot, +6 with Improved Sniper Shot and +8 with Master Sniper Shot.
+Grants +4 (Sniper), +6 (Improved), or +8 (Master) to hit.
 
 The owner asked on 2 November 2026 for Sniper Shot to be much more accurate. With only KOTOR's larger critical threat range, a Sniper Shot was just a few percent better than a normal shot (`kjk combat duel --only gun_worth`).
 
@@ -2210,76 +2296,82 @@ The owner asked on 2 November 2026 for Sniper Shot to be much more accurate. Wit
 
 <a id="feats-specials-sniper-shot-defence-penalty"></a>**Sniper Shot Penalty** = **-5 points** · `feats.specials.sniper_shot.defence_penalty`
 
-For the round after a Sniper Shot, the character suffers a -5 penalty to Defense.
+Inflicts -5 Defense for one round after firing.
 
 <sub>Source: the feats' descriptions. Code: `sim::combat::specials::Special::exposure`.</sub>
 
+<a id="feats-specials-sniper-shot-min-cadence-ms"></a>**Sniper Shot Minimum Cadence** = **0.35 seconds** (`350 ms`) · `feats.specials.sniper_shot.min_cadence_ms`
+
+A steadied Sniper Shot counts at least 0.35 seconds of attack time when scaling damage. Repeating blasters fire faster than 0.35 seconds per shot, so this floor raises their Sniper Shot damage to match a blaster rifle.
+
+<sub>Source: ours (matching Blaster Rifle cadence floor for Sniper Shot). Code: `sim::combat::specials::pull`.</sub>
+
 ### <a id="feats-sneak-attack"></a>Sneak Attack
 
-Each Sneak Attack feat adds 1-6 points of extra
-damage when the target cannot defend itself against the attacker. This
-applies to attacks from behind, unless the target has Uncanny Dodge. It
-also applies to attacks against targets that are stunned, knocked down or
-choked, and to attacks against targets that are not yet in combat or have
-not yet noticed the attacker. Sneak Attack works only if the target is
-within 10 meters. A critical hit does not
-multiply the extra damage. A target that is immune to critical hits or to
-sneak attacks takes no extra damage.
+Each rank adds 1–6 extra damage within
+10 m when the target cannot defend itself:
+from behind (unless they have Uncanny Dodge), while stunned, knocked down,
+or choked, or before they notice you. Not multiplied on critical hits, and
+blocked by immunity to critical hits or sneak attacks.
 
-An attack counts as coming from behind if the attacker stands within the rear 90 degrees of the target. The first attack a character makes out of Stealth Mode also receives the bonus.
+Counts as behind when within the target's rear 90° arc. Your first attack out of Stealth Mode also triggers Sneak Attack.
 
 <a id="feats-sneak-attack-die"></a>**Sneak Attack Die** = **6** · `feats.sneak_attack.die`
 
-Each Sneak Attack feat adds 1-6 points of extra damage.
+Each Sneak Attack rank adds 1–6 extra damage.
 
 <sub>Source: the feats' descriptions. Code: `sim::combat::damage::weapon_damage`.</sub>
 
 <a id="feats-sneak-attack-reach-m"></a>**Sneak Attack Range** = **10 m** · `feats.sneak_attack.reach_m`
 
-Sneak Attack works only if the target is within 10 meters.
+Only triggers within 10 m.
 
 <sub>Source: the feats' descriptions (KOTOR's 10 m). Code: `sim::combat::specials::sneak_dice`.</sub>
 
 ### <a id="feats-targeting"></a>Targeting
 
-Targeting adds a bonus to hit with ranged weapons. Targeting I adds
-+1, and each tier after it adds 1 more, up
-to +8 with Targeting VIII. Each tier
-replaces the one before it.
+Grants +1 (Targeting I) up to
++8 (Targeting VIII) to hit with ranged
+weapons (+1 per rank; highest rank applies).
 
-A Scout is granted the tiers of Targeting at its class levels, as the feats' table says.
+Granted automatically to Scouts at class levels.
 
 <a id="feats-targeting-attack"></a>**Targeting Bonus** = **1 points / 2 points / 3 points / 4 points / 5 points / 6 points / 7 points / 8 points** (`1 / 2 / 3 / 4 / 5 / 6 / 7 / 8 points`) · `feats.targeting.attack`
 
 Targeting I **1 points** · Targeting II **2 points** · Targeting III **3 points** · Targeting IV **4 points** · Targeting V **5 points** · Targeting VI **6 points** · Targeting VII **7 points** · Targeting VIII **8 points**
 
-Targeting I to VIII add +1 to +8 to hit with ranged weapons, one more for each tier.
+Grants +1 to +8 to hit with ranged weapons (Targeting I–VIII).
 
 <sub>Source: KOTOR 2's feat descriptions ("Level 1 scouts have a +1 attack bonus with ranged weapons", up to +8 at level 29). Code: `sim::combat::damage::attack_bonus`.</sub>
 
 ### <a id="feats-finesse"></a>Finesse
 
-Finesse: Lightsabers and Finesse: Melee Weapons let a character use the
-Dexterity modifier instead of the Strength modifier to hit, whichever is
-higher. Finesse: Lightsabers applies to lightsabers. Finesse: Melee Weapons
-applies to every other melee weapon, but not to unarmed attacks. The
-Strength modifier still adds to the damage.
+Uses your Dexterity modifier instead of Strength to hit if it is higher
+(Strength still sets damage). In KOTOR 1, lightsabers always do this
+without a feat; in KOTOR 2, Finesse: Lightsabers applies to lightsabers.
+In both games, Finesse: Melee Weapons applies to all other melee weapons
+(not unarmed).
 
 ### <a id="feats-precise-shot"></a>Precise Shot
 
-Precise Shot adds to the damage of every ranged weapon attack. It also
-makes the attack's blaster bolts harder to deflect: the deflection bonus
-of the lightsaber or Force power that tries to turn a bolt suffers a
-penalty. Each tier replaces the one before it. Grenades and thrown
-lightsabers get neither bonus.
+Adds +1 /
++2 / +4
+/ +6 /
++8 ranged weapon damage (ranks I–V) and
+inflicts -2 /
+-4 /
+-6 /
+-8 /
+-10 to enemy blaster deflection.
+Does not apply to grenades or thrown lightsabers.
 
-A bolt that a character turned counts as that character's own from then on. The penalty against turning it again is that character's Precise Shot's.
+A deflected bolt becomes the deflector's own, using their Precise Shot penalty if deflected again.
 
 <a id="feats-precise-shot-damage"></a>**Precise Shot Damage** = **1 points / 2 points / 4 points / 6 points / 8 points** (`1 / 2 / 4 / 6 / 8 points`) · `feats.precise_shot.damage`
 
 Precise Shot I **1 points** · Precise Shot II **2 points** · Precise Shot III **4 points** · Precise Shot IV **6 points** · Precise Shot V **8 points**
 
-Precise Shot I to V add +1, +2, +4, +6 and +8 to the damage of ranged weapons.
+Adds +1 / +2 / +4 / +6 / +8 ranged damage (ranks I–V).
 
 <sub>Source: KOTOR 2's feat descriptions ("increases the damage done with ranged weapons by +1", +2, +4, +6 and +8). Code: `sim::combat::damage::weapon_roll`.</sub>
 
@@ -2287,95 +2379,299 @@ Precise Shot I to V add +1, +2, +4, +6 and +8 to the damage of ranged weapons.
 
 Precise Shot I **2 points** · Precise Shot II **4 points** · Precise Shot III **6 points** · Precise Shot IV **8 points** · Precise Shot V **10 points**
 
-Precise Shot I to V take 2, 4, 6, 8 and 10 points off the deflection bonus of anyone who tries to turn the character's blaster bolts.
+Inflicts -2 / -4 / -6 / -8 / -10 to enemy blaster deflection (ranks I–V).
 
 <sub>Source: KOTOR 2's feat descriptions ("applies a -2 penalty to any attempt to deflect the blaster bolt", up to -10). Code: `sim::combat::passive::deflect_penalty`.</sub>
 
 ### <a id="feats-close-combat"></a>Close Combat
 
-Close Combat and Improved Close Combat train a character to fight with a
-ranged weapon at close quarters. The character gains a bonus to hit with a
-ranged weapon when the target is at short range. Improved Close Combat
-replaces Close Combat.
+Grants +1 (Close Combat) or
++2 (Improved) to hit with ranged weapons
+against targets within 10 m.
 
-In KOTOR 2 the feats also lower a bonus that melee attackers have against
-a character who fights with a ranged weapon. This game gives melee
-attackers no such bonus, so that part of the feats does nothing here.
+In KOTOR 2 these feats also lower a melee-vs-ranged attacker bonus; kjk has
+no such bonus, so only the short-range attack bonus applies.
 
 <a id="feats-close-combat-attack"></a>**Close Combat Bonus** = **1 points / 2 points** (`1 / 2 points`) · `feats.close_combat.attack`
 
 Close Combat **1 points** · Improved Close Combat **2 points**
 
-Close Combat adds +1 and Improved Close Combat +2 to hit with a ranged weapon at a target at short range.
+Grants +1 (Close Combat) or +2 (Improved) to hit at short range.
 
 <sub>Source: KOTOR 2's feat descriptions ("When the character's target is at short range, they receive a +1 attack bonus", +2 with Improved Close Combat). Code: `sim::combat::passive::close_combat`.</sub>
 
 <a id="feats-close-combat-short-range-m"></a>**Short Range** = **10 m** · `feats.close_combat.short_range_m`
 
-A target counts as at short range for Close Combat when it is within 10 meters.
+Short range for Close Combat is within 10 m.
 
 <sub>Source: both games' ranges.2da (row WeaponRngShrt). Code: `sim::combat::passive::close_combat`.</sub>
 
 ### <a id="feats-dual-strike"></a>Dual Strike
 
-Dual Strike, Improved Dual Strike and Master Dual Strike add a bonus to
-hit an enemy that another member of the character's side is also
-attacking. Each tier replaces the one before it.
+Grants +2 (Dual Strike),
++4 (Improved), or
++6 (Master) to hit an enemy that an ally
+is already attacking.
 
-Another member of the side attacks an enemy when that enemy is its target. For the player's party, the side is the party.
+Counts when another member of your party (or side) is targeting the same enemy.
 
 <a id="feats-dual-strike-attack"></a>**Dual Strike Bonus** = **2 points / 4 points / 6 points** (`2 / 4 / 6 points`) · `feats.dual_strike.attack`
 
 Dual Strike **2 points** · Improved Dual Strike **4 points** · Master Dual Strike **6 points**
 
-Dual Strike adds +2, Improved Dual Strike +4 and Master Dual Strike +6 to hit an enemy that another member of the character's side is attacking.
+Grants +2 / +4 / +6 to hit an enemy an ally is attacking.
 
 <sub>Source: KOTOR 2's feat descriptions ("the character gets a +2 bonus to hit", +4 and +6). Code: `sim::combat::passive::dual_strike`.</sub>
 
 ### <a id="feats-unarmed-specialist"></a>Unarmed Specialist
 
-Unarmed Specialist adds extra damage to every unarmed attack. Unarmed
-Specialist I adds 1 die of
-1-4, and each tier after it adds one die
-more, up to 8 dice with Unarmed
-Specialist VIII. Each tier replaces the one before it.
+Adds 1d4
+(rank I) up to
+8d4
+(rank VIII) extra damage to unarmed attacks (+1 die per rank; highest rank
+applies).
 
-The Jedi classes are granted the tiers of Unarmed Specialist at their class levels, as the feats' table says.
+Granted automatically to Jedi classes at class levels.
 
 <a id="feats-unarmed-specialist-dice"></a>**Unarmed Specialist Dice** = **1 dice / 2 dice / 3 dice / 4 dice / 5 dice / 6 dice / 7 dice / 8 dice** (`1 / 2 / 3 / 4 / 5 / 6 / 7 / 8 dice`) · `feats.unarmed_specialist.dice`
 
 Unarmed Specialist I **1 dice** · Unarmed Specialist II **2 dice** · Unarmed Specialist III **3 dice** · Unarmed Specialist IV **4 dice** · Unarmed Specialist V **5 dice** · Unarmed Specialist VI **6 dice** · Unarmed Specialist VII **7 dice** · Unarmed Specialist VIII **8 dice**
 
-Unarmed Specialist I to VIII add 1 to 8 dice of extra damage to unarmed attacks.
+Adds 1 to 8 extra damage dice to unarmed attacks (ranks I–VIII).
 
 <sub>Source: KOTOR 2's feat descriptions ("adding 1-4 to damage to all unarmed attacks", then 2-8, 3-12 and so on up to 8-32). Code: `sim::combat::damage::weapon_roll`.</sub>
 
 <a id="feats-unarmed-specialist-die"></a>**Unarmed Specialist Die** = **4** · `feats.unarmed_specialist.die`
 
-Each die of Unarmed Specialist adds 1-4 points of damage.
+Each die adds 1–4 damage.
 
 <sub>Source: KOTOR 2's feat descriptions ("adding 1-4 to damage"). Code: `sim::combat::damage::weapon_roll`.</sub>
 
 ### <a id="feats-evasion"></a>Evasion
 
-A character with Evasion takes no damage from a grenade's blast when the
-Reflex save succeeds, where a character without it takes half.
+You take no damage from grenades on a successful Reflex save (instead of
+half).
 
-The games' own scripts decide the damage of mines and Force powers, and
-they check for Evasion themselves where they do. The engine applies
-Evasion only to the blasts it sizes itself.
+Mines and Force powers are handled by the games' own scripts, which check
+Evasion themselves. The engine applies Evasion to grenade blasts it
+resolves directly.
 
 ### <a id="feats-class-skill"></a>Class Skill Feats
 
-A Class Skill feat makes its skill a class skill for the character. A rank
-in the skill then takes 1 skill
-point instead of 2, and the skill may
-have as many ranks as any class skill.
+Turns this skill into a class skill: ranks cost
+1 skill point instead of
+2, with the full class-skill rank
+cap.
 
-In KOTOR 1 a class may pick a Class Skill feat only when the skill is not
-one of its own class skills. KOTOR 1 and KOTOR 2 give their classes
-different class skills, so KOTOR 1's own skills table decides which
-classes may pick which feats.
+In KOTOR 1, a class can only pick a Class Skill feat for a skill that is
+not already a class skill.
+
+### <a id="feats-damage-reduction"></a>Ignore Pain and Inner Strength
+
+Reduces all weapon, grenade, Force power, and script damage suffered by
+5% (rank I),
+10% (rank II), or
+15% (rank III). Only your highest rank
+across both lines applies.
+
+<a id="feats-damage-reduction-percent"></a>**Prestige Damage Reduction** = **5% / 10% / 15%** (`5 / 10 / 15%`) · `feats.damage_reduction.percent`
+
+Rank I **5%** · Rank II **10%** · Rank III **15%**
+
+Reduces damage suffered by 5% (rank I), 10% (rank II), or 15% (rank III).
+
+<sub>Source: KOTOR 2's feat descriptions (Ignore Pain I to III and Inner Strength I to III). Code: `sim::combat::passive::damage_reduction_percent`.</sub>
+
+### <a id="feats-increase-damage"></a>Increase Combat and Melee Damage
+
+Increase Combat Damage adds +2 /
++4 /
++6 damage to every successful weapon
+attack (ranks I–III). Increase Melee Damage adds
++2 / +4
+/ +6 damage to melee, lightsaber, stun
+baton, and unarmed attacks (ranks I–III).
+
+<a id="feats-increase-damage-combat"></a>**Increase Combat Damage Bonus** = **2 points / 4 points / 6 points** (`2 / 4 / 6 points`) · `feats.increase_damage.combat`
+
+I **2 points** · II **4 points** · III **6 points**
+
+Adds +2 (I), +4 (II), or +6 (III) damage to all weapon attacks.
+
+<sub>Source: KOTOR 2's feat descriptions (Increase Combat Damage I to III). Code: `sim::combat::passive::increase_damage`.</sub>
+
+<a id="feats-increase-damage-melee"></a>**Increase Melee Damage Bonus** = **2 points / 4 points / 6 points** (`2 / 4 / 6 points`) · `feats.increase_damage.melee`
+
+I **2 points** · II **4 points** · III **6 points**
+
+Adds +2 (I), +4 (II), or +6 (III) damage to melee, lightsaber, stun baton, and unarmed attacks.
+
+<sub>Source: KOTOR 2's feat descriptions (Increase Melee Damage I to III). Code: `sim::combat::passive::increase_damage`.</sub>
+
+### <a id="feats-superior-focus"></a>Superior Weapon Focus Lightsaber
+
+Grants +1 (rank I),
++2 (rank II), or
++3 (rank III) to hit with lightsabers,
+stacking with Weapon Focus.
+
+<a id="feats-superior-focus-attack"></a>**Superior Weapon Focus Attack Bonus** = **1 points / 2 points / 3 points** (`1 / 2 / 3 points`) · `feats.superior_focus.attack`
+
+I **1 points** · II **2 points** · III **3 points**
+
+Adds +1 (I), +2 (II), or +3 (III) to hit with lightsabers.
+
+<sub>Source: KOTOR 2's feat descriptions (Superior Weapon Focus Lightsaber I to III). Code: `sim::combat::passive::superior_weapon_focus`.</sub>
+
+### <a id="feats-deflect"></a>Deflect
+
+Adds +1 to blaster bolt deflection when wielding a
+lit lightsaber, plus +1 more for every 2 Jedi
+Weapon Master levels after the first.
+
+<a id="feats-deflect-base"></a>**Deflect Base Bonus** = **1 points** · `feats.deflect.base`
+
+Starts at +1 deflection bonus at Jedi Weapon Master level 1.
+
+<sub>Source: KOTOR 2's feat description (Deflect). Code: `sim::combat::passive::deflect_bonus`.</sub>
+
+<a id="feats-deflect-levels-per-step"></a>**Deflect Levels per Step** = **2 levels** · `feats.deflect.levels_per_step`
+
+Adds +1 more deflection bonus for every 2 Jedi Weapon Master levels after the first.
+
+<sub>Source: KOTOR 2's feat description (Deflect). Code: `sim::combat::passive::deflect_bonus`.</sub>
+
+### <a id="feats-echani-strike"></a>Echani Strike
+
+Adds 1d4 to
+3d4 damage to
+unarmed attacks (stacking with Unarmed Specialist), with a
+10% to 20% chance
+(scaled by attack rate) to knock the target down unless it makes a Fortitude
+save against DC 15 plus the attacker's level.
+
+<a id="feats-echani-strike-dice"></a>**Echani Strike Dice** = **1 dice / 2 dice / 3 dice** (`1 / 2 / 3 dice`) · `feats.echani_strike.dice`
+
+Echani Strike I **1 dice** · Echani Strike II **2 dice** · Echani Strike III **3 dice**
+
+Adds 1 / 2 / 3 extra damage dice to unarmed attacks.
+
+<sub>Source: KOTOR 2's feat descriptions ("1-4", "2-8", "3-12"). Code: `sim::combat::damage::weapon_roll`.</sub>
+
+<a id="feats-echani-strike-die"></a>**Echani Strike Die** = **4** · `feats.echani_strike.die`
+
+Each Echani Strike die rolls 1 to 4.
+
+<sub>Source: KOTOR 2's feat descriptions ("1-4"). Code: `sim::combat::damage::weapon_roll`.</sub>
+
+<a id="feats-echani-strike-chance"></a>**Echani Strike Knockdown Chance** = **10% / 15% / 20%** (`10 / 15 / 20%`) · `feats.echani_strike.chance`
+
+Echani Strike I **10%** · Echani Strike II **15%** · Echani Strike III **20%**
+
+On an unarmed hit, rolls 10% / 15% / 20% scaled by the hit's share of a round to attempt knockdown.
+
+<sub>Source: KOTOR 2's feat descriptions ("10% chance", "15% chance", "20% chance"). Code: `sim::combat::gear::feat_on_hits`.</sub>
+
+<a id="feats-echani-strike-dc-base"></a>**Echani Strike Save Base DC** = **15 points** · `feats.echani_strike.dc_base`
+
+Knockdown Fortitude save DC is 15 plus the attacker's level.
+
+<sub>Source: KOTOR 2's feat descriptions ("DC 15 + character level"). Code: `sim::combat::gear::feat_on_hits`.</sub>
+
+### <a id="feats-repulsor-strike"></a>Repulsor Strike
+
+Adds 1d6 to
+3d6
+electrical damage to unarmed attacks, with a 10%
+to 20% chance (scaled by attack rate) to slow
+the target for 2 rounds unless it makes a Fortitude save
+against DC 15 plus the attacker's level.
+
+<a id="feats-repulsor-strike-dice"></a>**Repulsor Strike Dice** = **1 dice / 2 dice / 3 dice** (`1 / 2 / 3 dice`) · `feats.repulsor_strike.dice`
+
+Repulsor Strike **1 dice** · Electrical Strike **2 dice** · Gravitonic Strike **3 dice**
+
+Adds 1 / 2 / 3 electrical damage dice to unarmed attacks.
+
+<sub>Source: KOTOR 2's feat descriptions ("1-6", "2-12", "3-18" electrical damage). Code: `sim::combat::damage::weapon_damage`.</sub>
+
+<a id="feats-repulsor-strike-die"></a>**Repulsor Strike Die** = **6** · `feats.repulsor_strike.die`
+
+Each Repulsor Strike die rolls 1 to 6.
+
+<sub>Source: KOTOR 2's feat descriptions ("1-6"). Code: `sim::combat::damage::weapon_damage`.</sub>
+
+<a id="feats-repulsor-strike-chance"></a>**Repulsor Strike Slow Chance** = **10% / 15% / 20%** (`10 / 15 / 20%`) · `feats.repulsor_strike.chance`
+
+Repulsor Strike **10%** · Electrical Strike **15%** · Gravitonic Strike **20%**
+
+On an unarmed hit, rolls 10% / 15% / 20% scaled by the hit's share of a round to attempt Slow.
+
+<sub>Source: KOTOR 2's feat descriptions ("10% chance", "15% chance", "20% chance"). Code: `sim::combat::gear::feat_on_hits`.</sub>
+
+<a id="feats-repulsor-strike-dc-base"></a>**Repulsor Strike Save Base DC** = **15 points** · `feats.repulsor_strike.dc_base`
+
+Slow Fortitude save DC is 15 plus the attacker's level.
+
+<sub>Source: KOTOR 2's feat descriptions ("DC 15 + character level"). Code: `sim::combat::gear::feat_on_hits`.</sub>
+
+<a id="feats-repulsor-strike-rounds"></a>**Repulsor Strike Slow Duration** = **2 rounds** · `feats.repulsor_strike.rounds`
+
+Target is slowed for 2 rounds (3 seconds per round) on a failed Fortitude save.
+
+<sub>Source: KOTOR 2's feat descriptions ("for 2 rounds"). Code: `sim::combat::gear::feat_on_hits`.</sub>
+
+### <a id="feats-assassin-protocols"></a>Assassin Protocols
+
+On a critical hit with any weapon, has a 20%
+chance (scaled by attack rate) to remove a fraction of the target's remaining
+vitality unless it makes a Fortitude save against DC
+10 plus the attacker's level.
+
+<a id="feats-assassin-protocols-chance"></a>**Assassin Protocols Trigger Chance** = **20%** · `feats.assassin_protocols.chance`
+
+On a critical hit that leaves the target alive, rolls 20% scaled by the hit's share of a round.
+
+<sub>Source: KOTOR 2's feat descriptions ("20% chance"). Code: `sim::combat::gear::assassin_protocol_loss`.</sub>
+
+<a id="feats-assassin-protocols-dc-base"></a>**Assassin Protocols Save Base DC** = **10 points** · `feats.assassin_protocols.dc_base`
+
+Fortitude save DC is 10 plus the attacker's level.
+
+<sub>Source: KOTOR 2's feat descriptions ("DC 10 + character level"). Code: `sim::combat::gear::assassin_protocol_loss`.</sub>
+
+<a id="feats-assassin-protocols-divisor"></a>**Assassin Protocols Vitality Divisor** = **4 / 3 / 2** · `feats.assassin_protocols.divisor`
+
+Assassin Protocol I **4** · Assassin Protocol II **3** · Assassin Protocol III **2**
+
+Target loses remaining vitality divided by 4 / 3 / 2 on a failed save.
+
+<sub>Source: KOTOR 2's feat descriptions ("1/4", "1/3", "1/2" of target's remaining vitality). Code: `sim::combat::gear::assassin_protocol_loss`.</sub>
+
+### <a id="feats-shield-breaker"></a>Shield Breaker
+
+Once chosen from the power wheel, the action bar or by the combat AI, the
+attacker's next melee or unarmed strike collapses the target's active energy
+shield.
+
+### <a id="feats-immunities"></a>Force Immunities and Mandalorian Courage
+
+The Force Immunity feats protect against fear, stun, and paralysis from Force
+powers and item on-hit effects. Mandalorian Courage grants immunity to
+frightened and horrified fear states.
+
+### <a id="feats-class-defence"></a>Class Defense Feats
+
+Scoundrel's Luck, Jedi Sense, and the droid Logic Upgrades apply the
+character's class Defense bonus from `classes.2da` alongside Dexterity,
+armor, natural, and Dueling bonuses.
+
+### <a id="feats-equipment-proficiency"></a>Armor, Implants, and Droid Upgrades
+
+Armor Proficiency, Implant Level, Droid Upgrade, Blaster Integration, and
+Wrist Mounted Rockets feats satisfy item prerequisite checks when equipping
+gear. In KOTOR 2, implant equip tiers follow Constitution instead of the
+KOTOR 1 implant feats.
 
 ## <a id="items"></a>Items
 
@@ -2385,66 +2681,54 @@ the items that slain creatures leave behind.
 
 ### <a id="items-using"></a>Using Items in Combat
 
-Medpacs, stims and energy shields are used from a slot of the action bar or
-from the power wheel. When the character uses medpacs while poisoned or with
-a lowered attribute, the character uses an antidote kit. Otherwise the
-character uses a medpac, or a repair kit for a droid. If the character has
-neither, the character uses a squad recovery stim. The character injects a
-medpac, antidote kit or stim, and switches on an energy shield at the wrist.
-The item is used up when the character begins, and it takes effect when the
-character is done. If the character is stunned, choked, knocked down or downed before
-then, the use stops. Being hit or moving does not stop it. A weapon change or
-a Force power waits until the use is done.
+Use from the action bar or power wheel. The item is consumed when you start
+and takes effect when finished; moving or taking a hit does not interrupt
+it, but being stunned, choked, knocked down, or downed does.
 
-A character can have only one energy shield and one stim active at a time.
-Enemies also use medpacs, energy shields and stims in combat.
-
-An item used on another character, such as a droid's shock arm, stun ray or
-flame thrower, takes the user's combat round. The user can use such an item
-again only once 3 seconds have passed.
+Using the medpac slot while poisoned or attribute-drained uses an antidote
+kit; otherwise it uses a medpac (repair kit for droids), falling back to a
+squad recovery stim. Only one energy shield and one stim can be active at a
+time. Offensive droid items (shock arm, stun ray, flame thrower) have a
+one-round (3 seconds) cooldown.
 
 <a id="items-using-heal-ms"></a>**Healing Time** = **1.5 seconds** (`1500 ms`) · `items.using.heal_ms`
 
-Using a medpac or repair kit takes 1.5 seconds for a character with no ranks in Treat Injury or Repair.
+Takes 1.5 seconds to use, minus 0.1 seconds per rank in Treat Injury (or Repair for droids), down to 0.5 seconds.
 
 <sub>Source: ours. Code: `sim::combat::items::heal_ms`.</sub>
 
 <a id="items-using-per-rank-ms"></a>**Healing Time per Rank** = **0.1 seconds** (`100 ms`) · `items.using.per_rank_ms`
 
-Each rank of Treat Injury makes using a medpac 0.1 seconds faster. For a droid, each rank of Repair makes using a repair kit 0.1 seconds faster.
+Each rank in Treat Injury (or Repair for droids) speeds up medpac / repair kit use by 0.1 seconds.
 
 <sub>Source: ours. Code: `sim::combat::items::heal_ms`.</sub>
 
 <a id="items-using-least-ms"></a>**Fastest Healing** = **0.5 seconds** (`500 ms`) · `items.using.least_ms`
 
-Using a medpac or repair kit always takes at least 0.5 seconds.
+Medpac and repair kit use always takes at least 0.5 seconds.
 
 <sub>Source: ours. Code: `sim::combat::items::heal_ms`.</sub>
 
 <a id="items-using-use-ms"></a>**Item Use Time** = **1.5 seconds** (`1500 ms`) · `items.using.use_ms`
 
-Using an energy shield, stim, antidote kit or squad recovery stim takes 1.5 seconds. The item takes effect at the end of that time.
+Takes 1.5 seconds to activate.
 
 <sub>Source: spells.2da (K1 and TSL): every item row's conjtime 170 + casttime 1330, its impact script run at the cast's end. Code: `sim::combat::items::USE_MS`.</sub>
 
 ### <a id="items-medpacs"></a>Medpacs
 
-A medpac heals 10 vitality points, plus the
-user's Wisdom modifier, plus 1 for each rank
-the user has in Treat Injury. An advanced medpac heals
-20 vitality points, plus the user's Wisdom
-modifier, plus 2 for each rank in Treat
-Injury. A life support pack heals 30 vitality
-points, plus the user's Wisdom modifier, plus
-3 for each rank in Treat Injury. Droids cannot
-use medpacs. An antidote kit cures poison and restores attributes that were
-lowered.
+Heals 10 (Medpac), 20
+(Advanced), or 30 (Life Support Pack) Vitality,
+plus your Wisdom mod and +1 /
++2 / +3 per
+rank in Treat Injury. Cannot be used by droids. Antidote kits cure poison
+and restore drained attributes.
 
 <a id="items-medpacs-points"></a>**Medpac Healing** = **10 HP / 20 HP / 30 HP** (`10 / 20 / 30 HP`) · `items.medpacs.points`
 
 Medpac **10 HP** · Advanced Medpac **20 HP** · Life Support Pack **30 HP**
 
-A medpac heals 10 vitality points. An advanced medpac heals 20, and a life support pack heals 30. The user's Wisdom modifier and Treat Injury skill are added on top.
+Base healing: 10 (Medpac), 20 (Advanced), 30 (Life Support Pack).
 
 <sub>Source: K1's `k_sup_healing`. Code: `sim::combat::items::use_of`.</sub>
 
@@ -2452,27 +2736,24 @@ A medpac heals 10 vitality points. An advanced medpac heals 20, and a life suppo
 
 Medpac **1 HP** · Advanced Medpac **2 HP** · Life Support Pack **3 HP**
 
-Each rank of Treat Injury adds 1 vitality points to a medpac's healing. It adds 2 to an advanced medpac's and 3 to a life support pack's.
+Each rank in Treat Injury adds +1 / +2 / +3 Vitality.
 
 <sub>Source: K1's `k_sup_healing`. Code: `sim::combat::items::use_of`.</sub>
 
 ### <a id="items-repair-kits"></a>Repair Kits
 
-A repair kit restores 15 vitality points,
-plus the user's Intelligence modifier, plus
-1 for each rank the user has in Repair. An
-advanced repair kit restores 25 vitality
-points, plus the user's Intelligence modifier, plus
-2 for each rank in Repair. A construction
-kit restores 35 vitality points, plus the
-user's Intelligence modifier, plus 3 for
-each rank in Repair. Only droids can use repair kits.
+Droids only. Restores 15 (Repair Kit),
+25 (Advanced), or
+35 (Construction Kit) Vitality, plus your
+Intelligence mod and +1 /
++2 /
++3 per rank in Repair.
 
 <a id="items-repair-kits-points"></a>**Repair Kit Repair** = **15 HP / 25 HP / 35 HP** (`15 / 25 / 35 HP`) · `items.repair_kits.points`
 
 Repair Kit **15 HP** · Advanced Repair Kit **25 HP** · Construction Kit **35 HP**
 
-A repair kit restores 15 vitality points. An advanced repair kit restores 25, and a construction kit restores 35. The user's Intelligence modifier and Repair skill are added on top.
+Base repair: 15 (Repair Kit), 25 (Advanced), 35 (Construction Kit).
 
 <sub>Source: K1's `k_sup_healing`. Code: `sim::combat::items::use_of`.</sub>
 
@@ -2480,35 +2761,36 @@ A repair kit restores 15 vitality points. An advanced repair kit restores 25, an
 
 Repair Kit **1 HP** · Advanced Repair Kit **2 HP** · Construction Kit **3 HP**
 
-Each rank of Repair adds 1 vitality points to what a repair kit restores. It adds 2 to an advanced repair kit and 3 to a construction kit.
+Each rank in Repair adds +1 / +2 / +3 Vitality.
 
 <sub>Source: K1's `k_sup_healing`. Code: `sim::combat::items::use_of`.</sub>
 
 ### <a id="items-squad-stim"></a>Squad Recovery Stim
 
-A squad recovery stim heals the user and every ally nearby. It heals droids
-too.
+Heals you and every ally within 20 m (including droids) for 30 Vitality.
 
 <a id="items-squad-stim-points"></a>**Squad Stim Healing** = **30 HP** · `items.squad_stim.points`
 
-A squad recovery stim heals each ally in range by 30 vitality points.
+Heals each ally in range for 30 Vitality.
 
 <sub>Source: K1's `k_sup_healing`. Code: `sim::combat::items::use_of`.</sub>
 
 <a id="items-squad-stim-reach-m"></a>**Squad Stim Range** = **20 m** · `items.squad_stim.reach_m`
 
-A squad recovery stim heals allies within 20 meters of its user.
+Reaches allies within 20 m.
 
 <sub>Source: ours (a stand-in's). Code: `sim::combat::items::SQUAD_REACH`.</sub>
 
 ### <a id="items-stims"></a>Stims
 
-An adrenal strength stim raises Strength. An adrenal alacrity stim raises
-Dexterity. An adrenal stamina stim raises Constitution. A battle stimulant
-grants a bonus to attack and damage. It also grants bonus vitality points.
-Damage removes these bonus points before the character's own vitality
-points, and any that are left disappear when the stimulant wears off. A
-character can have only one stim active at a time.
+Lasts 120 seconds (only one stim active at a time). Adrenal stims
+grant +4 (Hyper: +6)
+to Strength, Dexterity, or Constitution. Battle stimulants grant
++1 / +2 /
++3 to hit and damage plus
+8 /
+16 /
+25 temporary Vitality.
 
 <a id="items-stims-ms"></a>**Stim Duration** = **120 seconds** (`120000 ms`) · `items.stims.ms`
 
@@ -2546,16 +2828,15 @@ A battle stimulant grants 8 bonus vitality points. A hyper-battle stimulant gran
 
 ### <a id="items-shields"></a>Energy Shields
 
-An energy shield absorbs damage of the types it protects against. It lasts
-until its points are used up or its time runs out. A character can have only
-one energy shield active at a time. An energy shield, an Echani dueling
-shield, Yusanis' dueling shield and a droid energy shield protect against
-energy and electrical damage. A Sith energy shield and an Echani shield also
-protect against sonic damage. An Arkanian energy shield, a Verpine prototype
-shield and a droid environment shield protect against energy, electrical,
-sonic, cold and fire damage. A Mandalorian melee shield protects against
-physical damage. A Mandalorian power shield protects against physical,
-energy and electrical damage.
+Lasts 200 seconds or until depleted (only one shield active at a
+time). Weak to ion damage (drains 2×
+as fast).
+
+Energy, Echani dueling, Yusanis' dueling, and droid energy shields block
+energy and electrical. Sith and Echani shields also block sonic. Arkanian,
+Verpine prototype, and droid environment shields block energy, electrical,
+sonic, cold, and fire. Mandalorian melee shields block physical;
+Mandalorian power shields block physical, energy, and electrical.
 
 <a id="items-shields-ms"></a>**Shield Duration** = **200 seconds** (`200000 ms`) · `items.shields.ms`
 
@@ -2871,7 +3152,7 @@ included. Each grenade also has its own secondary effect. A character who
 makes a successful Reflex save takes half damage.
 
 A roll of 20 on the save always succeeds, and a roll of 1 always fails. A
-stun, paralysis or entanglement lasts at most 3 seconds. After
+stun, paralysis or entanglement lasts at most 30 seconds. After
 it ends, the character is immune to these effects for
 1 second. Enemies sometimes throw grenades at targets
 between 4 and 12 meters away.
@@ -2989,37 +3270,37 @@ A character who makes a successful Reflex save takes the blast's damage divided 
 
 ### <a id="grenades-fragmentation"></a>Fragmentation Grenade
 
-This grenade deals piercing damage. A successful save halves the damage.
+Deals 20 piercing damage (Reflex save DC 15 for half).
 
 <a id="grenades-fragmentation-points"></a>**Damage** = **20 points** · `grenades.fragmentation.points`
 
-A fragmentation grenade deals 20 points of piercing damage.
+Deals 20 piercing damage.
 
 <sub>Source: the item's description. Code: `sim::combat::grenades::effect`.</sub>
 
 ### <a id="grenades-stun"></a>Concussion Grenade
 
-This grenade deals no damage. A character who fails the save is stunned.
+Deals no damage. Stuns targets on a failed Reflex save (DC 15) for up to 9 seconds.
 
 <a id="grenades-stun-hold-ms"></a>**Stun Duration** = **9 seconds** (`9000 ms`) · `grenades.stun.hold_ms`
 
-A concussion grenade stuns for 9 seconds. A stun never lasts longer than 3 seconds, so the shorter of the two applies.
+Stuns for 9 seconds (capped at 30 seconds).
 
 <sub>Source: the item's description. Code: `sim::combat::grenades::effect`.</sub>
 
 ### <a id="grenades-thermal-detonator"></a>Thermal Detonator
 
-This grenade deals energy damage and knocks characters down. A successful save halves the damage and prevents the knockdown.
+Deals 60 energy damage and knocks targets down (Reflex save DC 15 for half damage and no knockdown).
 
 <a id="grenades-thermal-detonator-points"></a>**Damage** = **60 points** · `grenades.thermal_detonator.points`
 
-A thermal detonator deals 60 points of energy damage.
+Deals 60 energy damage.
 
 <sub>Source: the item's description. Code: `sim::combat::grenades::effect`.</sub>
 
 ### <a id="grenades-poison"></a>Poison Grenade
 
-This grenade deals no damage when it explodes. A character who fails the save is poisoned, and this grenade's save is harder than the others. A character with Knight Valor, Master Valor or Improved Energy Resistance is immune to the poison.
+Poisons targets on a failed Reflex save (DC 25), dealing 4 damage every 3 seconds for 30 seconds. Blocked by poison immunity (Knight/Master Valor, Improved Energy Resistance).
 
 <a id="grenades-poison-dc"></a>**Reflex DC** = **25** · `grenades.poison.dc`
 
@@ -3047,65 +3328,65 @@ A poisoned character loses 4 vitality points every 3 seconds for 30 seconds.
 
 ### <a id="grenades-sonic"></a>Sonic Grenade
 
-This grenade deals sonic damage and lowers Dexterity. A successful save halves the damage and prevents the Dexterity loss.
+Deals 20 sonic damage and -6 Dexterity for 30 seconds (Reflex save DC 15 for half damage and no Dexterity loss).
 
 <a id="grenades-sonic-points"></a>**Damage** = **20 points** · `grenades.sonic.points`
 
-A sonic grenade deals 20 points of sonic damage.
+Deals 20 sonic damage.
 
 <sub>Source: the item's description. Code: `sim::combat::grenades::effect`.</sub>
 
 <a id="grenades-sonic-dex"></a>**Dexterity Loss** = **6 points** · `grenades.sonic.dex`
 
-A character who fails the save suffers -6 to Dexterity for 30 seconds.
+Inflicts -6 Dexterity for 30 seconds on a failed save.
 
 <sub>Source: the item's description. Code: `sim::combat::grenades::effect`.</sub>
 
 <a id="grenades-sonic-for-ms"></a>**Dexterity Loss Duration** = **30 seconds** (`30000 ms`) · `grenades.sonic.for_ms`
 
-A character who fails the save suffers -6 to Dexterity for 30 seconds.
+Dexterity loss lasts 30 seconds.
 
 <sub>Source: the item's description. Code: `sim::combat::grenades::effect`.</sub>
 
 ### <a id="grenades-adhesive"></a>Adhesive Grenade
 
-This grenade deals no damage. Every character caught in the blast is entangled, and there is no save.
+Deals no damage. Entangles everyone in the blast for up to 15 seconds (no save).
 
 <a id="grenades-adhesive-hold-ms"></a>**Entangle Duration** = **15 seconds** (`15000 ms`) · `grenades.adhesive.hold_ms`
 
-An adhesive grenade entangles for 15 seconds. An entanglement never lasts longer than 3 seconds, so the shorter of the two applies.
+Entangles for 15 seconds (capped at 30 seconds).
 
 <sub>Source: the item's description. Code: `sim::combat::grenades::effect`.</sub>
 
 ### <a id="grenades-cryoban"></a>CryoBan Grenade
 
-This grenade deals cold damage and paralyzes. A successful save halves the damage and prevents the paralysis.
+Deals 20 cold damage and paralyzes for up to 6 seconds (Reflex save DC 15 for half damage and no paralysis).
 
 <a id="grenades-cryoban-points"></a>**Damage** = **20 points** · `grenades.cryoban.points`
 
-A CryoBan grenade deals 20 points of cold damage.
+Deals 20 cold damage.
 
 <sub>Source: the item's description. Code: `sim::combat::grenades::effect`.</sub>
 
 <a id="grenades-cryoban-hold-ms"></a>**Paralysis Duration** = **6 seconds** (`6000 ms`) · `grenades.cryoban.hold_ms`
 
-A CryoBan grenade paralyzes for 6 seconds. A paralysis never lasts longer than 3 seconds, so the shorter of the two applies.
+Paralyzes for 6 seconds (capped at 30 seconds).
 
 <sub>Source: the item's description. Code: `sim::combat::grenades::effect`.</sub>
 
 ### <a id="grenades-fire"></a>Plasma Grenade
 
-This grenade deals fire damage. A successful save halves the damage.
+Deals 36 fire damage (Reflex save DC 15 for half).
 
 <a id="grenades-fire-points"></a>**Damage** = **36 points** · `grenades.fire.points`
 
-A plasma grenade deals 36 points of fire damage.
+Deals 36 fire damage.
 
 <sub>Source: the item's description. Code: `sim::combat::grenades::effect`.</sub>
 
 ### <a id="grenades-ion"></a>Ion Grenade
 
-This grenade deals ion damage, and much more of it against droids. A successful save halves the damage.
+Deals 15 ion damage (45 to droids; Reflex save DC 15 for half).
 
 <a id="grenades-ion-points"></a>**Damage** = **15 points** · `grenades.ion.points`
 
@@ -3826,9 +4107,11 @@ The game places small boxes one after another along each blade, from the hilt to
 
 <a id="sabers-bolts-deflect-per-level"></a>**Deflection Bonus** = **5 points** · `sabers.bolts.deflect_per_level`
 
-Every 5 points of deflection bonus on a lightsaber raises its bolt level by 1. A penalty lowers it.
+Every 5 points of deflection bonus on a lightsaber raises its bolt level by 1 (and a penalty lowers it); any remainder out of 5 points becomes a proportional chance to shift the bolt level by 1.
 
-<sub>Source: ours. Code: `sim::combat::saber::defence::bolt_level`.</sub>
+A positive remainder of r out of 5 points raises the bolt level by 1 for r / 5 points of bolts (for example, +2 raises it for 40% of bolts), and a negative remainder lowers it proportionally, drawn from the authority stream.
+
+<sub>Source: ours. Code: `sim::combat::saber::defence::bolt_level_roll`.</sub>
 
 <a id="sabers-bolts-cooldown-ms"></a>**Deflection Recovery** = **0.35 seconds** (`350 ms`) · `sabers.bolts.cooldown_ms`
 
@@ -4078,9 +4361,19 @@ Flurry **4** · Improved **2** · Master **1**
 
 An attack that uses Flurry has a -4 penalty to hit with Flurry. The penalty is -2 with Improved Flurry and -1 with Master Flurry. Every attack in the fast style uses Flurry. Attacks in the dual or staff style use it when the player has chosen it.
 
-These are KOTOR's numbers. In KOTOR 2, Master Flurry has no penalty.
+These are KOTOR 1's numbers. In KOTOR 2, the penalties are -4, -2, and -0.
 
 <sub>Source: KOTOR's Flurry, Improved Flurry and Master Flurry descriptions. Code: `sim::combat::saber::Kit::swing`.</sub>
+
+<a id="saber-moves-styles-flurry-penalty-tsl"></a>**KOTOR 2 Flurry Penalty** = **4 / 2 / 0** · `saber_moves.styles.flurry_penalty_tsl`
+
+Flurry **4** · Improved **2** · Master **0**
+
+In KOTOR 2, an attack that uses Flurry has a -4 penalty to hit with Flurry, -2 with Improved Flurry, and 0 with Master Flurry.
+
+KOTOR 2 removes the hit penalty at Master Flurry. Every attack in the fast style uses Flurry, and attacks in the dual or staff style use it when the player has chosen it.
+
+<sub>Source: KOTOR 2's Flurry, Improved Flurry and Master Flurry descriptions. Code: `sim::combat::saber::Kit::swing`.</sub>
 
 <a id="saber-moves-styles-flurry-defence"></a>**Flurry Defense Penalty** = **4 / 2 / 1** · `saber_moves.styles.flurry_defence`
 
@@ -4088,9 +4381,19 @@ Flurry **4** · Improved **2** · Master **1**
 
 Each attack that uses Flurry lowers the attacker's Defense by 4 for the next 3 seconds. The penalty is 2 with Improved Flurry and 1 with Master Flurry.
 
-These are KOTOR's numbers. In KOTOR 2, the penalty is 2 with Flurry, 1 with Improved Flurry and none with Master Flurry. A lower Defense makes the attacker easier to hit, so enemies deal more damage to the attacker.
+These are KOTOR 1's numbers. In KOTOR 2, the Defense penalty is 2, 1, and 0. A lower Defense makes the attacker easier to hit, so enemies deal more damage to the attacker.
 
 <sub>Source: KOTOR's Flurry, Improved Flurry and Master Flurry descriptions. Code: `sim::combat::saber::Kit::flurry_defence`.</sub>
+
+<a id="saber-moves-styles-flurry-defence-tsl"></a>**KOTOR 2 Flurry Defense Penalty** = **2 / 1 / 0** · `saber_moves.styles.flurry_defence_tsl`
+
+Flurry **2** · Improved **1** · Master **0**
+
+In KOTOR 2, each attack that uses Flurry lowers the attacker's Defense by 2 for the next 3 seconds, 1 with Improved Flurry, and 0 with Master Flurry.
+
+KOTOR 2 halves the earlier Defense penalties and removes the penalty at Master Flurry.
+
+<sub>Source: KOTOR 2's Flurry, Improved Flurry and Master Flurry descriptions. Code: `sim::combat::saber::Kit::flurry_defence`.</sub>
 
 <a id="saber-moves-styles-flurry-speed"></a>**Flurry Attack Speed** = **140% / 140% / 140%** (`1400 / 1400 / 1400 ‰`) · `saber_moves.styles.flurry_speed`
 
@@ -4145,11 +4448,20 @@ In the strong style, the moves between attacks play at ×0.75 the normal speed.
 ### <a id="saber-moves-costs"></a>Special Attack Costs
 
 Under Jedi Academy's rules, each special attack uses up a percentage of the
-character's maximum Force points. A character without the Force uses up
-stamina instead. Under the Advanced rules, every character uses up the same
+character's maximum Force points. For this cost, a pool larger than
+40 Force points counts as
+40. A character without the Force uses
+up the same percentage of the whole Stamina bar instead. Under the Advanced
+rules, every character uses up the same
 percentage of their maximum Stamina, and no Force points. A character cannot
 make a special attack without enough points left. Under the Advanced rules, a
 tired character cannot make one either.
+
+<a id="saber-moves-costs-force-pool-cap"></a>**Force Pool Counted for Specials** = **40 points** · `saber_moves.costs.force_pool_cap`
+
+Under Jedi Academy's rules, a character with Force points is charged for a special attack as if the character's pool were at most 40 Force points. The Stamina bar of a character without the Force is counted whole.
+
+<sub>Source: ours (Force rebalance, rule 13). Code: `sim::combat::saber::Kit::charged_pool`.</sub>
 
 <a id="saber-moves-costs-kata"></a>**Kata Cost** = **50%** · `saber_moves.costs.kata`
 
@@ -4551,13 +4863,13 @@ An air kick can strike only from 0.1 seconds after it starts until 0.25 seconds 
 
 <sub>Source: JA: knock-back. Code: `sim::combat::saber::kick::kick`.</sub>
 
-<a id="saber-moves-kicks-spin-ms"></a>**Spin Kick Timing** = **0.4 seconds / 1.2 seconds** (`400 / 1200 ms`) · `saber_moves.kicks.spin_ms`
+<a id="saber-moves-kicks-spin-ms"></a>**Spin Kick Timing** = **0.6 seconds / 1.4 seconds** (`600 / 1400 ms`) · `saber_moves.kicks.spin_ms`
 
-from **0.4 seconds** · to **1.2 seconds**
+from **0.6 seconds** · to **1.4 seconds**
 
-The spin kick strikes from 0.4 seconds to 1.2 seconds after it starts.
+The spin kick strikes from 0.6 seconds to 1.4 seconds after it starts.
 
-<sub>Source: JA: knock-back. Code: `sim::combat::saber::kick::kick`.</sub>
+<sub>Source: JA: knock-back (offset +200 ms to match leg sweep). Code: `sim::combat::saber::kick::kick`.</sub>
 
 <a id="saber-moves-kicks-spin-slice-ms"></a>**Spin Kick Rate** = **0.1 seconds** (`100 ms`) · `saber_moves.kicks.spin_slice_ms`
 
@@ -4884,16 +5196,13 @@ back.
 
 ### <a id="saber-throw-out"></a>Throw Lightsaber
 
-A character with Throw Lightsaber (level 1) or Advanced Throw Lightsaber
-(level 2) can throw a lightsaber. The character must have the blade ready and
-enough Force points to use the power. In any style except the staff style,
-the player throws with [Alt attack]. With any lightsaber, the player can also
-throw with the key of an action bar slot that holds Throw Lightsaber. The
-lightsaber flies out in the direction the character looks. It returns when
-the player lets go of the button, when it hits someone or is blocked, when it
-has been out too long or has flown too far, or when the character can no
-longer use the Force. The character's Force points do not regenerate while
-the lightsaber flies. At level 2, the lightsaber follows the crosshair.
+Press [Alt attack] (except in staff style) or its action bar key to throw
+your lightsaber toward your crosshair (range:
+17.8 meters per rank; up to
+6 seconds). Advanced Throw Lightsaber tracks your
+crosshair in flight. Returns when you release the key, hit or get blocked,
+or reach max range. Force points do not regenerate while your saber is in
+flight.
 
 <a id="saber-throw-out-cost"></a>**Default Force Point Cost** = **20 Force points** (`2000 hundredths FP`) · `saber_throw.out.cost`
 
@@ -5089,6 +5398,24 @@ A falling lightsaber speeds up by 20.3 meters per second every second.
 
 <sub>Source: JA: gravity. Code: `sim::combat::saber::throw::GRAVITY`.</sub>
 
+<a id="saber-throw-down-bounce"></a>**Bounce** = **×0.65** · `saber_throw.down.bounce`
+
+A falling lightsaber bounces off walls and floors. After each bounce, it moves at 0.65 times the speed it had before.
+
+<sub>Source: JA (a knocked-down saber's half bounce). Code: `sim::combat::saber::throw::bounce`.</sub>
+
+<a id="saber-throw-down-rest-speed"></a>**Rest Speed** = **1 meter per second** (`40 units/s`) · `saber_throw.down.rest_speed`
+
+A falling lightsaber that hits a floor at less than 1 meter per second stops bouncing and lies there.
+
+<sub>Source: JA (a knocked-down saber's half bounce). Code: `sim::combat::saber::throw::bounce`.</sub>
+
+<a id="saber-throw-down-floor"></a>**Floor Slope** = **0.2** · `saber_throw.down.floor`
+
+Surfaces are rated from 0 for a wall to 1 for a level floor. A falling lightsaber can come to rest on a surface rated above 0.2. It always bounces off a steeper surface, so a lightsaber knocked into a wall drops to the floor below.
+
+<sub>Source: JA (a knocked-down saber's half bounce). Code: `sim::combat::saber::throw::bounce`.</sub>
+
 <a id="saber-throw-down-retrieve-ms"></a>**Recall Delay** = **3 seconds** (`3000 ms`) · `saber_throw.down.retrieve_ms`
 
 The owner cannot call back a lightsaber on the ground for the first 3 seconds.
@@ -5097,7 +5424,7 @@ The owner cannot call back a lightsaber on the ground for the first 3 seconds.
 
 <a id="saber-throw-down-auto-return-ms"></a>**Automatic Return** = **20 seconds** (`20000 ms`) · `saber_throw.down.auto_return_ms`
 
-A lightsaber on the ground returns to its owner by itself after 20 seconds.
+A lightsaber on the ground returns to its owner by itself after 20 seconds. A knocked lightsaber that is still falling after 20 seconds also returns by itself.
 
 <sub>Source: JA. Code: `sim::combat::saber::throw::AUTO_RETURN_MS`.</sub>
 
@@ -5119,26 +5446,62 @@ the target's maximum vitality points or Force points.
 
 ### <a id="force-pool"></a>Force Points
 
-In KOTOR 1, a character's Force points regenerate 1 point at a time. An
-empty pool refills completely in 20 seconds, whatever its
-size. Force points do not regenerate while the character has a power
-active. In KOTOR 2, the party regenerates Force points by KOTOR 2's own
-rule, described at the end of this chapter.
+In KOTOR 1, a character regenerates Force points at two rates. Out of
+combat, the points return 1 at a time, and an empty pool refills completely
+in 15 seconds, whatever its size. In combat, the character
+regenerates 1 Force point per second, plus
+0.5 Force points per second for each point of the character's
+Wisdom modifier. A character never regenerates less than
+1 Force point per second in combat. Items and effects that
+raise Force point regeneration add their percentage to the rate in combat.
+Enemies follow the same rules. After a character uses a Force power that
+costs Force points, the character's Force points do not regenerate for
+1 second. In KOTOR 2, the party regenerates Force
+points by KOTOR 2's own rule, described at the end of this chapter.
 
-Force points also stop regenerating while the character makes a Force Jump,
-makes a lightsaber special attack or has a thrown lightsaber in the air. A
-drain power does not stop regeneration in this way. Each drain strike
-pauses it instead, as described under Drain Life. After a pause, the next
-point returns one full regeneration interval later. A power that the
-character keeps going by keeping its key pressed costs its Force points
-once for the first 0.5 seconds. After that, it costs the same
-amount again for every second it continues.
+A party member counts as in combat while a hostile enemy is fighting near the
+party, or during a friendly-fire duel. Any other character counts as in
+combat while targeting, engaging or chasing a foe, and for
+8 seconds after the character's last attack and after the
+last attack against the character.
+Force points do not regenerate during a Force Jump, nor while a toggled
+power such as Force Speed, Force Armor, Force Immunity, Affect Mind,
+Fury or Force Sight is active. Force points stop regenerating while the
+character uses lightning or a grip power, makes a lightsaber special
+attack or has a thrown lightsaber in the air. A drain power does not stop
+regeneration in this way. Each drain strike pauses it instead, as described
+under Drain Life. Out of combat, the next point returns one full
+regeneration interval after a pause ends. A power that the character keeps going by keeping its
+key pressed costs its Force points once for the first
+0.5 seconds. After that, it costs the same amount again over
+every 2 seconds when the power's script runs, or
+every second when it does not. A character without the Force has a Stamina bar
+instead of Force points. Stamina always refills in
+15 seconds, in combat and out of it.
 
-<a id="force-pool-refill-ms"></a>**Force Point Regeneration** = **20 seconds** (`20000 ms`) · `force.pool.refill_ms`
+<a id="force-pool-refill-ms"></a>**Force Point Regeneration** = **15 seconds** (`15000 ms`) · `force.pool.refill_ms`
 
-An empty pool of Force points refills in 20 seconds, whatever its size. The points return 1 at a time.
+An empty pool of Force points refills in 15 seconds out of combat, whatever its size. In KOTOR 1, the points return 1 at a time.
 
-<sub>Source: ours, after JA's 20 s for a full pool. Code: `sim::combat::force::regen_every`.</sub>
+<sub>Source: the owner's decision, 2026-11-30, faster than JA's 20 s and TSL's 90 s. Code: `sim::combat::force::regen_every`.</sub>
+
+<a id="force-pool-combat-rate"></a>**Force Point Regeneration in Combat** = **1 Force point** (`100 hundredths FP`) · `force.pool.combat_rate`
+
+In KOTOR 1, a character with Force points regenerates 1 Force point per second in combat, plus the bonus for Wisdom. A character never regenerates less than this in combat.
+
+<sub>Source: ours (Force rebalance, rule 1). Code: `sim::combat::force::combat_rate`.</sub>
+
+<a id="force-pool-wisdom-rate"></a>**Wisdom Bonus to Regeneration** = **0.5 Force points** (`50 hundredths FP`) · `force.pool.wisdom_rate`
+
+In KOTOR 1, a character in combat regenerates 0.5 Force points more per second for each point of the character's Wisdom modifier. A character with 18 Wisdom has a modifier of +4 and regenerates 3 Force points per second in combat.
+
+<sub>Source: ours (Force rebalance, rule 1). Code: `sim::combat::force::combat_rate`.</sub>
+
+<a id="force-pool-cast-pause-ms"></a>**Pause After a Power** = **1 second** (`1000 ms`) · `force.pool.cast_pause_ms`
+
+After a character uses a Force power that costs Force points, the character's Force points do not regenerate for 1 second. A Force Jump does not count as a power for this rule.
+
+<sub>Source: ours (Force rebalance, rule 2: the length of the hand gesture). Code: `sim::combat::force::ForceState::pausing`.</sub>
 
 ### <a id="force-casting"></a>Using Force Powers
 
@@ -5169,137 +5532,156 @@ a weapon.
 
 ### <a id="force-channel"></a>Lightning and Drain
 
-Lightning and drain powers strike once every 0.05 seconds
-while they are active. One use lasts 0.5 seconds. At ranks 2
-and 3, the Jedi can keep the power going by keeping its key pressed. At
-ranks 1 and 2, the power strikes the first target in the Jedi's line of
-sight, up to 52 meters away. At rank 3, it strikes
-everyone in a cone in front of the Jedi.
+One use of a lightning or drain power lasts 0.5 seconds. At
+ranks 2 and 3, the Jedi can keep the power going by keeping its key
+pressed. At ranks 1 and 2, the power strikes the first target in the
+Jedi's line of sight, up to 15 meters away. At rank 3,
+it strikes everyone in a cone in front of the Jedi.
 
-Shock, Force Lightning, Force Storm, Drain Life and Death Field run the
-power's own script when it is available. The script then sets the damage.
-The power strikes at once, and then once every
-1 second for as long as the key stays pressed.
+Shock, Force Lightning, Force Storm, Drain Life, Death Field and Drain
+Force run the power's own script when it is available, and the script sets
+the damage. When the power's script runs, it strikes at once and then
+once every 2 seconds for as long as the key stays
+pressed. It costs its Force points once for the first
+0.5 seconds, and the same amount again over every
+2 seconds it continues. Each strike rolls the
+target's resistance, saving throw and damage once. The target's damage
+resistance and energy shield then reduce the damage once. What is left
+is dealt in equal parts, one every 0.25 seconds,
+over the next 2 seconds. The healing that Drain
+Life and Death Field give the Jedi, and the Force points that the drain
+powers take and give, are dealt out in the same way. The target receives
+every part of a strike even when the Jedi lets go of the key early. When
+the script does not run, the power strikes once every
+0.05 seconds while it is active, and costs its Force points
+again for every second it continues.
 
 <a id="force-channel-tick-ms"></a>**Strike Interval** = **0.05 seconds** (`50 ms`) · `force.channel.tick_ms`
 
-Lightning and drain powers strike once every 0.05 seconds while they are active.
+When the power's script does not run, the power hits every 0.05 seconds while it is active.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::run`.</sub>
 
 <a id="force-channel-run-ms"></a>**Lightning and Drain Duration** = **0.5 seconds** (`500 ms`) · `force.channel.run_ms`
 
-One use of a lightning or drain power lasts 0.5 seconds. A
-power that the Jedi keeps going by keeping its key pressed, Choke
-included, costs its Force points once for the first
-0.5 seconds. After that, it costs the same amount again for
-every second it continues.
+One use of a lightning or drain power lasts 0.5 seconds, and
+the Jedi pays its Force points when it starts. At ranks 2 and 3, the Jedi
+can keep the power going by keeping the key pressed, paying the same
+amount again over each 2 seconds when the power's
+script runs or each second when it does not.
 
-If the target resists a Choke, the Choke ends after this time.
+This time also applies to grip powers. If a target resists Choke, the grip
+ends after this time.
 
 <sub>Source: JA. Code: `sim::combat::force::channel_cost`.</sub>
+
+<a id="force-channel-impact-every-ms"></a>**Scripted Strike Interval** = **2 seconds** (`2000 ms`) · `force.channel.impact_every_ms`
+
+When the power's script runs, a held lightning or drain power strikes immediately and then once every 2 seconds while kept going.
+
+<sub>Source: ours (Force rebalance pacing with continuous JA channeling). Code: `sim::world::powers::Cast::run`.</sub>
+
+<a id="force-channel-stream-every-ms"></a>**Strike Part Interval** = **0.25 seconds** (`250 ms`) · `force.channel.stream_every_ms`
+
+When the power's script runs, the damage of each strike is dealt in equal
+parts, one every 0.25 seconds, over
+2 seconds. The healing and Force points of drain
+powers are dealt out in the same way.
+
+<sub>Source: ours (a continuous beam over KOTOR's rolls). Code: `sim::world::harm::hurt`.</sub>
 
 <a id="force-channel-delay-ms"></a>**Lightning and Drain Delay** = **3 seconds / 1.5 seconds** (`3000 / 1500 ms`) · `force.channel.delay_ms`
 
 rank 1 **3 seconds** · ranks 2 and 3 **1.5 seconds**
 
-After a lightning or drain power ends, the Jedi cannot use it again for
-3 seconds at rank 1, or for
-1.5 seconds at ranks 2 and 3.
+After a use of a lightning or drain power ends, the Jedi must wait
+3 seconds (rank 1) or 1.5 seconds
+(ranks 2 and 3) before using it again.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::end`.</sub>
 
-<a id="force-channel-line-range"></a>**Lightning and Drain Range** = **52 meters** (`2048 units`) · `force.channel.line_range`
+<a id="force-channel-line-range"></a>**Lightning and Drain Range** = **15 meters** (`590 units`) · `force.channel.line_range`
 
-At ranks 1 and 2, lightning and drain powers reach a target up to 52 meters away in the Jedi's line of sight.
+Reaches up to 15 meters in line of sight (ranks 1 and 2).
 
-<sub>Source: JA. Code: `sim::world::powers::Cast::caught`.</sub>
+<sub>Source: ours (the Force rebalance's 15 m reach; JA's is 2048 units). Code: `sim::world::powers::Cast::caught`.</sub>
 
 <a id="force-channel-cone-dot"></a>**Rank 3 Cone Width** = **0.5** · `force.channel.cone_dot`
 
-At rank 3, lightning and drain powers strike everyone in a cone in front
-of the Jedi. The number 0.5 sets the cone's width. A
-value of 1 is a straight line, and a value of 0 covers everything in front
-of the Jedi.
+Rank 3 lightning and drain hit enemies in a front cone (dot-product threshold 0.5; 1 is a line, 0 is the full front hemisphere).
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::caught`.</sub>
 
-<a id="force-channel-impact-every-ms"></a>**Scripted Strike Interval** = **1 second** (`1000 ms`) · `force.channel.impact_every_ms`
-
-When the power's script runs, a lightning or drain power strikes at once, and then once every 1 second while the key stays pressed.
-
-<sub>Source: ours. Code: `sim::world::powers::Cast::run`.</sub>
-
 ### <a id="force-push"></a>Force Push, Force Whirlwind and Force Wave
 
-Force Push (rank 1) throws one target up to 13 meters
-away. Force Whirlwind (rank 2) and Force Wave (rank 3) throw every enemy in front of the Jedi up to 26 meters
-away. Each rank of the power throws the target at 6.5 meters per second.
-The throw is 0.7 meters per second slower for every
-meter between the Jedi and the target, but never slower than
-0.41 meters per second. A thrown target leaves the ground. Force Pull
-throws the target toward the Jedi in the same way. A character knows Force
-Pull at the same rank as Force Push, and it costs the same Force points.
+Throws enemies backward and off their feet; closer targets are thrown
+harder. Force Push hits one target up to 15 meters away.
+Force Whirlwind hits every enemy in front of you up to
+10 meters away, and Force Wave every enemy up to
+15 meters away. Force Pull works the same way in reverse,
+sharing your Force Push rank and Force cost.
 
-A target that knows Force Push and stands on the ground with a free hand
-pushes back. It resists a throw of its own rank or lower completely. A
-target that is moving counts as one rank lower. A target that is already
-knocked down is not thrown. A Jedi seized by an enemy's grip breaks free
-by pushing that enemy with a Force Push of the grip's rank or higher.
+Each rank pushes at 6.5 meters per second, losing 0.7
+m/s per meter of distance (minimum 0.41 meters per second). A target
+that knows Force Push and stands on the ground with a free hand pushes back
+and resists any throw of its own rank or lower (moving targets count as one
+rank lower). Already knocked-down targets are not thrown. You can break free
+from an enemy's grip by pushing them with a Force Push of the grip's rank or
+higher.
 
-<a id="force-push-aimed-reach"></a>**Force Push Range** = **13 meters** (`512 units`) · `force.push.aimed_reach`
+<a id="force-push-aimed-reach"></a>**Force Push Range** = **15 meters** (`590 units`) · `force.push.aimed_reach`
 
-Force Push and Force Pull reach a target up to 13 meters away in the Jedi's line of sight.
+Force Push and Force Pull reach a single target up to 15 meters away in line of sight.
 
-<sub>Source: JA. Code: `sim::world::powers::Cast::push_pull`.</sub>
+<sub>Source: ours (the Force rebalance's 15 m reach; JA's is 512 units). Code: `sim::world::powers::Cast::push_pull`.</sub>
 
-<a id="force-push-area-reach"></a>**Area Throw Range** = **26 meters** (`1024 units`) · `force.push.area_reach`
+<a id="force-push-area-reach"></a>**Area Throw Range** = **10 meters / 15 meters** (`394 / 590 units`) · `force.push.area_reach`
 
-Force Whirlwind and Force Wave reach 26 meters around the Jedi. When their scripts run, Force
-Push and Force Whirlwind pick their target within the same range.
+rank 2 **10 meters** · rank 3 **15 meters**
 
-<sub>Source: JA. Code: `sim::world::powers::Cast::push_pull`.</sub>
+Force Whirlwind hits enemies up to 10 meters away.
+Force Wave hits enemies up to 15 meters away.
+
+When the impact script of Force Whirlwind runs, the power also picks its main target within its range.
+
+<sub>Source: ours (the Force rebalance's 10 m and 15 m reaches; JA's is 1024 units). Code: `sim::world::powers::Cast::push_pull`.</sub>
 
 <a id="force-push-field"></a>**Area Throw Arc** = **30° / 90°** (`30 / 90°`) · `force.push.field`
 
 rank 2 **30°** · rank 3 **90°**
 
-An area throw reaches targets up to 30° (rank 2) or
-90° (rank 3) to either side of the Jedi's aim. It reaches
-the same angle above and below the aim.
+Hits enemies within 30° (Force Whirlwind) or
+90° (Force Wave) of where you aim.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::push_pull`.</sub>
 
 <a id="force-push-front-dot"></a>**Front Arc** = **0.6** · `force.push.front_dot`
 
-Area throws, and stun and fear powers that affect an area, affect only
-targets in front of the Jedi. The number 0.6 sets how
-wide that area is. A value of 1 is a straight line, and a value of 0
-covers everything in front of the Jedi.
+Area throws, stuns, and fear powers hit enemies in a front arc (dot-product threshold 0.6; 1 is a line, 0 is the full front hemisphere).
 
 <sub>Source: JA. Code: `sim::world::powers::Scene::around`.</sub>
 
 <a id="force-push-strength"></a>**Throw Speed** = **6.5 meters per second** (`256 units/s`) · `force.push.strength`
 
-Each rank of a throw pushes the target at 6.5 meters per second, before the reduction for distance.
+Base throw speed is 6.5 meters per second per rank before distance falloff.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::push_pull`.</sub>
 
 <a id="force-push-falloff"></a>**Throw Loss with Distance** = **0.7** · `force.push.falloff`
 
-A throw is 0.7 meters per second slower for every meter between the Jedi and the target.
+Throw speed drops by 0.7 m/s for every meter between you and the target.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::push_pull`.</sub>
 
 <a id="force-push-least-shove"></a>**Minimum Throw Speed** = **0.41 meters per second** (`16 units/s`) · `force.push.least_shove`
 
-A throw that reaches a target always pushes it at 0.41 meters per second or faster, however far away the target stands.
+A throw always pushes at least 0.41 meters per second, regardless of distance.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::push_pull`.</sub>
 
 <a id="force-push-least-lift"></a>**Throw Lift** = **3.3 meters per second** (`128 units/s`) · `force.push.least_lift`
 
-A thrown target leaves the ground and rises at 3.3 meters per second or faster.
+Thrown targets are lifted upward at 3.3 meters per second or faster.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::push_pull`.</sub>
 
@@ -5340,6 +5722,22 @@ the normal speed. If its rank is two or more lower, it is thrown at
 
 <sub>Source: JA: countering a throw. Code: `sim::world::powers::Cast::countered`.</sub>
 
+<a id="force-push-saved-strength"></a>**Saved Throw** = **×0.5** · `force.push.saved_strength`
+
+Before Force Push, Force Whirlwind, Force Wave or Force Pull throws a
+target, the target may resist the Force. A target that resists is not
+thrown, not knocked down and not harmed. Otherwise the target makes a
+Reflex save against the Jedi's power DC. A target that succeeds is thrown at
+0.5 times the normal speed and is not knocked
+down.
+
+The rolls are the ones KOTOR's scripts use for Force powers. Force
+Resistance comes from Force Resistance, Force Immunity and items. Where the
+power's script runs, the script gets the result of the same two rolls for
+this target, so the target never rolls twice against one throw.
+
+<sub>Source: the owner's decision, 2026-11-29. Code: `sim::world::powers::Cast::push_pull`.</sub>
+
 <a id="force-push-knockdown-ms"></a>**Throw Knockdown** = **0.7 seconds** (`700 ms`) · `force.push.knockdown_ms`
 
 A rank 3 throw knocks down a target of a lower rank for 0.7 seconds. The target gets up faster than after being knocked down by an attack.
@@ -5377,117 +5775,111 @@ Force Whirlwind always deals at least 1 point of damage.
 
 ### <a id="force-lightning"></a>Shock, Force Lightning and Force Storm
 
-Each of these powers strikes over and over while it is active. Each strike
-deals 1% of the target's maximum vitality
-points, plus up to 1% more, and pushes the
-target back. Force Storm strikes everyone within
-7.6 meters in a cone in front of the Jedi. The damage is
-electrical, so energy shields absorb it.
+Repeatedly zaps enemies while active, dealing 1%
+(plus up to 1% extra) of the target's max
+Vitality as electrical damage per tick and pushing them back. Energy shields
+absorb this damage. Force Storm hits every enemy in a
+10 meters cone in front of you.
 
-Force Resistance of a lower rank than the power reduces each strike to
+Force Resistance of a lower rank than the power reduces each tick to
 1%, with no extra damage. Force Resistance of
 the same rank or higher stops the damage completely. In both cases the
-target regains Force points from each strike. When the power's script
-runs, the script sets the damage.
+target regains Force points from each tick. When the power's script runs,
+the script sets the damage.
 
-<a id="force-lightning-radius"></a>**Force Storm Range** = **7.6 meters** (`300 units`) · `force.lightning.radius`
+<a id="force-lightning-radius"></a>**Force Storm Range** = **10 meters** (`394 units`) · `force.lightning.radius`
 
-Force Storm reaches 7.6 meters around the Jedi, within its cone.
+Force Storm reaches 10 meters in a cone in front of you.
 
-<sub>Source: JA. Code: `sim::world::powers::Cast::lightning`.</sub>
+<sub>Source: ours (the Force rebalance's 10 m reach; JA's is 300 units). Code: `sim::world::powers::Cast::lightning`.</sub>
 
 <a id="force-lightning-points"></a>**Lightning Damage** = **1 points** · `force.lightning.points`
 
-Each lightning strike deals 1% of the target's maximum vitality points.
+Base damage per tick is 1% of the target's max Vitality.
 
 <sub>Source: JA (a random 1 or 2). Code: `sim::world::powers::Cast::lightning`.</sub>
 
 <a id="force-lightning-extra"></a>**Lightning Bonus Damage** = **1 points** · `force.lightning.extra`
 
-Each lightning strike can deal up to 1% more of the target's maximum vitality points.
+Each tick can deal up to 1% extra of the target's max Vitality.
 
 <sub>Source: JA (a random 1 or 2). Code: `sim::world::powers::Cast::lightning`.</sub>
 
 ### <a id="force-drain"></a>Drain Life, Death Field and Drain Force
 
-Each of these powers strikes over and over while it is active. Each strike
-takes a percentage of the maximum Force points of every target that has
-Force points. The Jedi regains the same percentage of his or her own
-maximum vitality points. These powers take only Force points from the
-target, never vitality points. Death Field and Master Drain Force strike
-everyone within 13 meters in a cone in front of the Jedi.
+Repeatedly drains 2% (rank 1),
+3% (rank 2), or 4%
+(rank 3) of the target's max Force per tick and heals you for that same
+percentage of your max Vitality. Only drains Force points (never Vitality).
+Death Field and Master Drain Force hit every enemy in a
+10 meters cone in front of you.
 
-Against Force Resistance, each strike takes 1% for each rank by which the
-drain power is higher than the Force Resistance. The target also regains
-Force points from each strike. When the power's script runs, the script
-sets the damage and healing.
+Against Force Resistance, each tick drains 1% per rank by which the drain
+power exceeds the target's Force Resistance, and the target also regains
+Force points from each tick. When the power's script runs, the script sets
+the damage and healing.
 
-<a id="force-drain-radius"></a>**Rank 3 Drain Range** = **13 meters** (`512 units`) · `force.drain.radius`
+<a id="force-drain-radius"></a>**Rank 3 Drain Range** = **10 meters** (`394 units`) · `force.drain.radius`
 
-Death Field and Master Drain Force reach 13 meters around the Jedi, within their cone.
+Death Field and Master Drain Force reach 10 meters in a cone in front of you.
 
-<sub>Source: JA. Code: `sim::world::powers::Cast::drain`.</sub>
+<sub>Source: ours (the Force rebalance's 10 m reach; JA's is 512 units). Code: `sim::world::powers::Cast::drain`.</sub>
 
 <a id="force-drain-points"></a>**Force Drained** = **2 points / 3 points / 4 points** (`2 / 3 / 4 points`) · `force.drain.points`
 
 rank 1 **2 points** · rank 2 **3 points** · rank 3 **4 points**
 
-Each strike takes 2% of the target's maximum
-Force points at rank 1, 3% at rank 2 and
-4% at rank 3. The Jedi regains the same
-percentage of his or her own maximum vitality points.
+Drains 2% (rank 1), 3%
+(rank 2), or 4% (rank 3) of the target's max
+Force per tick and heals you for the same share of your max Vitality.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::drain`.</sub>
 
 <a id="force-drain-caster-wait-ms"></a>**Drain Regeneration Pause** = **0.5 seconds** (`500 ms`) · `force.drain.caster_wait_ms`
 
-Each drain strike stops the Jedi's own Force point regeneration for 0.5 seconds.
+Pauses your Force regeneration for 0.5 seconds on each tick.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::drain`.</sub>
 
 <a id="force-drain-victim-wait-ms"></a>**Drained Regeneration Pause** = **0.8 seconds** (`800 ms`) · `force.drain.victim_wait_ms`
 
-Each strike that takes Force points stops the target's Force point regeneration for 0.8 seconds.
+Pauses the target's Force regeneration for 0.8 seconds on each tick.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::drain`.</sub>
 
 ### <a id="force-grip"></a>Wound, Choke, Kill and Force Crush
 
-The Jedi keeps these powers going by keeping the key pressed. The Jedi
-seizes one target up to 6.5 meters away, unless the target is
-under Force Resistance or is already seized. The target suffers
-2% of its maximum vitality points as damage every
-1 second. At rank 1 the target stays on the ground.
-At rank 2 the target is also lifted into the air. At rank 3 the Jedi moves
-the target to a point in front of him or her. At ranks 2 and 3 the grip
-also crushes the target once, 3 seconds after it begins.
-While gripping, the Jedi moves at 0.4 times
-normal speed. The seized target moves at
-0.2 times normal speed, or
-0.8 times if it is under a speed power.
+Hold the key to grip one target up to 10 meters away (does not
+work on targets under Force Resistance or already gripped), dealing
+2% of their max Vitality every
+1 second. Rank 1 holds them on the ground; rank 2
+lifts them into the air; rank 3 lets you move them around in front of you.
+While gripping, you move at 0.4× speed and the
+target moves at 0.2× speed
+(0.8× under a speed power).
 
-The grip ends when the target dies, moves out of range, or moves out of
-the Jedi's line of sight. At ranks 1 and 2, it also ends when the target
-leaves the area in front of the Jedi. It also ends when the target's Force
-Resistance cancels it completely. When the power's script runs, the grip
-lasts until the script deals its last damage. If the Jedi lets go early,
-the target does not suffer the rest of that damage.
+The grip ends when the target dies, moves out of range, or leaves your line
+of sight (and at ranks 1–2, if they leave your front arc). It also ends if
+the target's Force Resistance cancels it. When the power's script runs, the
+grip lasts until the script deals its last damage; letting go early cancels
+the remaining damage. The Jedi then pays the power's Force points once, when
+the grip takes hold, and nothing more while the grip lasts.
 
-<a id="force-grip-range"></a>**Grip Range** = **6.5 meters** (`256 units`) · `force.grip.range`
+<a id="force-grip-range"></a>**Grip Range** = **10 meters** (`394 units`) · `force.grip.range`
 
-The grip seizes a target up to 6.5 meters away in line of sight. It lets go when the target moves farther away than that.
+Reaches up to 10 meters in line of sight and breaks if the target moves farther away.
 
-<sub>Source: JA. Code: `sim::world::powers::Cast::squeeze`.</sub>
+<sub>Source: ours (the Force rebalance's 10 m reach; JA's is 256 units). Code: `sim::world::powers::Cast::squeeze`.</sub>
 
 <a id="force-grip-points"></a>**Grip Damage** = **2 points** · `force.grip.points`
 
-Each squeeze deals 2% of the target's maximum vitality points.
+Deals 2% of the target's max Vitality per squeeze.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::squeeze`.</sub>
 
 <a id="force-grip-squeeze-every-ms"></a>**Squeeze Interval** = **1 second** (`1000 ms`) · `force.grip.squeeze_every_ms`
 
-The grip squeezes the target as soon as it begins, and then once every 1 second.
+Squeezes immediately, then every 1 second.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::squeeze`.</sub>
 
@@ -5495,9 +5887,8 @@ The grip squeezes the target as soon as it begins, and then once every 1 second.
 
 rank 1 **5 seconds** · rank 2 **4 seconds** · rank 3 **4 seconds**
 
-The grip lasts at most 5 seconds at rank 1,
-4 seconds at rank 2 and 4 seconds at rank
-3.
+Lasts up to 5 seconds (rank 1) or 4 seconds
+(ranks 2 and 3).
 
 When the power's script runs, the grip lasts until the script deals its last damage.
 
@@ -5505,7 +5896,7 @@ When the power's script runs, the grip lasts until the script deals its last dam
 
 <a id="force-grip-crush-ms"></a>**Crush Time** = **3 seconds** (`3000 ms`) · `force.grip.crush_ms`
 
-At ranks 2 and 3, the grip crushes the target once, 3 seconds after the grip begins.
+At ranks 2 and 3, crushes the target 3 seconds after the grip begins.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::squeeze`.</sub>
 
@@ -5513,11 +5904,11 @@ At ranks 2 and 3, the grip crushes the target once, 3 seconds after the grip beg
 
 rank 1 **0 points** · rank 2 **20 points** · rank 3 **40 points**
 
-The crush deals 20% of the target's maximum
-vitality points at rank 2 and 40% at rank 3. The
-value for rank 1 is 0%, because a rank 1 grip does
-not crush. The crushed target chokes, and any grip the target itself was
-using ends.
+After 3 seconds, crushes the target for
+20% (rank 2) or 40% (rank 3)
+of their max Vitality, leaving them choking for
+2 seconds (unable to use their hands) and breaking any
+grip they were using.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::squeeze`.</sub>
 
@@ -5529,34 +5920,31 @@ After the crush, the target clutches its throat for 2 seconds and cannot use its
 
 <a id="force-grip-front-dot"></a>**Grip Arc** = **0.9** · `force.grip.front_dot`
 
-At ranks 1 and 2, the grip ends when the target leaves the area in front
-of the Jedi. The number 0.9 sets how wide that area is.
-A value of 1 is a straight line, and a value of 0 covers everything in
-front of the Jedi. A rank 3 grip has no such limit.
+At ranks 1 and 2, the grip breaks if the target leaves your front arc (dot-product threshold 0.9; no limit at rank 3).
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::squeeze`.</sub>
 
 <a id="force-grip-lift-every-ms"></a>**Lift Interval** = **0.3 seconds** (`300 ms`) · `force.grip.lift_every_ms`
 
-A rank 2 grip lifts the target, and a rank 3 grip moves the target, once every 0.3 seconds.
+Updates the target's lift (rank 2) or carry position (rank 3) every 0.3 seconds.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::squeeze`.</sub>
 
 <a id="force-grip-lift"></a>**Lift Speed** = **0.76 meters per second** (`30 units/s`) · `force.grip.lift`
 
-Each lift raises the target of a rank 2 grip at 0.76 meters per second. The target floats and does not fall while it is lifted.
+A rank 2 grip lifts the target at 0.76 meters per second and holds them afloat.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::squeeze`.</sub>
 
 <a id="force-grip-carry-ahead"></a>**Rank 3 Grip Distance** = **3.3 meters** (`128 units`) · `force.grip.carry_ahead`
 
-A rank 3 grip moves its target to a point 3.3 meters in front of the Jedi.
+A rank 3 grip holds the target 3.3 meters in front of you.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::squeeze`.</sub>
 
 <a id="force-grip-carry-up"></a>**Rank 3 Grip Height** = **0.41 meters** (`16 units`) · `force.grip.carry_up`
 
-The point that a rank 3 grip moves its target to is 0.41 meters above the middle of the Jedi's body.
+The rank 3 hold point is 0.41 meters above the middle of your body.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::squeeze`.</sub>
 
@@ -5564,10 +5952,7 @@ The point that a rank 3 grip moves its target to is 0.41 meters above the middle
 
 slowest **0.41 meters** · slow **1.6 meters** · fast **3.3 meters** · faster **5.1 meters**
 
-A rank 3 grip moves its target faster the farther the target is from the
-point. A target closer to the point than each of these distances,
-0.41 meters / 1.6 meters / 3.3 meters / 5.1 meters, moves at the slowest, slow, fast and faster
-speed in turn.
+Distance bands (0.41 meters / 1.6 meters / 3.3 meters / 5.1 meters) that step up how fast a rank 3 grip pulls its target toward the hold point.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::squeeze`.</sub>
 
@@ -5575,31 +5960,31 @@ speed in turn.
 
 slowest **0.2 meters per second** · slow **3.3 meters per second** · fast **6.5 meters per second** · faster **13 meters per second**
 
-A rank 3 grip moves its target toward the point at 0.2 meters per second / 3.3 meters per second / 6.5 meters per second / 13 meters per second, from the slowest speed to the fastest, depending on the target's distance from the point.
+Pull speeds (0.2 meters per second / 3.3 meters per second / 6.5 meters per second / 13 meters per second) for each rank 3 grip distance band.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::squeeze`.</sub>
 
 <a id="force-grip-carry-beyond"></a>**Rank 3 Grip Speed, Far** = **17.8 meters per second** (`700 units/s`) · `force.grip.carry_beyond`
 
-A target farther from the point than every one of those distances moves toward it at 17.8 meters per second.
+Beyond all distance bands, a rank 3 grip pulls the target at 17.8 meters per second.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::squeeze`.</sub>
 
 <a id="force-grip-cooldown-ms"></a>**Grip Delay** = **3 seconds** (`3000 ms`) · `force.grip.cooldown_ms`
 
-After a grip ends, the Jedi cannot use a grip again for 3 seconds.
+Cooldown after ending: 3 seconds (1 second if the target breaks free with Force Push).
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::end`.</sub>
 
 <a id="force-grip-broken-ms"></a>**Broken Grip Delay** = **1 second** (`1000 ms`) · `force.grip.broken_ms`
 
-When the target breaks free of a grip with Force Push, the Jedi cannot use a grip again for 1 second.
+If the target breaks free with Force Push, the grip cooldown is 1 second.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::push_pull`.</sub>
 
 <a id="force-grip-gripping-scale"></a>**Gripping Speed** = **×0.4** · `force.grip.gripping_scale`
 
-The Jedi moves at 0.4 times normal speed while gripping a target.
+You move at 0.4× normal speed while gripping.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::upkeep`.</sub>
 
@@ -5607,33 +5992,28 @@ The Jedi moves at 0.4 times normal speed while gripping a target.
 
 seized **×0.2** · seized under a speed power **×0.8**
 
-A seized target moves at 0.2 times normal
-speed, or 0.8 times if it is under a speed
-power.
+A gripped target moves at 0.2× speed (0.8× under a speed power).
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::upkeep`.</sub>
 
 ### <a id="force-speed"></a>Burst of Speed, Knight Speed and Master Speed
 
-These are toggled powers. In combat, the Jedi moves
-1.15 times as fast. Out of combat, the Jedi moves
-1.5 times as fast. Burst of Speed lasts
-10 seconds, Knight Speed lasts
-15 seconds and Master Speed lasts
-20 seconds. Force points do not regenerate while a speed
-power is active. The power's description lists its Defense bonus and its
-extra attacks.
+Lasts 10 seconds (Burst of Speed),
+15 seconds (Knight Speed), or
+20 seconds (Master Speed). Increases your movement speed
+to 1.15× in combat and
+1.5× out of combat. Force points do not
+regenerate while active.
 
-In combat, this speed replaces the movement bonus in the power's
-description. Out of combat, the Jedi moves by that bonus instead, as in
-KOTOR. That bonus is the fastest movement in the game,
-1.5 times the character's normal walk and
-run. Force Suppression ends Burst of Speed and Knight Speed. Force Breach
-ends all three speed powers.
+In combat, this speed replaces the movement bonus in the original game's
+description. Out of combat, you move at the full KOTOR bonus
+(1.5× normal walk and run). Force
+Suppression ends Burst of Speed and Knight Speed; Force Breach ends all
+three.
 
 <a id="force-speed-scale"></a>**Speed Bonus** = **×1.15** · `force.speed.scale`
 
-In combat, every rank of the speed powers makes the Jedi move 1.15 times as fast.
+All three ranks increase combat movement speed to 1.15×.
 
 <sub>Source: the owner's call, over JA's 1.7. Code: `sim::world::powers::Cast::upkeep`.</sub>
 
@@ -5641,30 +6021,31 @@ In combat, every rank of the speed powers makes the Jedi move 1.15 times as fast
 
 Burst of Speed **10 seconds** · Knight Speed **15 seconds** · Master Speed **20 seconds**
 
-Burst of Speed lasts 10 seconds, Knight Speed lasts
-15 seconds and Master Speed lasts
-20 seconds.
+Lasts 10 seconds (Burst of Speed),
+15 seconds (Knight Speed), or
+20 seconds (Master Speed).
 
 <sub>Source: JA. Code: `sim::world::powers::toggle_length`.</sub>
 
 ### <a id="force-protect"></a>Force Aura, Force Shield and Force Armor
 
-These are toggled powers that last 20 seconds. Each time
-the Jedi takes damage to vitality points, the power prevents part of it.
-In exchange, the Jedi loses Force points. The power counts only damage up
-to a limit for each hit. Force Aura, Force Shield, Force Armor, Force
-Resistance and Fury cannot be active at the same time. The power's
-description lists its bonus to Defense and saving throws.
+Lasts 20 seconds. Cannot be active at the same time as
+Force Resistance or Fury. When the power's script runs, the power adds the
+Defense and saving throw bonuses that its description lists, and nothing
+else. When the script does not run, the power absorbs part of incoming
+damage at the cost of Force points.
 
-Damage above the limit for one hit is not reduced. If the Jedi runs short
-of Force points, the damage that the missing Force points would have
-prevented is not reduced either.
+Damage prevention applies only when the power's script does not run.
+Damage above the per-hit cap is not reduced. If you run out of Force points,
+you take the remaining damage as normal.
 
 <a id="force-protect-length-ms"></a>**Protection Duration** = **20 seconds** (`20000 ms`) · `force.protect.length_ms`
 
-Force Aura, Force Shield, Force Armor, Force Resistance and Force Immunity
-last 20 seconds. Any other toggled power without a
-duration of its own lasts as long.
+Lasts 20 seconds.
+
+Applies to Force Aura, Force Shield, Force Armor, Force Resistance, and
+Force Immunity. Toggled powers with no duration of their own use this same
+default.
 
 <sub>Source: JA. Code: `sim::world::powers::toggle_length`.</sub>
 
@@ -5672,9 +6053,9 @@ duration of its own lasts as long.
 
 Force Aura **40%** · Force Shield **60%** · Force Armor **80%**
 
-Force Aura prevents 40% of the damage it counts.
-Force Shield prevents 60%, and Force Armor
-prevents 80%.
+Reduces incoming damage by 40% (Force Aura),
+60% (Force Shield), or 80%
+(Force Armor).
 
 <sub>Source: JA. Code: `sim::combat::force::protect`.</sub>
 
@@ -5682,11 +6063,10 @@ prevents 80%.
 
 Force Aura **100%** · Force Shield **50%** · Force Armor **25%**
 
-For each 1% of maximum vitality points that the power counts, the Jedi
-loses part of 1% of maximum Force points. Force Aura uses up
-100% of that 1%, Force Shield uses up
-50%, and Force Armor uses up
-25%.
+Blocking a hit drains your Force bar in proportion to the hit's share of
+your max Vitality: 100% of that share with Force
+Aura, 50% with Force Shield, and
+25% with Force Armor.
 
 <sub>Source: JA. Code: `sim::combat::force::protect`.</sub>
 
@@ -5694,84 +6074,98 @@ loses part of 1% of maximum Force points. Force Aura uses up
 
 Force Aura **100 points** · Force Shield **200 points** · Force Armor **400 points**
 
-From a single hit, Force Aura counts at most 100%
-of the Jedi's maximum vitality points. Force Shield counts at most
-200%, and Force Armor at most
-400%.
+On a single hit, protection only applies to damage up to
+100% of your max Vitality (Force Aura),
+200% (Force Shield), or 400%
+(Force Armor). Any damage beyond that goes straight through.
 
 <sub>Source: JA. Code: `sim::combat::force::protect`.</sub>
 
 ### <a id="force-absorb"></a>Force Resistance and Force Immunity
 
-These are toggled powers that last 20 seconds. Force
-Resistance counts as rank 1 and Force Immunity as rank 2. They weaken
-Force Push, Force Pull, grips, lightning and drain powers used against the
-Jedi. Such a power works as if its rank were lower by the rank of the
-Jedi's Force Resistance or Force Immunity. The Jedi regains Force points
-from each of these attacks. No grip can seize the Jedi. The Jedi also has
-Force resistance against other powers, as described under Saving Throws
-and Force Resistance.
+Lasts 20 seconds. Weakens incoming Force Push, Pull, grip,
+lightning, and drain powers by 1 rank (Force Resistance) or 2 ranks (Force
+Immunity), and restores Force points when they hit you. You cannot be
+gripped while active. Also grants Force resistance against other powers.
 
-<a id="force-absorb-throw-gain"></a>**Force Regained from Throws** = **6 points** · `force.absorb.throw_gain`
+<a id="force-absorb-throw-gain"></a>**Force Regained from Throws** = **50%** · `force.absorb.throw_gain`
 
-The Jedi regains 6% of his or her maximum Force points from each push or pull, for each rank of the power.
+A character under Force Resistance or Force Immunity who is caught by a
+Force Push, Force Whirlwind, Force Wave or Force Pull gains
+50% of the Force points the caster paid for it.
 
-<sub>Source: JA. Code: `sim::world::powers::Cast::push_pull`.</sub>
+Jedi Academy gave a percentage of the absorbing character's own maximum
+Force points, doubled under Force Immunity. That made a large pool gain far
+more than the throw cost the caster.
 
-<a id="force-absorb-tick-gain"></a>**Force Regained from Strikes** = **1 points** · `force.absorb.tick_gain`
+<sub>Source: the owner's decision, 2026-11-29. Code: `sim::world::powers::Cast::push_pull`.</sub>
 
-The Jedi regains 1% of his or her maximum Force points from each lightning or drain strike.
+<a id="force-absorb-tick-gain"></a>**Force Regained from Strikes** = **50%** · `force.absorb.tick_gain`
 
-<sub>Source: JA. Code: `sim::world::powers::Cast::lightning`.</sub>
+A character under Force Resistance or Force Immunity who is struck by
+lightning or drain gains 50% of the Force points the
+caster pays to hold the power for each strike.
+
+A held lightning or drain power strikes once every
+0.05 seconds. The cast pays the power's whole cost for its
+first 0.5 seconds, so each strike in that time is worth that
+share of the cost. Each strike after that is worth what the caster pays for
+0.05 seconds held, at the power's cost per second.
+
+<sub>Source: the owner's decision, 2026-11-29. Code: `sim::world::powers::Cast::lightning`.</sub>
 
 ### <a id="force-deflection"></a>Force Deflection and Force Redirection
 
-These two powers of KOTOR 2 are always in effect, and a character never
-uses them. A character who knows one of them blocks blaster bolts without a
-lightsaber. The character can have empty hands or hold any other weapon.
-The character blocks only bolts that come from in front. A character with
-Force Deflection sends a blocked bolt off in the direction he or she is
-looking. A character with Force Redirection sends it back at the shooter.
+Passive. Lets you deflect incoming blaster bolts from the front without a
+lightsaber (empty-handed or holding any other weapon). Force Deflection
+sends blocked bolts where you are aiming; Force Redirection sends them back
+at the shooter.
 
-The character blocks a bolt the way a lightsaber does, at a bolt level, as
-described under Deflecting Blaster Bolts. The character cannot block while
-knocked down, while holding the attack key, while holding out a hand for
-another power, or during the delay after the last bolt he or she blocked.
-A character holding a lit lightsaber blocks with the lightsaber instead.
+Blocks bolts the same way a lightsaber does (at the bolt level below). You
+cannot deflect while knocked down, holding attack, holding out a hand for
+another power, or during the post-block delay. If you hold a lit
+lightsaber, you deflect with the lightsaber instead.
 
 <a id="force-deflection-level"></a>**Bolt Level Without a Lightsaber** = **2 / 3** · `force.deflection.level`
 
 Force Deflection **2** · Force Redirection **3**
 
-A character with Force Deflection blocks bolts at bolt level
-2, and never higher. A character with Force
-Redirection blocks bolts at bolt level 3. A
-deflection bonus raises or lowers the level as it does for a lightsaber.
+Deflects bolts at level 2 (Force Deflection,
+capped there) or level 3 (Force Redirection),
+modified by your deflection bonus.
 
 <sub>Source: TSL's executable, in JA's bolt levels. Code: `sim::combat::force::deflection::bolt_level`.</sub>
 
 <a id="force-deflection-redirection-bonus"></a>**Force Redirection Deflection Bonus** = **3 points** · `force.deflection.redirection_bonus`
 
-Force Redirection adds 3 to the character's deflection bonus with every weapon, a lightsaber too.
+Grants +3 to deflection with any weapon, including a lightsaber.
 
 <sub>Source: TSL's executable. Code: `sim::combat::force::deflection::bonus`.</sub>
 
 ### <a id="force-heal"></a>Cure, Heal and Master Heal
 
-Every wounded party member near the Jedi regains a percentage of his or her
-maximum vitality points. The Jedi is healed too if wounded. The range is
-6.5 meters / 9.8 meters / 13 meters, by rank. The percentage depends on how many
-characters are healed. The power costs no Force points if no one in range
-is wounded.
+Heals you and every wounded party member within 6.5 meters
+(Cure), 9.8 meters (Heal), or 13 meters (Master
+Heal). Restores 50% of max Vitality if 1 character
+is healed, 33% if 2 are healed, or
+25% if 3 or more are healed. Each use costs
+1 times the Force points its description lists,
+before alignment and room adjustments. Costs no Force points if no one in
+range is wounded.
 
 When the power's script runs, the script sets the amount healed.
+
+<a id="force-heal-cost-times"></a>**Healing Cost Multiplier** = **×1** · `force.heal.cost_times`
+
+Cure, Heal and Master Heal cost 1 times the Force points their descriptions list, before alignment and room adjustments.
+
+<sub>Source: KOTOR spells.2da (the owner's decision, 2026-12-05). Code: `sim::module::ModuleData::power_cost`.</sub>
 
 <a id="force-heal-reach"></a>**Heal Range** = **6.5 meters / 9.8 meters / 13 meters** (`256 / 384 / 512 units`) · `force.heal.reach`
 
 Cure **6.5 meters** · Heal **9.8 meters** · Master Heal **13 meters**
 
-Cure reaches 6.5 meters around the Jedi, Heal reaches
-9.8 meters and Master Heal reaches 13 meters.
+Reaches 6.5 meters (Cure), 9.8 meters (Heal), or 13 meters (Master Heal).
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::heal`.</sub>
 
@@ -5779,41 +6173,41 @@ Cure reaches 6.5 meters around the Jedi, Heal reaches
 
 one **50 points** · two **33 points** · three or more **25 points**
 
-Each character healed regains 50% of maximum
-vitality points when one character is healed,
-33% when two are healed and
-25% when three or more are healed.
+Restores 50% of max Vitality (1 target), 33% (2 targets), or 25% (3+ targets).
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::heal`.</sub>
 
 ### <a id="force-mind-trick"></a>Affect Mind and Dominate Mind
 
-Affect Mind and Dominate Mind are toggled powers. Rank 1 affects one
-target up to 6.5 meters away. Rank 2 affects every
-enemy up to 13 meters away and within
-90° of the Jedi's aim. Affected players cannot
-see the Jedi while the power lasts. An affected creature that is not a
-Force user loses track of the character it was fighting.
+Lasts 20 seconds (rank 1),
+25 seconds (rank 2), or
+30 seconds (rank 3). Hides you from affected players
+and confuses non-Force-using enemies for 5 seconds
+/ 10 seconds / 15 seconds
+so they lose track of their target. Affect Mind hits one target up to
+6.5 meters away; Dominate Mind hits every enemy
+within 13 meters and 90° of
+your aim.
 
-The effect ends when the Jedi attacks, or when a player uses Force Sight.
-Mind Trick and Force Confusion work as their own descriptions say. They
-affect one target up to 26 meters away.
+Ends early if you attack or if a player uses Force Sight. Mind Trick and
+Force Confusion work as their own descriptions say, reaching one target up
+to 15 meters away.
 
 <a id="force-mind-trick-aimed-reach"></a>**Affect Mind Range** = **6.5 meters** (`256 units`) · `force.mind_trick.aimed_reach`
 
-Rank 1 reaches one target up to 6.5 meters away in the Jedi's line of sight.
+Reaches one target up to 6.5 meters away in line of sight.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::trick`.</sub>
 
 <a id="force-mind-trick-area-reach"></a>**Dominate Mind Range** = **13 meters** (`512 units`) · `force.mind_trick.area_reach`
 
-Rank 2 reaches 13 meters around the Jedi.
+Reaches 13 meters around you.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::trick`.</sub>
 
 <a id="force-mind-trick-area-field"></a>**Dominate Mind Arc** = **90°** · `force.mind_trick.area_field`
 
-Rank 2 affects targets up to 90° to either side of the Jedi's aim. It reaches the same angle above and below the aim.
+Affects enemies within 90° of where you aim.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::trick`.</sub>
 
@@ -5821,10 +6215,7 @@ Rank 2 affects targets up to 90° to either side of the Jedi's aim. It reaches t
 
 rank 1 **20 seconds** · rank 2 **25 seconds** · rank 3 **30 seconds**
 
-The power lasts 20 seconds at rank 1,
-25 seconds at rank 2 and
-30 seconds at rank 3. Affected players cannot see
-the Jedi for that time.
+Lasts 20 seconds (rank 1), 25 seconds (rank 2), or 30 seconds (rank 3).
 
 <sub>Source: JA. Code: `sim::world::powers::toggle_length`.</sub>
 
@@ -5832,189 +6223,150 @@ the Jedi for that time.
 
 rank 1 **5 seconds** · rank 2 **10 seconds** · rank 3 **15 seconds**
 
-An affected creature that is not a Force user loses track of the character
-it was fighting for 5 seconds at rank 1,
-10 seconds at rank 2 and
-15 seconds at rank 3.
+Confuses non-Force-using enemies for 5 seconds (rank 1), 10 seconds (rank 2), or 15 seconds (rank 3).
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::trick`.</sub>
 
 ### <a id="force-crowd"></a>Stun, Stasis, Fear and the Droid Powers
 
-A single-target power affects one target up to 26 meters away.
-An area power affects every enemy within that range, within
-90° of the Jedi's aim and in front of the Jedi. A
-target is affected only if it is not immune, does not resist the Force and
-fails its saving throw. A stun, paralysis, fear, sleep or Force Whirlwind
-effect lasts as long as the power's description says, but never longer than
-30 seconds. Every 3 seconds, a held target
-rolls its saving throw again, and it breaks free if the save succeeds.
-Each new roll of the same hold gets 5 more
-than the roll before it. A target that was held several times in a short
-while is held for a shorter time, and after
-3 such holds it cannot be held for a while.
-After a hold ends, the target cannot be affected again for
-1 second. Fear ends when the frightened target takes
-damage.
+Reaches up to 15 meters (area powers hit enemies within
+90° in front of you). Holds last up to
+30 seconds, and targets roll a new saving throw every
+3 seconds to break free (+5
+per previous roll). Repeated holds within 10 seconds have
+reduced duration (50%, then
+25%), and after 3
+recent holds the target is immune until 10 seconds pass.
+Targets also gain 1 second of immunity after any hold
+ends. Fear ends when the target takes damage.
 
-Fear powers and Force Scream allow a Will save. The other powers allow a
+Fear powers and Force Scream allow a Will save; the others allow a
 Fortitude save. A target that fails its save against Force Scream covers
-its ears instead of being stunned. Disable Droid also affects all droids within
-5 meters of the target droid. Destroy
-Droid also affects all droids within 6
-meters of the target droid. The saving throw each round uses the same save
-and the same difficulty as the save that the hold first allowed. A hold
-that allowed no save, such as the adhesive grenade's, lasts its whole time.
-A hold that a story script applies, and a hold that never ends, work as in
-KOTOR and roll no saves.
+its ears instead of being stunned. Disable Droid splashes to droids within
+5 m; Destroy Droid splashes within
+6 m. Each round's escape save uses the
+original save type and DC. Holds that allow no save (such as adhesive
+grenades) or come from story scripts roll no escape saves.
 
-<a id="force-crowd-reach"></a>**Force Power Range** = **26 meters** (`1024 units`) · `force.crowd.reach`
+<a id="force-crowd-reach"></a>**Force Power Range** = **15 meters** (`590 units`) · `force.crowd.reach`
 
-Stun, fear and droid powers reach 26 meters. So do Slow,
-Affliction, Plague, Force Suppression, Force Breach, Mind Trick and Force
-Confusion.
+Reaches up to 15 meters.
 
-<sub>Source: ours (push's area reach). Code: `sim::world::powers::Cast::crowd_caught`.</sub>
+<sub>Source: ours (the Force rebalance's 15 m reach). Code: `sim::world::powers::Cast::crowd_caught`.</sub>
 
 <a id="force-crowd-hold-ms"></a>**Hold Without a Duration** = **3 seconds** (`3000 ms`) · `force.crowd.hold_ms`
 
-A stun, fear or droid power that kjk's own combat casts, where no script
-of the game runs, keeps its target held for 3 seconds. A hold that
-a story script applies, or that a friendly character applies, also lasts at
-most 3 seconds.
+Default hold duration when no script sets one: 3 seconds.
 
 <sub>Source: ours. Code: `sim::combat::force::ForceState::hold`.</sub>
 
 <a id="force-crowd-round-ms"></a>**Saving Throw Each Round** = **3 seconds** (`3000 ms`) · `force.crowd.round_ms`
 
-A held target rolls a new saving throw every 3 seconds,
-which is one round of KOTOR's combat. If the save succeeds, the hold ends
-at once. The first roll comes 3 seconds after the hold
-starts.
+Held targets roll a new saving throw every 3 seconds to break free.
 
 <sub>Source: the owner's decision, 2026-11-19. Code: `sim::combat::force::ForceState::roll_free`.</sub>
 
 <a id="force-crowd-struggle-bonus"></a>**Struggle Bonus** = **5 points** · `force.crowd.struggle_bonus`
 
-Each saving throw to break free of a hold gets a bonus of
-5 for every earlier roll against the same
-hold. The second roll gets 5, and the third
-gets twice that.
+Each repeat save against the same hold gains +5.
 
 <sub>Source: the owner's decision, 2026-11-19. Code: `sim::combat::force::ForceState::roll_free`.</sub>
 
 <a id="force-crowd-longest-ms"></a>**Longest Hold** = **30 seconds** (`30000 ms`) · `force.crowd.longest_ms`
 
-No stun, paralysis, fear, sleep or Force Whirlwind effect keeps its target
-held for longer than 30 seconds, whatever duration the script or
-the item asks for.
+No stun, paralysis, fear, sleep, or Force Whirlwind hold can last longer than 30 seconds.
 
 <sub>Source: the owner's decision, 2026-11-19. Code: `sim::combat::force::ForceState::hold`.</sub>
 
 <a id="force-crowd-recent-ms"></a>**Recent Hold** = **10 seconds** (`10000 ms`) · `force.crowd.recent_ms`
 
-A hold counts as recent until 10 seconds after it ends.
-The more recent holds a character had, the shorter its next hold is.
+A hold counts as recent for 10 seconds after it ends, shortening follow-up holds.
 
 <sub>Source: the owner's decision, 2026-11-19. Code: `sim::combat::force::ForceState::hold`.</sub>
 
 <a id="force-crowd-second-percent"></a>**Second Recent Hold** = **50%** · `force.crowd.second_percent`
 
-A character's second recent hold lasts 50% of its
-duration. A shortened hold lasts at least 3 seconds, unless
-its full duration is shorter than that.
+A second recent hold lasts 50% of its normal duration (minimum 3 seconds).
 
 <sub>Source: the owner's decision, 2026-11-19. Code: `sim::combat::force::ForceState::hold`.</sub>
 
 <a id="force-crowd-third-percent"></a>**Third Recent Hold** = **25%** · `force.crowd.third_percent`
 
-A character's third recent hold lasts 25% of its
-duration. A shortened hold lasts at least 3 seconds, unless
-its full duration is shorter than that.
+A third recent hold lasts 25% of its normal duration (minimum 3 seconds).
 
 <sub>Source: the owner's decision, 2026-11-19. Code: `sim::combat::force::ForceState::hold`.</sub>
 
 <a id="force-crowd-most-recent"></a>**Recent Holds Before Immunity** = **3 count** · `force.crowd.most_recent`
 
-A character that already had 3 recent holds
-cannot be held again. It becomes immune until 10 seconds have
-passed since its last hold ended.
+After 3 recent holds, the target is immune to holds for 10 seconds.
 
 <sub>Source: the owner's decision, 2026-11-19. Code: `sim::combat::force::ForceState::hold`.</sub>
 
 <a id="force-crowd-immune-ms"></a>**Stun Immunity** = **1 second** (`1000 ms`) · `force.crowd.immune_ms`
 
-After a stun, paralysis, fear, sleep or Force Whirlwind effect ends, the target cannot be affected by another one for 1 second.
+After a hold ends, the target is immune to another hold for 1 second.
 
 <sub>Source: ours. Code: `sim::combat::force::ForceState::hold`.</sub>
 
 <a id="force-crowd-ears-ms"></a>**Ear Covering Time** = **2 seconds** (`2000 ms`) · `force.crowd.ears_ms`
 
-A target that fails its saving throw against Force Scream covers its ears
-for 2 seconds. During that time it cannot move, attack, block
-or use a Force power. A target that makes the saving throw does not cover
-its ears. Droids never cover their ears.
+Targets that fail their save cover their ears for 2 seconds
+(unable to move, attack, block, or use Force powers), then cannot be
+affected again for 4 seconds. Droids are immune.
 
-The same applies to Improved Force Scream and Master Force Scream, whoever
-casts them. A character with a Jedi Academy body plays Jedi Academy's own
-clip of a character covering its ears. A creature with its own animations
-looks stunned instead.
+Applies to Force Scream, Improved Force Scream, and Master Force Scream.
+Characters with a Jedi Academy body play the ear-covering animation;
+other creatures play their stunned animation instead.
 
 <sub>Source: the owner's decision, 2026-11-17 (Jedi Academy's howler). Code: `sim::combat::force::ForceState::cover_ears`.</sub>
 
 <a id="force-crowd-ears-immune-ms"></a>**Ear Covering Immunity** = **4 seconds** (`4000 ms`) · `force.crowd.ears_immune_ms`
 
-After a target uncovers its ears, another Force Scream cannot make it cover
-them again for 4 seconds. The scream still damages the
-target in that time.
+After covering its ears, a target cannot be forced to cover them again for 4 seconds (damage still applies).
 
 <sub>Source: the owner's decision, 2026-11-17. Code: `sim::combat::force::ForceState::cover_ears`.</sub>
 
 <a id="force-crowd-area-field"></a>**Area Power Arc** = **90°** · `force.crowd.area_field`
 
-Area stun and fear powers affect targets up to 90° to either side of the Jedi's aim. They reach the same angle above and below the aim.
+Area stun and fear powers hit enemies within 90° of where you aim.
 
 <sub>Source: ours (push's level 3). Code: `sim::world::powers::Cast::crowd_caught`.</sub>
 
 <a id="force-crowd-disable-splash-m"></a>**Disable Droid Radius** = **5 m** · `force.crowd.disable_splash_m`
 
-Disable Droid also affects all droids within 5 meters of the target droid.
+Also hits all droids within 5 m of the target.
 
 <sub>Source: K1's `k_sp1_generic`. Code: `sim::combat::force::crowd::splash`.</sub>
 
 <a id="force-crowd-destroy-splash-m"></a>**Destroy Droid Radius** = **6 m** · `force.crowd.destroy_splash_m`
 
-Destroy Droid also affects all droids within 6 meters of the target droid.
+Also hits all droids within 6 m of the target.
 
 <sub>Source: K1's `k_sp1_generic`. Code: `sim::combat::force::crowd::splash`.</sub>
 
 ### <a id="force-rage"></a>Fury
 
-Fury is a toggled power. While Fury is active, the character moves
-1.3 times as fast. The character's attacks and shots
-take 0.75 times the normal time. Damage dealt to the
-character by another character is divided by the power's rank plus 1. Fury
-takes 2% of the character's maximum vitality points at
-regular intervals. Fury ends when the character's vitality points fall to
-1. The character cannot activate Fury with less
-than 10% of maximum vitality points. After Fury ends,
-the character recovers for 10 seconds. During that time the
-character moves at 0.75 times normal speed,
-attacks and fires in 1.5 times the normal
-time, and cannot use Fury.
+Lasts 8 seconds (Fury), 14 seconds
+(Improved Fury), or 20 seconds (Master Fury). Increases
+your movement speed to 1.3×, speeds up attacks to
+0.75× normal time, and cuts incoming damage (divided by
+rank + 1). Drains 2% of your max Vitality every
+0.15 seconds / 0.3 seconds /
+0.45 seconds down to 1 HP
+(requires at least 10% Vitality to activate). When
+Fury ends, you recover for 10 seconds at
+0.75× move speed and
+1.5× attack time, and cannot reactivate Fury.
 
-A hit can still kill the character while Fury is active. When the power's
-script runs, Fury works as its description says. Each kill the character
-makes under Fury then adds to the character's damage, up to
+Enemy hits can still kill you while Fury is active. When the power's script
+runs, each kill under Fury adds +1 weapon damage up to
 +6.
 
 <a id="force-rage-length-ms"></a>**Fury Duration** = **8 seconds / 14 seconds / 20 seconds** (`8000 / 14000 / 20000 ms`) · `force.rage.length_ms`
 
 Fury **8 seconds** · Improved Fury **14 seconds** · Master Fury **20 seconds**
 
-Fury lasts 8 seconds, Improved Fury lasts
-14 seconds and Master Fury lasts
-20 seconds.
+Lasts 8 seconds (Fury), 14 seconds (Improved Fury), or 20 seconds (Master Fury).
 
 <sub>Source: JA. Code: `sim::world::powers::toggle_length`.</sub>
 
@@ -6022,117 +6374,103 @@ Fury lasts 8 seconds, Improved Fury lasts
 
 Fury **0.15 seconds** · Improved Fury **0.3 seconds** · Master Fury **0.45 seconds**
 
-Fury takes vitality points every 0.15 seconds. Improved
-Fury takes them every 0.3 seconds, and Master Fury every
-0.45 seconds.
+Drains Vitality every 0.15 seconds (Fury), 0.3 seconds (Improved Fury), or 0.45 seconds (Master Fury).
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::rage`.</sub>
 
 <a id="force-rage-hp"></a>**Fury Vitality Loss** = **2 points** · `force.rage.hp`
 
-Each time, Fury takes 2% of the character's maximum vitality points.
+Drains 2% of your max Vitality per tick.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::rage`.</sub>
 
 <a id="force-rage-least"></a>**Fury Minimum Vitality** = **10 points** · `force.rage.least`
 
-The character cannot activate Fury with less than 10% of maximum vitality points.
+Requires at least 10% of your max Vitality to activate.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::toggle`.</sub>
 
 <a id="force-rage-floor-hp"></a>**Fury Vitality Floor** = **1 HP** · `force.rage.floor_hp`
 
-If Fury would take the character below 1 vitality point, the character is left at that amount and Fury ends.
+Fury's own drain stops at 1 Vitality and ends Fury.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::rage`.</sub>
 
 <a id="force-rage-recover-ms"></a>**Fury Recovery** = **10 seconds** (`10000 ms`) · `force.rage.recover_ms`
 
-After Fury ends, the character recovers for 10 seconds.
+After Fury ends, you recover for 10 seconds.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::rage`.</sub>
 
 <a id="force-rage-speed"></a>**Fury Speed** = **×1.3** · `force.rage.speed`
 
-While Fury is active, the character moves 1.3 times as fast.
+Moves at 1.3× normal speed while Fury is active.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::upkeep`.</sub>
 
 <a id="force-rage-recover-speed"></a>**Recovery Speed** = **×0.75** · `force.rage.recover_speed`
 
-While recovering from Fury, the character moves at 0.75 times normal speed.
+Moves at 0.75× normal speed while recovering from Fury.
 
 <sub>Source: JA. Code: `sim::world::powers::Cast::upkeep`.</sub>
 
 <a id="force-rage-refire"></a>**Fury Attack Speed** = **×0.75** · `force.rage.refire`
 
-While Fury is active, the character's attacks and shots take 0.75 times the normal time.
+Attacks and shots take 0.75× normal time while Fury is active.
 
 <sub>Source: JA: weapon timing. Code: `sim::combat::force::ForceState::refire`.</sub>
 
 <a id="force-rage-recover-refire"></a>**Recovery Attack Speed** = **×1.5** · `force.rage.recover_refire`
 
-While recovering from Fury, the character's attacks and shots take 1.5 times the normal time.
+Attacks and shots take 1.5× normal time while recovering from Fury.
 
 <sub>Source: JA: weapon timing. Code: `sim::combat::force::ForceState::refire`.</sub>
 
 ### <a id="force-sight"></a>Force Sight
 
-Force Sight is a toggled power. The Jedi sees other characters through
-walls. Affect Mind cannot hide anyone from the Jedi.
+Lasts 10 seconds (rank 1), 20 seconds
+(rank 2), or 30 seconds (rank 3). Lets you see characters
+through walls and see through Affect Mind.
 
-When the power's script runs, the Jedi's screen also shows Force Sight's visual effect.
+When the power's script runs, your screen also shows Force Sight's visual effect.
 
 <a id="force-sight-length-ms"></a>**Force Sight Duration** = **10 seconds / 20 seconds / 30 seconds** (`10000 / 20000 / 30000 ms`) · `force.sight.length_ms`
 
 rank 1 **10 seconds** · rank 2 **20 seconds** · rank 3 **30 seconds**
 
-Force Sight lasts 10 seconds at rank 1,
-20 seconds at rank 2 and 30 seconds at
-rank 3.
+Lasts 10 seconds (rank 1), 20 seconds (rank 2), or 30 seconds (rank 3).
 
 <sub>Source: JA. Code: `sim::world::powers::toggle_length`.</sub>
 
 ### <a id="force-rolls"></a>Saving Throws and Force Resistance
 
-A Force power that allows a saving throw has a difficulty (DC) of
-5 + the Jedi's level + the Jedi's Wisdom modifier
-+ the Jedi's Charisma modifier + the bonus from Force Focus. Before the
-saving throw, a target under Force Resistance or Force Immunity may resist
-the power completely. The target's Force resistance is
-5 + 5
-for each rank of its Force Resistance or Force Immunity + its character
-level. An item or effect can set a higher Force resistance instead. The
-power affects the target only if the Jedi's d20 roll + the Jedi's level
-equals or exceeds the target's Force resistance.
+Save DC: 5 + level + Wisdom mod + Charisma mod +
+Force Focus bonus. Before a save, Force Resistance or Force Immunity can
+block the power outright if your d20 + level is below the target's Force
+resistance (5 +
+5 per rank + level, or higher from
+gear).
 
-Force resistance protects against stun, fear and droid powers, Slow,
-Affliction, Plague and Force Whirlwind. Force Suppression and Force Breach
-cannot be resisted. A saving throw roll of 1 always fails, and a roll of 20
-always succeeds.
+Force resistance protects against stun, fear, and droid powers, Slow,
+Affliction, Plague, and Force Whirlwind. Force Suppression and Force Breach
+cannot be resisted. A natural 1 always fails and a natural 20 always
+succeeds.
 
 <a id="force-rolls-dc-base"></a>**Force Power DC** = **5** · `force.rolls.dc_base`
 
-A Force power's saving throw DC is 5 + the Jedi's
-level + the Jedi's Wisdom modifier + the Jedi's Charisma modifier + the
-bonus from Force Focus.
+Force power save DC is 5 + level + Wisdom mod + Charisma mod + Force Focus.
 
 <sub>Source: KOTOR's engine (`GetSpellSaveDC`; StrategyWiki's K1 rule). Code: `sim::combat::force::save_dc`.</sub>
 
 <a id="force-rolls-resistance-base"></a>**Force Resistance Base** = **5** · `force.rolls.resistance_base`
 
-A character under Force Resistance or Force Immunity has a Force
-resistance of 5 +
-5 for each rank of the power + the
-character's level.
+Force resistance is 5 + 5 per rank + character level.
 
 <sub>Source: K1's descriptions of Resist Force and Force Immunity. Code: `sim::combat::force::resistance`.</sub>
 
 <a id="force-rolls-resistance-per-tier"></a>**Force Resistance per Rank** = **5** · `force.rolls.resistance_per_tier`
 
-Each rank of Force Resistance and Force Immunity adds
-5 to the character's Force
-resistance.
+Each rank of Force Resistance / Immunity adds +5 to Force resistance.
 
 <sub>Source: K1's descriptions of Resist Force and Force Immunity. Code: `sim::combat::force::resistance`.</sub>
 
@@ -6149,6 +6487,7 @@ active. The character then flips in the direction of the movement key
 pressed. From rank 2, a character who presses no movement key leaps in the
 direction he or she is already moving. Force points do not regenerate
 during a Force Jump, and the character spends Force points while rising.
+A short hop that stays below the height of a normal jump costs nothing.
 
 The Force Jump stays active until the character lands or falls below the
 takeoff point. If the character releases the jump key or runs out of Force
@@ -6197,24 +6536,42 @@ character spends nothing.
 
 <sub>Source: JA. Code: `sim::motion::force_jump`.</sub>
 
-<a id="force-jump-cost-points"></a>**Jump Cost** = **20 points / 16 points / 12 points / 8 points / 6 points / 4 points** (`20 / 16 / 12 / 8 / 6 / 4 points`) · `force.jump.cost_points`
+<a id="force-jump-cost-points"></a>**Jump Cost** = **3.5 Force points / 2.8 Force points / 2.1 Force points / 1.4 Force points / 1.1 Force points / 0.7 Force points** (`350 / 280 / 210 / 140 / 105 / 70 hundredths FP`) · `force.jump.cost_points`
 
-fastest **20 points** · faster **16 points** · fast **12 points** · slow **8 points** · slower **6 points** · slowest **4 points**
+fastest **3.5 Force points** · faster **2.8 Force points** · fast **2.1 Force points** · slow **1.4 Force points** · slower **1.1 Force points** · slowest **0.7 Force points**
 
-Each time, a Force Jump spends 20 / 16 / 12 / 8 / 6 / 4% of the
-character's maximum Force points, from the fastest rise to the slowest.
-The amount is divided by the character's Force Jump rank.
+Each time it charges, a Force Jump costs 3.5 Force points to
+0.7 Force points Force points, from the fastest rise to the
+slowest. The cost is divided by the Jump Cost Divisor of the character's
+Force Jump rank. A full jump costs about 7 Force points at rank 1, 5 at
+rank 2 and 3 at rank 3, whatever the size of the character's pool.
 
-<sub>Source: JA. Code: `sim::motion::force_jump`.</sub>
+Jedi Academy charged these amounts as a share of the pool, which is
+always 100 points there. kjk charged them as a share of the character's
+maximum Force points, so a large pool paid far more for the same jump.
+
+<sub>Source: the owner's decision, 2026-11-29. Code: `sim::motion::force_jump`.</sub>
+
+<a id="force-jump-cost-divisor"></a>**Jump Cost Divisor** = **1 / 2 / 5** · `force.jump.cost_divisor`
+
+rank 1 **1** · rank 2 **2** · rank 3 **5**
+
+A Force Jump's cost is divided by 1 at
+rank 1, 2 at rank 2 and
+5 at rank 3. A rank 3 jump rises twice as
+high as a rank 2 jump and charges for longer, so its divisor is larger.
+
+<sub>Source: the owner's decision, 2026-11-29. Code: `sim::motion::force_jump`.</sub>
 
 ### <a id="force-tsl-regeneration"></a>Regeneration in KOTOR 2
 
 In KOTOR 2, only the party's Force users regenerate Force points. The
 regeneration rate is the sum of several parts. The first part is the base
-rate, which is different in and out of combat. Niman and Force Affinity
-raise the base rate in combat. The Wisdom modifier adds a bonus. Regenerate
-Force Points adds 0.25. Items and
-effects add their own bonuses. The Force Focus form adds
+rate, which is different in and out of combat. Out of combat, the base rate
+refills an unmodified pool in 15 seconds. Niman and Force
+Affinity raise the base rate in combat. The Wisdom modifier adds a bonus.
+Regenerate Force Points adds 0.25.
+Items and effects add their own bonuses. The Force Focus form adds
 0.5. Finally, every area has a Force rating. The
 area's Force rating lowers the rate for a dark side character, whose
 alignment is below 41. It raises the
@@ -6333,20 +6690,24 @@ script's values instead of these. The same bonus never counts twice.
 
 ### <a id="force-effects-speed"></a>Burst of Speed, Knight Speed and Master Speed
 
-While a speed power is active, the Jedi gains a bonus to Defense. Knight
-Speed and Master Speed also grant extra attacks each round. Burst of
-Speed, Knight Speed and Master Speed grant
-0 / 1 / 2 extra attacks, in that order.
+Grants +2 Defense (Burst of Speed) or
++4 Defense (Knight and Master Speed).
+Knight Speed adds 1 extra attack per
+round, and Master Speed adds 2.
 
-Each extra attack adds the full damage of one more attack to every hit with a weapon.
+Each extra attack adds 50% of
+the normal damage to every weapon hit. A character under Knight Speed deals
+1.5 times the normal weapon damage, and a character under Master Speed
+deals twice the normal weapon damage. Extra attacks from KOTOR 2's
+lightsaber forms and from scripts add damage in the same way.
 
 <a id="force-effects-speed-defence"></a>**Speed Defense Bonus** = **2 / 4 / 4** · `force_effects.speed.defence`
 
 Burst of Speed **2** · Knight Speed **4** · Master Speed **4**
 
-Burst of Speed grants a +2 bonus to
-Defense. Knight Speed grants +4 and
-Master Speed grants +4.
++2 Defense (Burst of Speed),
++4 (Knight Speed), and
++4 (Master Speed).
 
 <sub>Source: K1's descriptions (`spells.2da` `spelldesc`). Code: `sim::combat::effects::sheet_now`.</sub>
 
@@ -6354,124 +6715,126 @@ Master Speed grants +4.
 
 Burst of Speed **0** · Knight Speed **1** · Master Speed **2**
 
-Knight Speed grants 1 extra attack each
-round, and Master Speed grants 2. Burst
-of Speed grants 0.
+Knight Speed adds 1 extra attack per
+round, and Master Speed adds 2.
 
-Each extra attack adds the full damage of one more attack to every hit with a weapon.
+Each extra attack adds 50% of the normal damage to every weapon hit.
 
 <sub>Source: K1's descriptions (`spells.2da` `spelldesc`). Code: `sim::combat::effects::extra_attacks`.</sub>
 
+<a id="force-effects-speed-extra-attack-percent"></a>**Damage per Extra Attack** = **50%** · `force_effects.speed.extra_attack_percent`
+
+Each extra attack per round adds 50%
+of the normal damage to every weapon hit. This applies to extra attacks
+from Force Speed, from KOTOR 2's lightsaber forms and from scripts.
+
+<sub>Source: ours (the Force rebalance; KOTOR's extra attack adds a whole attack). Code: `sim::combat::effects::extra_attack_damage`.</sub>
+
 ### <a id="force-effects-protect"></a>Force Aura, Force Shield and Force Armor
 
-When this power is activated, the Jedi gains a bonus to Defense and to all
-saving throws. Force Aura, Force Shield and Force Armor grant bonuses of
-2 / 4 / 6, in that order.
+Grants +2 (Force Aura),
++4 (Force Shield), or
++6 (Force Armor) to Defense and all
+saving throws.
 
 <a id="force-effects-protect-bonus"></a>**Defense and Save Bonus** = **2 / 4 / 6** · `force_effects.protect.bonus`
 
 Force Aura **2** · Force Shield **4** · Force Armor **6**
 
-Force Aura grants +2 to Defense and all
-saving throws. Force Shield grants +4
-and Force Armor grants +6.
++2 (Force Aura),
++4 (Force Shield), or
++6 (Force Armor) to Defense and all
+saving throws.
 
 <sub>Source: K1's descriptions (`spells.2da` `spelldesc`). Code: `sim::combat::effects::sheet_now`.</sub>
 
 ### <a id="force-effects-valor"></a>Force Valor, Knight Valor and Master Valor
 
-This power increases the Strength, Dexterity, Constitution and all saving
-throws of the Jedi and of every party member within
-20 meters. The effect lasts for
-20 seconds. Knight Valor and Master Valor also grant
-immunity to poison. A Valor power does not replace a stronger Valor that is
-already active.
+Lasts 20 seconds. Grants
++2 (Force Valor),
++3 (Knight Valor), or
++5 (Master Valor) to Strength, Dexterity,
+Constitution, and all saving throws for you and every party member within
+20 m. Knight Valor and Master Valor
+also grant poison immunity. Will not overwrite a stronger Valor.
 
-Force Suppression ends Force Valor and Knight Valor. Force Breach ends all
-three. Jedi controlled by the computer keep Valor active.
+Force Suppression ends Force Valor and Knight Valor; Force Breach ends all
+three. Computer-controlled Jedi keep Valor active.
 
 <a id="force-effects-valor-bonus"></a>**Valor Bonus** = **2 / 3 / 5** · `force_effects.valor.bonus`
 
 Force Valor **2** · Knight Valor **3** · Master Valor **5**
 
-Force Valor grants +2 to Strength,
-Dexterity, Constitution and all saving throws. Knight Valor grants
-+3 and Master Valor grants
-+5.
++2 (Force Valor), +3 (Knight Valor), or +5 (Master Valor) to Strength, Dexterity, Constitution, and all saving throws.
 
 <sub>Source: K1's descriptions (`spells.2da` `spelldesc`). Code: `sim::combat::effects::sheet_now`.</sub>
 
 <a id="force-effects-valor-length-ms"></a>**Valor Duration** = **20 seconds** (`20000 ms`) · `force_effects.valor.length_ms`
 
-Valor lasts for 20 seconds.
+Lasts 20 seconds.
 
 <sub>Source: K1's descriptions (`spells.2da` `spelldesc`). Code: `sim::world::powers::Cast::bless`.</sub>
 
 <a id="force-effects-valor-party-reach-m"></a>**Party Power Radius** = **20 m** · `force_effects.valor.party_reach_m`
 
-Valor and Improved Energy Resistance affect every party member within 20 meters of the Jedi.
+Valor and Improved Energy Resistance reach party members within 20 m.
 
 <sub>Source: K1's descriptions (`spells.2da` `spelldesc`). Code: `sim::world::powers::Cast::bless`.</sub>
 
 ### <a id="force-effects-energy-resistance"></a>Energy Resistance and Improved Energy Resistance
 
-This power surrounds the Jedi with the Force. It absorbs the first
+Lasts 120 seconds. Absorbs the first
 15 points of sonic, fire,
-cold and electrical damage from each attack. The effect lasts for
-120 seconds. Improved Energy Resistance
-protects every party member within 20
-meters, and also grants immunity to poison.
+cold, and electrical damage from every attack. Improved Energy Resistance
+affects every party member within 20
+m and also grants poison immunity.
 
-When the power's own script runs, the power protects against the five damage types that the script names.
+When the power's own script runs, it protects against the five damage types named by the script.
 
 <a id="force-effects-energy-resistance-resistance"></a>**Damage Absorbed** = **15 HP** · `force_effects.energy_resistance.resistance`
 
-Energy Resistance absorbs the first 15 points of each damage type from every attack.
+Absorbs the first 15 points of each damage type from every attack.
 
 <sub>Source: K1's descriptions (`spells.2da` `spelldesc`). Code: `sim::combat::effects::sheet_now`.</sub>
 
 <a id="force-effects-energy-resistance-length-ms"></a>**Energy Resistance Duration** = **120 seconds** (`120000 ms`) · `force_effects.energy_resistance.length_ms`
 
-Energy Resistance lasts for 120 seconds.
+Lasts 120 seconds.
 
 <sub>Source: K1's descriptions (`spells.2da` `spelldesc`). Code: `sim::world::powers::Cast::bless`.</sub>
 
 ### <a id="force-effects-slow"></a>Slow, Affliction and Plague
 
-These powers affect a single target. They do not affect droids or a target
-that resists the Force. Slow inflicts a -2
-penalty to Defense, Reflex saves and attack rolls for
-30 seconds. A target that makes a Will save is not
-affected by Slow. Affliction drains 1 point of Strength, Dexterity and
-Constitution every 3 seconds, up to a total of
-7 points. The target of Affliction also
-moves at 0.5 times normal speed. A target
-that makes a Fortitude save against DC 20
-is not affected by Affliction. Plague drains 1 point every
-1 second, up to a total of
-12 points, and slows the target in the
-same way. Plague allows no saving throw. The drained points return when the
-effect ends.
+Single target; does not affect droids or targets that resist the Force.
+Slow inflicts -2 to Defense, Reflex saves,
+and attack rolls for 30 seconds (Will save negates).
+Affliction (Fortitude save DC 20) and
+Plague (no save) cut movement speed to 0.5×
+and drain 1 Strength, Dexterity, and Constitution every
+3 seconds up to
+7 (Affliction) or every
+1 second up to
+12 (Plague); lost attributes return when
+the effect ends.
 
-Affliction and Plague count as poisons. Knight Valor, Master Valor and
-Improved Energy Resistance grant immunity to them. Jedi controlled by the
-computer use Slow on their enemies.
+Affliction and Plague count as poisons (blocked by Knight/Master Valor and
+Improved Energy Resistance). Computer-controlled Jedi use Slow on enemies.
 
 <a id="force-effects-slow-penalty"></a>**Slow Penalty** = **2** · `force_effects.slow.penalty`
 
-Slow inflicts a -2 penalty to Defense, Reflex saves and attack rolls.
+Inflicts -2 to Defense, Reflex saves, and attack rolls.
 
 <sub>Source: K1's description (`spells.2da` `spelldesc`). Code: `sim::combat::effects::sheet_now`.</sub>
 
 <a id="force-effects-slow-length-ms"></a>**Slow Duration** = **30 seconds** (`30000 ms`) · `force_effects.slow.length_ms`
 
-Slow lasts for 30 seconds.
+Lasts 30 seconds.
 
 <sub>Source: K1's description (`spells.2da` `spelldesc`). Code: `sim::world::powers::Cast::slow`.</sub>
 
 <a id="force-effects-slow-movement"></a>**Slowed Movement** = **×0.5** · `force_effects.slow.movement`
 
-A target of Affliction or Plague moves at 0.5 times normal speed.
+Cuts the target's movement speed to 0.5×.
 
 <sub>Source: K1's descriptions (`spells.2da` `spelldesc`). Code: `sim::world::powers::Cast::upkeep`.</sub>
 
@@ -6479,9 +6842,7 @@ A target of Affliction or Plague moves at 0.5 times normal speed.
 
 Affliction **7** · Plague **12**
 
-Affliction drains up to 7 points from
-each of Strength, Dexterity and Constitution. Plague drains up to
-12 points from each.
+Drains up to 7 (Affliction) or 12 (Plague) from Strength, Dexterity, and Constitution.
 
 <sub>Source: K1's descriptions (`spells.2da` `spelldesc`). Code: `sim::combat::effects::Effects::sap`.</sub>
 
@@ -6489,98 +6850,90 @@ each of Strength, Dexterity and Constitution. Plague drains up to
 
 Affliction **3 seconds** · Plague **1 second**
 
-Affliction drains 1 point every 3 seconds, and
-Plague drains 1 point every 1 second. The
-first point is drained at once.
+Drains 1 point immediately, then every 3 seconds (Affliction) or 1 second (Plague).
 
 <sub>Source: K1's descriptions (`spells.2da` `spelldesc`). Code: `sim::combat::effects::Effects::sap`.</sub>
 
 <a id="force-effects-slow-affliction-dc"></a>**Affliction DC** = **20** · `force_effects.slow.affliction_dc`
 
-A target that makes a Fortitude save against DC 20 is not affected by Affliction.
+Fortitude save DC 20 negates Affliction.
 
 <sub>Source: K1's description (`spells.2da` `spelldesc`). Code: `sim::world::powers::Cast::slow`.</sub>
 
 ### <a id="force-effects-dispel"></a>Force Suppression and Force Breach
 
 These powers affect a single target and cannot be resisted. Force
-Suppression ends the target's active Force powers of the first and second
-rank. Force Breach ends all of them, whatever their rank. The powers they
-end are the speed powers, Force Aura, Force Shield, Force Armor, Force
-Resistance, Force Immunity, Valor and Energy Resistance.
+Suppression ends the target's active Force powers of rank
+2 or lower. Force Breach ends all of
+them, whatever their rank. The powers they end are the speed powers, Force
+Aura, Force Shield, Force Armor, Force Resistance, Force Immunity, Valor and
+Energy Resistance.
 
-Jedi controlled by the computer use these powers on enemies who have active Force powers.
+Characters controlled by the computer use these powers only on enemies who have an active Force power that the power can end.
+
+<a id="force-effects-dispel-supressed-rank"></a>**Powers Force Suppression Ends** = **2 rank** · `force_effects.dispel.supressed_rank`
+
+Force Suppression ends the target's active Force powers of rank 2 or lower. A character controlled by the computer uses Force Suppression only on a target with such a power.
+
+<sub>Source: KOTOR's Force Suppression description: it ends first- and second-tier powers. Code: `sim::combat::effects::dispel_ends, sim::combat::choose::does_something`.</sub>
 
 ### <a id="force-effects-fury"></a>Fury
 
-Every creature the character kills while Fury is active adds +1 to the
-damage of the character's weapons. This bonus can reach at most
-+6. The bonus starts at 0 when Fury is
-activated, and it is lost when Fury ends. The bonus is added on top of any
-damage bonus from items, and the limit on item bonuses does not apply to
-it.
+Each kill while Fury is active adds +1 weapon damage (up to
++6), stacking above item bonus caps. Resets
+when Fury ends.
 
 <a id="force-effects-fury-most"></a>**Fury Maximum Bonus** = **6 HP** · `force_effects.fury.most`
 
-The damage bonus from kills made while Fury is active is at most +6.
+Kill damage bonus caps at +6.
 
 <sub>Source: TSL's executable. Code: `sim::combat::effects::sheet_now`.</sub>
 
 ### <a id="force-effects-force-body"></a>Force Body
 
-While Force Body is active, a Force power takes only part of its cost from
-Force points, rounded down. Force Body, Improved Force Body and Master
-Force Body take 50% / 40% / 30% of the cost, in that
-order. The same number of points is also taken from vitality points, and
-temporary vitality points are used first. A Force power cannot be used if
-it would leave the character with
-1 vitality point or fewer.
+Splits Force power costs between Force points and Vitality (using temporary
+Vitality first): 50% each with Force Body,
+40% each with Improved Force Body, or
+30% each with Master Force Body (rounded
+down). Cannot cast a power that would leave you at
+1 Vitality or less.
 
 <a id="force-effects-force-body-share"></a>**Force Body Cost** = **50% / 40% / 30%** (`50 / 40 / 30%`) · `force_effects.force_body.share`
 
 Force Body **50%** · Improved Force Body **40%** · Master Force Body **30%**
 
-Force Body takes 50% of a power's cost
-from Force points, and the same number of points from vitality points.
-Improved Force Body takes 40% from each,
-and Master Force Body takes 30% from each.
+Takes 50% (Force Body), 40% (Improved), or 30% (Master) of a power's cost from Force and the same amount from Vitality.
 
 <sub>Source: TSL's executable. Code: `sim::combat::effects::force_body_share`.</sub>
 
 <a id="force-effects-force-body-least-hp-left"></a>**Force Body Minimum Vitality** = **1 HP** · `force_effects.force_body.least_hp_left`
 
-While Force Body is active, a power cannot be used if it would leave the character with 1 vitality point or fewer.
+Cannot cast a power that would leave you with 1 Vitality or less.
 
 <sub>Source: TSL's executable (`HasSpell`). Code: `sim::combat::effects::can_pay`.</sub>
 
 ### <a id="force-effects-states"></a>Stun, Paralysis and Mind Trick
 
-Stun, paralysis, horror, Force Crush, Mind Trick, Droid Trick and the
-freezes that cutscenes use last as long as their effects. When several of
-them are active at once, only one of them takes effect. Mind Trick takes
-effect before horror, and horror takes effect before stun. Mind Trick and
-Droid Trick end when the target is damaged or attacked. They also end when
-the target sees an enemy within the square root of
-10 meters.
+Mind Trick and Droid Trick end immediately if the target is attacked,
+damaged, or spots an enemy within about 3.2 m. When multiple hold effects
+overlap, Mind Trick takes priority over horror, and horror over stun.
+
+The proximity check compares squared distance against 10 m² (√10 ≈ 3.2 m).
 
 <a id="force-effects-states-fragile-reach-squared"></a>**Mind Trick Range** = **10 m²** · `force_effects.states.fragile_reach_squared`
 
-Mind Trick and Droid Trick end when the target sees an enemy close by. The game compares the square of the distance to the enemy with 10 m². The standard value of 10 m² is a distance of about 3.2 metres.
+Mind Trick and Droid Trick end if the target spots an enemy within about 3.2 m (squared distance 10 m²).
 
 <sub>Source: TSL's executable (it compares the squared distance). Code: `sim::combat::effects::state::fragile`.</sub>
 
 ### <a id="force-effects-lasting"></a>Lasting Effects
 
-A lasting effect on a character lasts for its duration. Lasting effects can
-change attributes, Defense, saving throws, attack, damage, damage
-resistance, immunities, skills, movement speed, attacks per round and Force
-resistance. Bonuses or penalties from the same source to the same value do
-not stack, and only the strongest one counts. Effects from different
-sources stack. Movement speed effects cannot slow a character below
-10% of normal speed, or raise it above
-300%.
+Bonuses or penalties from the same source do not stack (only the strongest
+applies); effects from different sources stack. Movement speed effects
+cannot drop you below 10% or raise you
+above 300% of normal speed.
 
-The movement bonus from a speed power's own script does not stack with the speed bonus the power grants while it is active.
+The movement bonus from a speed power's own script does not stack with the speed bonus the power grants while active.
 
 <a id="force-effects-lasting-speed-least"></a>**Minimum Movement Speed** = **10%** · `force_effects.lasting.speed_least`
 
@@ -6596,10 +6949,10 @@ Movement speed effects cannot raise a character above 300% of normal speed.
 
 ### <a id="force-effects-haste"></a>Haste
 
-When a script applies haste (`EffectHaste`), the target moves
-50% faster and gains
-+4 Defense while the effect lasts. Haste
-does not grant extra attacks.
+Increases movement speed by 50% and grants
++4 Defense (no extra attacks).
+
+Applied by scripts via `EffectHaste`.
 
 <a id="force-effects-haste-speed"></a>**Haste Movement Bonus** = **50%** · `force_effects.haste.speed`
 
@@ -6615,26 +6968,23 @@ Haste grants a +4 dodge bonus to Defense.
 
 ### <a id="force-effects-knockdown"></a>Knockdown
 
-When a script applies a knockdown (`EffectKnockdown`), the target is
-knocked to the ground for the effect's duration plus
-1500 ms. A target that is immune to
-knockdown is not affected.
+Knocks the target to the ground for the effect's duration plus
+1.5 seconds (unless immune to knockdown).
+
+Applied by scripts via `EffectKnockdown`.
 
 <a id="force-effects-knockdown-extra-ms"></a>**Knockdown Extra Time** = **1.5 seconds** (`1500 ms`) · `force_effects.knockdown.extra_ms`
 
-A knockdown lasts 1500 ms longer than its effect's duration.
+A knockdown lasts 1.5 seconds longer than its effect's duration.
 
 <sub>Source: TSL's executable (`OnApplyKnockdown`: the hold lasts the duration plus 1.5 s). Code: `sim::world::harm`.</sub>
 
 ### <a id="force-effects-damage-shield"></a>Damage Shield
 
-When a script applies a damage shield (`EffectDamageShield`), the shield
-strikes back at every melee attacker that hits the target. The attacker
-takes the shield's base damage plus its damage bonus, as the shield's
-damage type. A damage bonus from 1 to 5 adds that many points. A damage
-bonus from 6 to 10 rolls dice instead. The dice for these bonuses come in
-pairs, the number of dice followed by the die size:
-1 / 4 / 1 / 6 / 1 / 8 / 1 / 10 / 2 / 6.
+Strikes back at every melee attacker with the shield's base damage plus its
+damage bonus.
+
+Applied by scripts via `EffectDamageShield`. Bonuses 1–5 add flat points; 6–10 roll dice in (count, size) pairs: 1 / 4 / 1 / 6 / 1 / 8 / 1 / 10 / 2 / 6.
 
 <a id="force-effects-damage-shield-bonus-dice"></a>**Shield Bonus Dice** = **1 / 4 / 1 / 6 / 1 / 8 / 1 / 10 / 2 / 6** · `force_effects.damage_shield.bonus_dice`
 
@@ -6662,6 +7012,41 @@ If a script sets a damage shield's damage type above 8192, or below 0, the shiel
 
 <sub>Source: TSL's executable (`EffectDamageShield`: the type against its poison damage flag). Code: `sim::script::engine::Engine::call`.</sub>
 
+### <a id="force-effects-force-jump"></a>Force Jump Effect
+
+Makes a creature leap toward its target along a ballistic arc, stopping
+1.2 m short of it.
+
+<a id="force-effects-force-jump-stop-m"></a>**Landing Clearance** = **1.2 m** · `force_effects.force_jump.stop_m`
+
+Minimum horizontal distance (1.2 m) kept in front of the destination object when a scripted `EffectForceJump` pulls a character toward it.
+
+<sub>Source: Original gameplay tuning for High-Level Force Powers Force Pull. Code: `sim::world::harm`.</sub>
+
+<a id="force-effects-force-jump-speed-mps"></a>**Leap Speed** = **18 m/s** · `force_effects.force_jump.speed_mps`
+
+Horizontal travel speed (18 m/s) used to size the ballistic arc of `EffectForceJump`.
+
+<sub>Source: Original gameplay tuning for High-Level Force Powers Force Pull. Code: `sim::world::harm`.</sub>
+
+<a id="force-effects-force-jump-min-s"></a>**Minimum Flight Time** = **0.25 s** · `force_effects.force_jump.min_s`
+
+Shortest arc duration (0.25 s) used by `EffectForceJump`.
+
+<sub>Source: Original gameplay tuning. Code: `sim::world::harm`.</sub>
+
+<a id="force-effects-force-jump-max-s"></a>**Maximum Flight Time** = **0.85 s** · `force_effects.force_jump.max_s`
+
+Longest arc duration (0.85 s) used by `EffectForceJump`.
+
+<sub>Source: Original gameplay tuning. Code: `sim::world::harm`.</sub>
+
+<a id="force-effects-force-jump-min-lift-mps"></a>**Minimum Upward Lift** = **4.5 m/s** · `force_effects.force_jump.min_lift_mps`
+
+Minimum vertical launch velocity (4.5 m/s) applied by `EffectForceJump` so pulled targets lift clear of the floor.
+
+<sub>Source: Original gameplay tuning. Code: `sim::world::harm`.</sub>
+
 ## <a id="forms"></a>Lightsaber Forms and Force Forms
 
 A Jedi learns lightsaber Forms and Force Forms from his or her class at
@@ -6676,247 +7061,225 @@ current target is the enemy that the character is attacking.
 
 ### <a id="forms-shii-cho"></a>Shii-Cho (Form I)
 
-Shii-Cho is the Determination Form. A character using Shii-Cho gains
-+1 to attack. The character also gains
+Grants +1 to hit and
 +3 Defense against every attacker except
-its current target.
+your current target.
 
 <a id="forms-shii-cho-to-hit"></a>**Shii-Cho Attack Bonus** = **1** · `forms.shii_cho.to_hit`
 
-A character using Shii-Cho gains +1 to attack.
+Grants +1 to hit.
 
 <sub>Source: TSL's executable. Code: `sim::combat::forms::to_hit`.</sub>
 
 <a id="forms-shii-cho-defence-others"></a>**Shii-Cho Defense** = **3** · `forms.shii_cho.defence_others`
 
-A character using Shii-Cho gains +3 Defense against every attacker except its current target.
+Grants +3 Defense against attackers other than your current target.
 
 <sub>Source: TSL's executable. Code: `sim::combat::forms::defence`.</sub>
 
 ### <a id="forms-makashi"></a>Makashi (Form II)
 
-Makashi is the Contention Form. A character using Makashi gains
-+3 to attack against an enemy who wields a
-lightsaber. Every weapon hit by the character deals
-+3 damage. The character suffers a
--5 penalty to blaster bolt deflection.
+Grants +3 to hit against lightsaber
+wielders and +3 weapon damage, at a
+-5 penalty to blaster deflection.
 
 <a id="forms-makashi-to-hit-saber"></a>**Makashi Attack Bonus** = **3** · `forms.makashi.to_hit_saber`
 
-A character using Makashi gains +3 to attack against an enemy who wields a lightsaber.
+Grants +3 to hit against lightsaber wielders.
 
 <sub>Source: TSL's executable. Code: `sim::combat::forms::to_hit`.</sub>
 
 <a id="forms-makashi-damage"></a>**Makashi Damage** = **3 HP** · `forms.makashi.damage`
 
-Every weapon hit by a character using Makashi deals +3 damage.
+Adds +3 damage to every weapon hit.
 
 <sub>Source: TSL's executable. Code: `sim::combat::forms::weapon`.</sub>
 
 <a id="forms-makashi-deflection"></a>**Makashi Bolt Deflection** = **-5** · `forms.makashi.deflection`
 
-A character using Makashi suffers a -5 penalty to blaster bolt deflection.
+Inflicts -5 to blaster bolt deflection.
 
 <sub>Source: TSL's executable. Code: `sim::combat::forms::deflection`.</sub>
 
 ### <a id="forms-soresu"></a>Soresu (Form III)
 
-Soresu is the Resilience Form. A character using Soresu gains
-+2 Defense against its current target. The
-character also gains +4 to blaster bolt
-deflection. The critical threat range of the character's weapons shrinks by
-1.
-
-The critical threat range is the set of attack rolls that can score a
-critical hit. Soresu never shrinks it below a natural 20.
+Grants +2 Defense against your current
+target and +4 to blaster deflection. Shrinks
+your critical threat range by 1 (never below a
+natural 20).
 
 <a id="forms-soresu-defence-target"></a>**Soresu Defense** = **2** · `forms.soresu.defence_target`
 
-A character using Soresu gains +2 Defense against its current target.
+Grants +2 Defense against your current target.
 
 <sub>Source: TSL's executable. Code: `sim::combat::forms::defence`.</sub>
 
 <a id="forms-soresu-threat"></a>**Soresu Threat Range** = **1** · `forms.soresu.threat`
 
-The critical threat range of a character using Soresu shrinks by 1.
+Shrinks critical threat range by 1.
 
 <sub>Source: TSL's executable. Code: `sim::combat::forms::weapon`.</sub>
 
 <a id="forms-soresu-deflection"></a>**Soresu Bolt Deflection** = **4** · `forms.soresu.deflection`
 
-A character using Soresu gains +4 to blaster bolt deflection.
+Grants +4 to blaster bolt deflection.
 
 <sub>Source: TSL's executable. Code: `sim::combat::forms::deflection`.</sub>
 
 ### <a id="forms-ataru"></a>Ataru (Form IV)
 
-Ataru is the Aggression Form. A character using Ataru gains
-+3 Defense against its current target. The
-character suffers a -2 penalty to Defense
-against every other attacker. The character also suffers a
--4 penalty to blaster bolt deflection. The
-critical threat range of the character's weapons grows by
-1.
-
-Ataru never makes every attack roll a critical threat.
+Grants +3 Defense against your current
+target and +1 to critical threat range, at
+-2 Defense against other attackers and
+-4 to blaster deflection.
 
 <a id="forms-ataru-defence-target"></a>**Ataru Defense** = **3** · `forms.ataru.defence_target`
 
-A character using Ataru gains +3 Defense against its current target.
+Grants +3 Defense against your current target.
 
 <sub>Source: TSL's executable. Code: `sim::combat::forms::defence`.</sub>
 
 <a id="forms-ataru-defence-others"></a>**Ataru Defense Penalty** = **-2** · `forms.ataru.defence_others`
 
-A character using Ataru suffers a -2 penalty to Defense against every attacker except its current target.
+Inflicts -2 Defense against attackers other than your current target.
 
 <sub>Source: TSL's executable. Code: `sim::combat::forms::defence`.</sub>
 
 <a id="forms-ataru-threat"></a>**Ataru Threat Range** = **1** · `forms.ataru.threat`
 
-The critical threat range of a character using Ataru grows by 1.
+Widens critical threat range by 1.
 
 <sub>Source: TSL's executable. Code: `sim::combat::forms::weapon`.</sub>
 
 <a id="forms-ataru-deflection"></a>**Ataru Bolt Deflection** = **-4** · `forms.ataru.deflection`
 
-A character using Ataru suffers a -4 penalty to blaster bolt deflection.
+Inflicts -4 to blaster bolt deflection.
 
 <sub>Source: TSL's executable. Code: `sim::combat::forms::deflection`.</sub>
 
 ### <a id="forms-shien"></a>Shien (Form V)
 
-Shien is the Perseverance Form. A character using Shien gains
-+2 to attack and +2 to
-blaster bolt deflection. The character suffers a
--5 penalty to Defense against its current
-target. The critical multiplier of the character's weapons rises by
-1.
+Grants +2 to hit, +2 to
+blaster deflection, and +1 to critical
+multiplier, at -5 Defense against your
+current target.
 
 <a id="forms-shien-to-hit"></a>**Shien Attack Bonus** = **2** · `forms.shien.to_hit`
 
-A character using Shien gains +2 to attack.
+Grants +2 to hit.
 
 <sub>Source: TSL's executable. Code: `sim::combat::forms::to_hit`.</sub>
 
 <a id="forms-shien-defence-target"></a>**Shien Defense Penalty** = **-5** · `forms.shien.defence_target`
 
-A character using Shien suffers a -5 penalty to Defense against its current target.
+Inflicts -5 Defense against your current target.
 
 <sub>Source: TSL's executable. Code: `sim::combat::forms::defence`.</sub>
 
 <a id="forms-shien-crit-mult"></a>**Shien Critical Multiplier** = **×1** · `forms.shien.crit_mult`
 
-The critical multiplier of a character using Shien rises by 1. A critical hit by the character then deals that many more times the normal damage.
+Raises critical hit multiplier by +1.
 
 <sub>Source: TSL's executable. Code: `sim::combat::forms::weapon`.</sub>
 
 <a id="forms-shien-deflection"></a>**Shien Bolt Deflection** = **2** · `forms.shien.deflection`
 
-A character using Shien gains +2 to blaster bolt deflection.
+Grants +2 to blaster bolt deflection.
 
 <sub>Source: TSL's executable. Code: `sim::combat::forms::deflection`.</sub>
 
 ### <a id="forms-niman"></a>Niman (Form VI)
 
-Niman is the Moderation Form. A character using Niman gains
-+1 to attack, +1 Defense
-against every attacker and +1 to blaster bolt
-deflection. In combat, the character's Force points regenerate at
-0.3 times the rate at which they regenerate out of
+Grants +1 to hit, +1
+Defense, +1 to blaster deflection, and
+0.3× out-of-combat Force regeneration while in
 combat.
 
 <a id="forms-niman-to-hit"></a>**Niman Attack Bonus** = **1** · `forms.niman.to_hit`
 
-A character using Niman gains +1 to attack.
+Grants +1 to hit.
 
 <sub>Source: TSL's executable. Code: `sim::combat::forms::to_hit`.</sub>
 
 <a id="forms-niman-defence"></a>**Niman Defense** = **1** · `forms.niman.defence`
 
-A character using Niman gains +1 Defense against every attacker.
+Grants +1 Defense.
 
 <sub>Source: TSL's executable. Code: `sim::combat::forms::defence`.</sub>
 
 <a id="forms-niman-deflection"></a>**Niman Bolt Deflection** = **1** · `forms.niman.deflection`
 
-A character using Niman gains +1 to blaster bolt deflection.
+Grants +1 to blaster bolt deflection.
 
 <sub>Source: TSL's executable. Code: `sim::combat::forms::deflection`.</sub>
 
 <a id="forms-niman-fp-base"></a>**Niman Force Regeneration** = **×0.3** · `forms.niman.fp_base`
 
-In combat, the Force points of a character using Niman regenerate at 0.3 times the rate at which they regenerate out of combat.
+In combat, Force points regenerate at 0.3× your out-of-combat rate.
 
 <sub>Source: TSL's executable (`HandleFPRegeneration`). Code: `sim::combat::forms::fp_base`.</sub>
 
 ### <a id="forms-juyo"></a>Juyo (Form VII)
 
-Juyo is the Ferocity Form. A character using Juyo makes
-1 extra attack each round. The character gains
-+4 to the roll that confirms a critical hit. The
-character suffers a -2 penalty to Defense
-against its current target, and a -4 penalty
-to Defense against every other attacker.
+Grants +1 extra main-hand attack per round
+and +4 to critical confirmation rolls, at
+-2 Defense against your current target and
+-4 against other attackers.
 
 <a id="forms-juyo-defence-target"></a>**Juyo Defense Penalty against the Target** = **-2** · `forms.juyo.defence_target`
 
-A character using Juyo suffers a -2 penalty to Defense against its current target.
+Inflicts -2 Defense against your current target.
 
 <sub>Source: TSL's executable. Code: `sim::combat::forms::defence`.</sub>
 
 <a id="forms-juyo-defence-others"></a>**Juyo Defense Penalty** = **-4** · `forms.juyo.defence_others`
 
-A character using Juyo suffers a -4 penalty to Defense against every attacker except its current target.
+Inflicts -4 Defense against attackers other than your current target.
 
 <sub>Source: TSL's executable. Code: `sim::combat::forms::defence`.</sub>
 
 <a id="forms-juyo-confirm"></a>**Juyo Critical Hit Bonus** = **4** · `forms.juyo.confirm`
 
-A character using Juyo gains +4 to the roll that confirms a critical hit.
+Grants +4 to critical confirmation rolls.
 
 <sub>Source: TSL's executable. Code: `sim::combat::forms::confirm`.</sub>
 
 <a id="forms-juyo-extra-attacks"></a>**Juyo Extra Attack** = **1** · `forms.juyo.extra_attacks`
 
-A character using Juyo makes 1 extra attack each round with the weapon in the main hand.
+Adds +1 extra main-hand attack per round.
 
-In kjk, a character attacks whenever the player swings, not once per round.
-Instead of an extra swing, each extra attack per round adds the damage of
-one more attack to every weapon hit the character makes.
+In kjk, each extra attack per round adds one extra attack's damage to every weapon hit.
 
 <sub>Source: TSL's executable. Code: `sim::combat::forms::extra_attacks`.</sub>
 
 ### <a id="forms-focus"></a>Force Focus (Force Form I)
 
-A character using Force Focus regenerates Force points faster, both in and out of combat. The Form adds 0.5 to the regeneration rate.
+Adds +0.5 to your Force regeneration rate (in and out of combat).
 
 <a id="forms-focus-fp-bonus"></a>**Force Focus Regeneration** = **0.5** · `forms.focus.fp_bonus`
 
-Force Focus adds 0.5 to the rate at which the character's Force points regenerate.
+Adds +0.5 to Force regeneration.
 
 <sub>Source: TSL's executable (`HandleFPRegeneration`). Code: `sim::combat::forms::fp_bonus`.</sub>
 
 ### <a id="forms-affinity"></a>Force Affinity (Force Form III)
 
-In combat, the Force points of a character using Force Affinity regenerate at 0.6 times the rate at which they regenerate out of combat.
+In combat, Force points regenerate at 0.6× your out-of-combat rate.
 
 <a id="forms-affinity-fp-base"></a>**Force Affinity Regeneration** = **×0.6** · `forms.affinity.fp_base`
 
-In combat, the Force points of a character using Force Affinity regenerate at 0.6 times the rate at which they regenerate out of combat.
+In combat, Force points regenerate at 0.6× your out-of-combat rate.
 
 <sub>Source: TSL's executable (`HandleFPRegeneration`). Code: `sim::combat::forms::fp_base`.</sub>
 
 ### <a id="forms-costs"></a>Force Potency and Force Mastery (Force Forms II and IV)
 
-A character using Force Potency or Force Mastery spends
-1.2 times the normal Force points on every Force
-power, rounded down. Each Force power decides for itself how much stronger
-it becomes under these Forms.
+Multiplies Force power costs by 1.2× (rounded
+down) while boosting your Force powers.
 
 <a id="forms-costs-multiplier"></a>**Potency and Mastery Cost** = **×1.2** · `forms.costs.multiplier`
 
-A character using Force Potency or Force Mastery spends 1.2 times the normal Force points on every Force power.
+Multiplies Force power costs by 1.2×.
 
 <sub>Source: TSL's executable (`CSWSpell::GetAdjustedForcePoints`). Code: `sim::combat::forms::cost`.</sub>
 
@@ -7123,6 +7486,12 @@ least **3** · most **10**
 A creature hostile to the party has between 3 and 10 Aggression. Changes to its Aggression never take it outside these limits.
 
 <sub>Source: JA: a Jedi NPC's aggression. Code: `sim::combat::pace::Pace::aggression`.</sub>
+
+<a id="ai-blades-aggression-boss-least"></a>**Boss Minimum Aggression** = **6** · `ai.blades.aggression.boss_least`
+
+Under the Advanced rules, a hostile Boss has at least 6 Aggression, so it keeps pressing into melee reach instead of hanging back.
+
+<sub>Source: the owner's playtest review, 2026-11-30. Code: `sim::combat::pace::Pace::aggression`.</sub>
 
 <a id="ai-blades-aggression-ally"></a>**Party Member Aggression** = **1 / 7** · `ai.blades.aggression.ally`
 
@@ -7391,6 +7760,14 @@ A creature that wants to reverse its direction first stops moving along that lin
 
 <sub>Source: JA: a Jedi NPC's direction changes. Code: `sim::combat::pace::Pace::hold`.</sub>
 
+<a id="ai-blades-holds-boss-still-ms"></a>**Boss Pause Before Reversing** = **0.4 seconds / 0.8 seconds** (`400 / 800 ms`) · `ai.blades.holds.boss_still_ms`
+
+least **0.4 seconds** · most **0.8 seconds**
+
+Under the Advanced rules, a Boss that wants to reverse its direction pauses for 0.4 seconds to 0.8 seconds.
+
+<sub>Source: the owner's playtest review, 2026-11-30. Code: `sim::combat::pace::Pace::hold`.</sub>
+
 <a id="ai-blades-holds-again-ms"></a>**Repeat Delay** = **1 second / 2 seconds** (`1000 / 2000 ms`) · `ai.blades.holds.again_ms`
 
 least **1 second** · most **2 seconds**
@@ -7563,8 +7940,7 @@ keeps firing.
 Every few seconds, the creature checks that it can still see its target. If
 it cannot, it runs to a spot with a view of the target and waits a moment
 there before it fires again. It never backs away from an enemy with a melee
-weapon. In a cutscene, and in a fight between creatures outside the party,
-it stands its ground.
+weapon. In a cutscene, it stands its ground.
 
 #### <a id="ai-gunners-aim"></a>Accuracy
 
@@ -7770,11 +8146,11 @@ Under the Advanced rules, a creature within 3 meters of a target walks instead o
 
 <sub>Source: the owner's call of 13 November 2026, docs/superpowers/specs/2026-11-13-advanced-enemy-pacing-design.md section 2. Code: `sim::combat::pace::WALK_WITHIN`.</sub>
 
-<a id="ai-duelling-backing-ms"></a>**Backing Away Before Chasing** = **1.5 seconds** (`1500 ms`) · `ai.duelling.backing_ms`
+<a id="ai-duelling-backing-ms"></a>**Backing Away Before Chasing** = **0.6 seconds** (`600 ms`) · `ai.duelling.backing_ms`
 
-Under the Advanced rules, a creature whose target has moved away from it for more than 1.5 seconds runs after the target, even when it is within 3 meters. It walks again as soon as the target is within reach of its weapon.
+Under the Advanced rules, a creature whose target has moved away from it for more than 0.6 seconds runs after the target, even when it is within 3 meters. It walks again as soon as the target is within reach of its weapon.
 
-<sub>Source: the owner's call of 13 November 2026, docs/superpowers/specs/2026-11-13-advanced-enemy-pacing-design.md section 2. Code: `sim::combat::pace::walks`.</sub>
+<sub>Source: the owner's playtest review, 2026-11-30. Code: `sim::combat::pace::walks`.</sub>
 
 <a id="ai-duelling-receding-speed"></a>**Backing Away Speed** = **0.1 meters per second** (`4 units/s`) · `ai.duelling.receding_speed`
 
@@ -7880,13 +8256,13 @@ Under the Advanced rules, a creature charges a target with a ranged weapon only 
 
 <sub>Source: the owner's call of 13 November 2026, docs/superpowers/specs/2026-11-13-advanced-enemy-pacing-design.md section 5. Code: `sim::combat::pace::may_charge`.</sub>
 
-<a id="ai-duelling-charge-again-ms"></a>**Wait Between Charges** = **8 seconds / 15 seconds** (`8000 / 15000 ms`) · `ai.duelling.charge.again_ms`
+<a id="ai-duelling-charge-again-ms"></a>**Wait Between Charges** = **4 seconds / 8 seconds** (`4000 / 8000 ms`) · `ai.duelling.charge.again_ms`
 
-least **8 seconds** · most **15 seconds**
+least **4 seconds** · most **8 seconds**
 
-Under the Advanced rules, a creature that has charged does not charge again for 8 seconds to 15 seconds.
+Under the Advanced rules, a creature that has charged does not charge again for 4 seconds to 8 seconds.
 
-<sub>Source: the owner's call of 13 November 2026, docs/superpowers/specs/2026-11-13-advanced-enemy-pacing-design.md section 5. Code: `sim::combat::pace::Pace::end_charge`.</sub>
+<sub>Source: the owner's playtest review, 2026-11-30. Code: `sim::combat::pace::Pace::end_charge`.</sub>
 
 <a id="ai-duelling-charge-give-up-ms"></a>**Charge Given Up** = **3 seconds** (`3000 ms`) · `ai.duelling.charge.give_up_ms`
 
@@ -7916,10 +8292,12 @@ A bolt counts as headed at a creature when it is moving toward the creature and 
 
 Under the Advanced rules, a creature uses the Force powers its script chooses
 only between exchanges. It waits until no swing of its own is playing and its
-target is outside the reach of its weapon. It then starts at most one power in
-a wait that its tier sets. Grenades, medpacs and feats are not delayed. A
-creature that knows Force Push also starts one itself to break a block that
-its target has held for a long time, and a Boss starts one before it charges.
+target is outside the reach of its weapon (or, for a chooser-picked power, when
+no swing of its own is playing and either it is a Boss or its target is not
+swinging). It then starts at most one power in a wait that its tier sets.
+Grenades, medpacs and feats are not delayed. A creature that knows Force Push
+also starts one itself to break a block that its target has held for a long
+time, and a Boss starts one before it charges.
 
 <a id="ai-duelling-powers-wait-ms"></a>**Wait Between Force Powers** = **6 seconds / 10 seconds** (`6000 / 10000 ms`) · `ai.duelling.powers.wait_ms`
 
@@ -7958,9 +8336,15 @@ Under the Advanced rules, a creature that presses a tired target chains up to 2 
 
 <a id="ai-duelling-tiers-chain-plain"></a>**Swings in a Plain Chain** = **2 swings** · `ai.duelling.tiers.chain_plain`
 
-Under the Advanced rules, a creature that does not press a tired target chains at most 2 swings, or its tier's number if that is lower.
+Under the Advanced rules, an Ordinary or Skilled creature that does not press a tired target chains at most 2 swings, or its tier's number if that is lower.
 
 <sub>Source: Claude's call, 14 November 2026: the spec lets a creature chain more swings only against a tired target, up to its tier's limit. Code: `sim::combat::pace::chain_limit`.</sub>
+
+<a id="ai-duelling-tiers-boss-chain-plain"></a>**Boss Swings in a Plain Chain** = **3 swings** · `ai.duelling.tiers.boss_chain_plain`
+
+Under the Advanced rules, a Boss that does not press a tired target chains up to 3 swings.
+
+<sub>Source: the owner's playtest review, 2026-11-30. Code: `sim::combat::pace::chain_limit`.</sub>
 
 ##### <a id="ai-duelling-tiers-rest-ms"></a>Rest Between Attacks
 
@@ -7984,13 +8368,13 @@ A Skilled creature rests for 1 second to 2 seconds between attacks.
 
 <sub>Source: the owner's call of 13 November 2026, docs/superpowers/specs/2026-11-13-advanced-enemy-pacing-design.md section 7. Code: `sim::combat::pace::rest_ms`.</sub>
 
-<a id="ai-duelling-tiers-rest-ms-boss"></a>**Rest of a Boss** = **0.5 seconds / 1.5 seconds** (`500 / 1500 ms`) · `ai.duelling.tiers.rest_ms.boss`
+<a id="ai-duelling-tiers-rest-ms-boss"></a>**Rest of a Boss** = **0.25 seconds / 0.75 seconds** (`250 / 750 ms`) · `ai.duelling.tiers.rest_ms.boss`
 
-least **0.5 seconds** · most **1.5 seconds**
+least **0.25 seconds** · most **0.75 seconds**
 
-A Boss rests for 0.5 seconds to 1.5 seconds between attacks.
+A Boss rests for 0.25 seconds to 0.75 seconds between attacks.
 
-<sub>Source: the owner's call of 13 November 2026, docs/superpowers/specs/2026-11-13-advanced-enemy-pacing-design.md section 7. Code: `sim::combat::pace::rest_ms`.</sub>
+<sub>Source: the owner's playtest review, 2026-11-30. Code: `sim::combat::pace::rest_ms`.</sub>
 
 ##### <a id="ai-duelling-tiers-guard-delay-ms"></a>Guard Delay
 
@@ -8112,6 +8496,494 @@ A creature that hides looks again at its target every 1 second to see whether th
 A creature that switched to its ranged weapon switches back to its melee weapon when its target has been within reach for 2 seconds.
 
 <sub>Source: the owner's call of 13 November 2026, docs/superpowers/specs/2026-11-13-advanced-enemy-pacing-design.md section 10. Code: `sim::combat::pace::Pace::swaps_back`.</sub>
+
+### <a id="ai-choices"></a>Choosing Powers and Items
+
+A companion chooses its own Force powers and grenades in a fight. Every
+other creature that fights chooses its own Force powers, items and grenades
+in the same way. A character scores each power, item and grenade it can use
+from 0 to 1. The score depends on what the character sees of its target, its
+allies and the fight. The character uses the choice with the best score when
+that score is at least 0.5. After each use the
+character waits before it uses another. Its tier sets how long it waits.
+
+<a id="ai-choices-threshold"></a>**Score Needed to Use a Choice** = **0.5** · `ai.choices.threshold`
+
+A character uses a Force power, an item or a grenade of its own choice only when the choice scores at least 0.5 out of 1.
+
+<sub>Source: the designer's call of 18 November 2026, docs/superpowers/specs/2026-11-18-combat-ai-choices-design.md section The chooser. Code: `sim::combat::choose::choose`.</sub>
+
+<a id="ai-choices-tie"></a>**Scores That Tie** = **0.1** · `ai.choices.tie`
+
+Two choices whose scores differ by at most 0.1 count as equally good. The character then picks one of them at random, so that it does not always use the same one.
+
+<sub>Source: the designer's call of 18 November 2026, docs/superpowers/specs/2026-11-18-combat-ai-choices-design.md section The chooser. Code: `sim::combat::choose::choose`.</sub>
+
+#### <a id="ai-choices-wait-ms"></a>Wait After a Choice
+
+A character that has used a Force power, an item or a grenade of its own
+choice waits before it uses another. The wait is a time between a least and a
+most number that its tier sets.
+
+<a id="ai-choices-wait-ms-ordinary"></a>**Wait of an Ordinary Creature** = **8 seconds / 12 seconds** (`8000 / 12000 ms`) · `ai.choices.wait_ms.ordinary`
+
+least **8 seconds** · most **12 seconds**
+
+An Ordinary creature waits 8 seconds to 12 seconds after a choice before it makes another.
+
+<sub>Source: the designer's call of 18 November 2026, docs/superpowers/specs/2026-11-18-combat-ai-choices-design.md section Waits. Code: `sim::combat::choose::wait_ms`.</sub>
+
+<a id="ai-choices-wait-ms-skilled"></a>**Wait of a Skilled Creature** = **5 seconds / 8 seconds** (`5000 / 8000 ms`) · `ai.choices.wait_ms.skilled`
+
+least **5 seconds** · most **8 seconds**
+
+A Skilled creature waits 5 seconds to 8 seconds after a choice before it makes another.
+
+<sub>Source: the designer's call of 18 November 2026, docs/superpowers/specs/2026-11-18-combat-ai-choices-design.md section Waits. Code: `sim::combat::choose::wait_ms`.</sub>
+
+<a id="ai-choices-wait-ms-boss"></a>**Wait of a Boss** = **3 seconds / 5 seconds** (`3000 / 5000 ms`) · `ai.choices.wait_ms.boss`
+
+least **3 seconds** · most **5 seconds**
+
+A Boss waits 3 seconds to 5 seconds after a choice before it makes another.
+
+<sub>Source: the designer's call of 18 November 2026, docs/superpowers/specs/2026-11-18-combat-ai-choices-design.md section Waits. Code: `sim::combat::choose::wait_ms`.</sub>
+
+<a id="ai-choices-cluster-targets"></a>**Targets for a Blast** = **2 count** · `ai.choices.cluster_targets`
+
+A character throws a grenade or uses a Force power that hits an area only when at least 2 enemies stand inside the blast and none of its allies do.
+
+<sub>Source: the designer's call of 18 November 2026, docs/superpowers/specs/2026-11-18-combat-ai-choices-design.md section The chooser. Code: `sim::combat::choose::score`.</sub>
+
+<a id="ai-choices-heal-below"></a>**Health That Calls for a Heal** = **0.5** · `ai.choices.heal_below`
+
+A character uses a healing power or a medpac only when it or one of its allies has less than 0.5 times its maximum hit points left.
+
+The lower that character's hit points are, the higher the heal scores. Drain Life and Death Field also score at least as high as a self-heal when the caster is below this fraction of hit points.
+
+<sub>Source: the designer's call of 18 November 2026, docs/superpowers/specs/2026-11-18-combat-ai-choices-design.md section The chooser. Code: `sim::combat::choose::score`.</sub>
+
+#### <a id="ai-choices-scores"></a>Scores by Kind and Situation
+
+Each non-heal choice that passes its checks scores between 0.5
+and 1 so tactical plays outrank fallback attacks while equal situations tie
+within 0.1 and stay varied.
+
+<a id="ai-choices-scores-cluster-large"></a>**Large Cluster Score** = **0.96** · `ai.choices.scores.cluster_large`
+
+A grenade or area Force power hitting more than 2 enemies scores 0.96.
+
+<sub>Source: combat AI review of 27 November 2026. Code: `sim::combat::choose::score`.</sub>
+
+<a id="ai-choices-scores-cluster"></a>**Cluster Score** = **0.84** · `ai.choices.scores.cluster`
+
+A grenade or area Force power hitting 2 enemies scores 0.84.
+
+<sub>Source: combat AI review of 27 November 2026. Code: `sim::combat::choose::score`.</sub>
+
+<a id="ai-choices-scores-disable"></a>**Disable Score** = **0.6** · `ai.choices.scores.disable`
+
+A disabling power on a standing target scores 0.6.
+
+<sub>Source: the owner's playtest review, 2026-11-30. Code: `sim::combat::choose::score`.</sub>
+
+<a id="ai-choices-scores-counter-buff"></a>**Counter Buff Score** = **0.8** · `ai.choices.scores.counter_buff`
+
+A buff that answers a specific threat in the fight scores 0.8.
+
+<sub>Source: combat AI review of 27 November 2026. Code: `sim::combat::choose::score`.</sub>
+
+<a id="ai-choices-scores-stagger-damage"></a>**Staggered Target Damage Score** = **0.78** · `ai.choices.scores.stagger_damage`
+
+A damage power used on a staggered target scores 0.78.
+
+<sub>Source: combat AI review of 27 November 2026. Code: `sim::combat::choose::score`.</sub>
+
+<a id="ai-choices-scores-far-damage"></a>**Out-of-Reach Damage Score** = **0.78** · `ai.choices.scores.far_damage`
+
+A damage power or Force Pull used on an out-of-reach target scores 0.78.
+
+<sub>Source: the owner's playtest review, 2026-11-30. Code: `sim::combat::choose::score`.</sub>
+
+<a id="ai-choices-scores-melee-damage"></a>**In-Reach Damage Score** = **0.52** · `ai.choices.scores.melee_damage`
+
+A damage or area-damage Force power used on a single non-staggered target within weapon reach scores 0.52.
+
+<sub>Source: combat AI 1v1 balance review of 28 November 2026. Code: `sim::combat::choose::score`.</sub>
+
+<a id="ai-choices-scores-plain-buff"></a>**Plain Buff Score** = **0.65** · `ai.choices.scores.plain_buff`
+
+A generic buff, stim or energy shield with no special threat reason scores 0.65.
+
+<sub>Source: combat AI review of 27 November 2026. Code: `sim::combat::choose::score`.</sub>
+
+<a id="ai-choices-opening-ms"></a>**Opening of a Fight** = **15 seconds** (`15000 ms`) · `ai.choices.opening_ms`
+
+A plain buff, a stim or an energy shield is used only in the first 15 seconds of a fight when not already running. Tactical buffs that answer an enemy's damage, Force powers or melee fighting may be used at any time while their reason holds. An intense-fight buff is kept up one at a time (`ai.choices.reasons.intense`).
+
+<sub>Source: the designer's call of 18 November 2026, updated 27 November 2026. Code: `sim::combat::choose::score`.</sub>
+
+<a id="ai-choices-keep-items"></a>**Items a Companion Keeps** = **2 count** · `ai.choices.keep_items`
+
+A companion never uses the last 2 items of a kind in the party's inventory. Each kind of grenade is counted on its own.
+
+<sub>Source: the designer's call of 18 November 2026, docs/superpowers/specs/2026-11-18-combat-ai-choices-design.md section Companions and the shared inventory. Code: `sim::combat::choose::may_spend`.</sub>
+
+#### <a id="ai-choices-side-wait-ms"></a>Wait for an Ally's Use
+
+The uses of a character's own choice come in five kinds: a grenade, a Force
+power that hits an area, a power that disables, a heal and a buff. A
+character uses a kind only when no ally it can see used the same kind within
+that kind's wait. Companions and enemies both keep these waits.
+
+<a id="ai-choices-side-wait-ms-grenade"></a>**Wait After an Ally's Grenade** = **10 seconds** (`10000 ms`) · `ai.choices.side_wait_ms.grenade`
+
+A character throws a grenade only when no ally it can see has thrown one in the last 10 seconds.
+
+<sub>Source: docs/superpowers/specs/2026-11-18-combat-ai-choices-design.md section Waits, and the designer's call of 19 November 2026. Code: `sim::combat::choose::side_wait_ms`.</sub>
+
+<a id="ai-choices-side-wait-ms-area"></a>**Wait After an Ally's Area Power** = **8 seconds** (`8000 ms`) · `ai.choices.side_wait_ms.area`
+
+A character uses a Force power that hits an area only when no ally it can see has used one in the last 8 seconds.
+
+<sub>Source: the designer's call of 19 November 2026. Code: `sim::combat::choose::side_wait_ms`.</sub>
+
+<a id="ai-choices-side-wait-ms-disable"></a>**Wait After an Ally's Disabling Power** = **10 seconds** (`10000 ms`) · `ai.choices.side_wait_ms.disable`
+
+A character uses a power that disables only when no ally it can see has used one in the last 10 seconds.
+
+<sub>Source: the owner's playtest review, 2026-11-30. Code: `sim::combat::choose::side_wait_ms`.</sub>
+
+<a id="ai-choices-side-wait-ms-heal"></a>**Wait After an Ally's Heal** = **4 seconds** (`4000 ms`) · `ai.choices.side_wait_ms.heal`
+
+A character uses a healing power or a medpac only when no ally it can see has used one in the last 4 seconds.
+
+<sub>Source: the designer's call of 19 November 2026. Code: `sim::combat::choose::side_wait_ms`.</sub>
+
+<a id="ai-choices-side-wait-ms-buff"></a>**Wait After an Ally's Shared Buff** = **3 seconds** (`3000 ms`) · `ai.choices.side_wait_ms.buff`
+
+A character uses a shared intense-fight buff such as Force Valor, Battle Meditation or Inspire Followers only when no ally it can see has used one in the last 3 seconds. Personal buffs, stims and energy shields do not wait on allies.
+
+<sub>Source: the designer's call of 19 November 2026, updated 27 November 2026. Code: `sim::combat::choose::side_wait_ms`.</sub>
+
+<a id="ai-choices-intense-strength-share"></a>**Enemy Strength for an Intense Fight** = **×1** · `ai.choices.intense_strength_share`
+
+A companion throws grenades only in an intense fight. A fight is intense when the enemies' strength is at least 1 times the party's strength.
+
+A side's strength is the sum of each living character's level multiplied by the part of its hit points it has left. A Boss counts 2 times.
+
+<sub>Source: the designer's call of 18 November 2026, docs/superpowers/specs/2026-11-18-combat-ai-choices-design.md section Companions and the shared inventory. Code: `sim::combat::choose::intense_now`.</sub>
+
+<a id="ai-choices-intense-boss-factor"></a>**Strength of a Boss** = **×2** · `ai.choices.intense_boss_factor`
+
+A Boss counts 2 times its level and hit points when the game decides whether a fight is intense.
+
+<sub>Source: the designer's call of 18 November 2026, docs/superpowers/specs/2026-11-18-combat-ai-choices-design.md section Companions and the shared inventory. Code: `sim::combat::choose::intense_now`.</sub>
+
+<a id="ai-choices-intense-hostiles"></a>**Enemies for an Intense Fight** = **4 count** · `ai.choices.intense_hostiles`
+
+A fight is intense when at least 4 enemies are alive in it.
+
+<sub>Source: the designer's call of 18 November 2026, docs/superpowers/specs/2026-11-18-combat-ai-choices-design.md section Companions and the shared inventory. Code: `sim::combat::choose::intense_now`.</sub>
+
+<a id="ai-choices-intense-hurt-below"></a>**Party Health for an Intense Fight** = **0.4** · `ai.choices.intense_hurt_below`
+
+A fight is intense when a member of the party has less than 0.4 times its maximum hit points left.
+
+<sub>Source: the designer's call of 18 November 2026, docs/superpowers/specs/2026-11-18-combat-ai-choices-design.md section Companions and the shared inventory. Code: `sim::combat::choose::intense_now`.</sub>
+
+<a id="ai-choices-intense-hold-ms"></a>**Intense Fight Lasts** = **10 seconds** (`10000 ms`) · `ai.choices.intense_hold_ms`
+
+A fight stays intense for 10 seconds after the last reason for it has ended.
+
+<sub>Source: the designer's call of 18 November 2026, docs/superpowers/specs/2026-11-18-combat-ai-choices-design.md section Companions and the shared inventory. Code: `sim::world::minds::think`.</sub>
+
+<a id="ai-choices-rage-above"></a>**Health for Rage** = **0.5** · `ai.choices.rage_above`
+
+A character uses Rage only while it has at least 0.5 times its maximum hit points left.
+
+<sub>Source: the old rule minds.powers.rage_above of the chooser this one replaces, restored with the same value. Code: `sim::combat::choose::wise_for`.</sub>
+
+#### <a id="ai-choices-kinds"></a>Kinds of Powers and Items
+
+Each Force power, grenade and item that a character can use in a fight is one
+of five kinds. A disable stuns, holds, knocks down or slows its target. A
+damage power hurts one target. An area power or grenade hurts every enemy in a
+blast. A heal restores hit points. A buff strengthens the character or its
+allies. The lists below name every row of KOTOR 1's and KOTOR 2's own
+`spells.2da` that has a kind. A row of the games' own that the engine names
+and that is not in these lists is never chosen. A row from a mod that is not
+in these lists is scored by the talent category in its `spells.2da` row.
+
+KOTOR 1's rows are KOTOR 2's first rows, label for label. A Force power that
+KOTOR 2 lends to KOTOR 1 keeps its KOTOR 2 row. Rows that a character never
+chooses in a fight are left out. These are the powers used only in
+conversation (Affect Mind, Dominate Mind), the stealth powers and items, Force
+Sight, the powers that are always in effect (Force Deflection, Force
+Redirection, Precognition, Battle Precognition), Breath Control, the
+antidote, the saber forms, the creatures' special abilities and the story's
+own items.
+
+<a id="ai-choices-kinds-disable"></a>**Disables** = **7 / 9 / 12 / 16 / 19 / 23 / 26 / 27 / 29 / 30 / 31 / 38 / 44 / 45 / 46 / 47 / 48 / 50 / 92 / 93 / 116 / 117 / 122 / 123 / 124 / 125 / 144 / 145 / 146 / 147 / 148 / 149 / 181 / 182 / 184 / 197 / 198 / 200 / 201 / 244 / 245 / 251 / 252 / 269 / 281** · `ai.choices.kinds.disable`
+
+FORCE_POWER_AFFLICTION **7** · FORCE_POWER_CHOKE **9** · FORCE_POWER_DROID_DISABLE **12** · FORCE_POWER_FEAR **16** · FORCE_POWER_FORCE_BREACH **19** · FORCE_POWER_FORCE_PUSH **23** · FORCE_POWER_FORCE_WAVE **26** · FORCE_POWER_FORCE_WHIRLWIND **27** · FORCE_POWER_STASIS **29** · FORCE_POWER_HORROR **30** · FORCE_POWER_INSANITY **31** · FORCE_POWER_PLAGUE **38** · FORCE_POWER_MASS_STASIS **44** · FORCE_POWER_SLOW **45** · FORCE_POWER_STUN **46** · FORCE_POWER_DROID_STUN **47** · FORCE_POWER_SUPRESS_FORCE **48** · FORCE_POWER_WOUND **50** · ITEM_ABILITY_GRENADE_ADHESIVE **92** · ITEM_ABILITY_GRENADE_CRYOBAN **93** · DROID_ITEM_STUN_RAY_1 **116** · DROID_ITEM_STUN_RAY_2 **117** · DROID_ITEM_CARBONITE_PROJECTOR_1 **122** · DROID_ITEM_CARBONITE_PROJECTOR_2 **123** · DROID_ITEM_GRAVITY_GENERATOR_1 **124** · DROID_ITEM_GRAVITY_GENERATOR_2 **125** · FORCE_POWER_CRUSH_OPPOSITION_I **144** · FORCE_POWER_CRUSH_OPPOSITION_II **145** · FORCE_POWER_CRUSH_OPPOSITION_III **146** · FORCE_POWER_CRUSH_OPPOSITION_IV **147** · FORCE_POWER_CRUSH_OPPOSITION_V **148** · FORCE_POWER_CRUSH_OPPOSITION_VI **149** · FORCE_POWER_MIND_TRICK **181** · FORCE_POWER_BEAST_TRICK **182** · FORCE_POWER_BEAST_CONFUSION **184** · ITEM_ABILITY_DART_PARALYSIS **197** · ITEM_ABILITY_DART_TRANQUILIZER **198** · FORCE_POWER_CONFUSION **200** · FORCE_POWER_DROID_TRICK **201** · DROID_ITEM_CARBONITE_PROJECTOR_3 **244** · DROID_ITEM_CARBONITE_PROJECTOR_4 **245** · ITEM_ABILITY_GRENADE_LAUNCHED_ADHESIVE **251** · ITEM_ABILITY_GRENADE_LAUNCHED_CRYOBAN **252** · FORCE_POWER_DROID_CONFUSION **269** · DROID_ITEM_MULTI_SPECTRAL_EMITTER **281**
+
+These Force powers, grenades, darts and droid weapons stun, hold, knock down, slow or weaken their target. A character uses one only on a target that is not already stunned, knocked down or slowed. Their rows in `spells.2da` are 7 / 9 / 12 / 16 / 19 / 23 / 26 / 27 / 29 / 30 / 31 / 38 / 44 / 45 / 46 / 47 / 48 / 50 / 92 / 93 / 116 / 117 / 122 / 123 / 124 / 125 / 144 / 145 / 146 / 147 / 148 / 149 / 181 / 182 / 184 / 197 / 198 / 200 / 201 / 244 / 245 / 251 / 252 / 269 / 281.
+
+<sub>Source: the designer's call of 18 November 2026, docs/superpowers/specs/2026-11-18-combat-ai-choices-design.md section The chooser. Code: `sim::combat::spells::kind_of_row`.</sub>
+
+<a id="ai-choices-kinds-damage"></a>**Damage Powers** = **4 / 15 / 32 / 35 / 43 / 49 / 118 / 119 / 153 / 177 / 195 / 196 / 199 / 274 / 275 / 276 / 278** · `ai.choices.kinds.damage`
+
+FORCE_POWER_LIGHT_SABER_THROW_ADVANCED **4** · FORCE_POWER_DRAIN_LIFE **15** · FORCE_POWER_KILL **32** · FORCE_POWER_LIGHTNING **35** · FORCE_POWER_SHOCK **43** · FORCE_POWER_LIGHT_SABER_THROW **49** · DROID_ITEM_SHIELD_DISRUPTOR_1 **118** · DROID_ITEM_SHIELD_DISRUPTOR_2 **119** · FORCE_POWER_DRAIN_FORCE **153** · FORCE_POWER_FORCE_CRUSH **177** · ITEM_ABILITY_DART_POISON **195** · ITEM_ABILITY_DART_KYBER **196** · ITEM_ABILITY_DART_LAWN **199** · DROID_ITEM_ION_BLAST_I **274** · DROID_ITEM_ION_BLAST_II **275** · DROID_ITEM_ION_BLAST_III **276** · DROID_ITEM_CHARGE_ARM **278**
+
+These Force powers, darts and droid weapons hurt one target. A character uses one when its target is outside the reach of its weapon, or is staggered. Their rows in `spells.2da` are 4 / 15 / 32 / 35 / 43 / 49 / 118 / 119 / 153 / 177 / 195 / 196 / 199 / 274 / 275 / 276 / 278.
+
+<sub>Source: the designer's call of 18 November 2026, docs/superpowers/specs/2026-11-18-combat-ai-choices-design.md section The chooser. Code: `sim::combat::spells::kind_of_row`.</sub>
+
+<a id="ai-choices-kinds-area-damage"></a>**Area Damage** = **11 / 13 / 25 / 87 / 88 / 89 / 90 / 91 / 94 / 95 / 120 / 121 / 154 / 155 / 159 / 160 / 161 / 185 / 186 / 187 / 188 / 189 / 190 / 191 / 192 / 193 / 194 / 246 / 247 / 248 / 249 / 250 / 253 / 254 / 255 / 256 / 277 / 279 / 280** · `ai.choices.kinds.area_damage`
+
+FORCE_POWER_DEATH_FIELD **11** · FORCE_POWER_DROID_DESTROY **13** · FORCE_POWER_FORCE_STORM **25** · ITEM_ABILITY_GRENADE_FRAGMENTATION **87** · ITEM_ABILITY_GRENADE_STUN **88** · ITEM_ABILITY_GRENADE_THERMAL_DETONATOR **89** · ITEM_ABILITY_GRENADE_POISON **90** · ITEM_ABILITY_GRENADE_SONIC **91** · ITEM_ABILITY_GRENADE_FIRE **94** · ITEM_ABILITY_GRENADE_ION **95** · DROID_ITEM_FLAME_THROWER_1 **120** · DROID_ITEM_FLAME_THROWER_2 **121** · FORCE_POWER_IMPROVED_DRAIN_FORCE **154** · FORCE_POWER_MASTER_DRAIN_FORCE **155** · FORCE_POWER_FORCE_SCREAM **159** · FORCE_POWER_IMPROVED_FORCE_SCREAM **160** · FORCE_POWER_MASTER_FORCE_SCREAM **161** · ITEM_ABILITY_ROCKET_EXPLOSIVE **185** · ITEM_ABILITY_GRENADE_SONIC_2 **186** · ITEM_ABILITY_GRENADE_SONIC_3 **187** · DROID_ITEM_FLAME_THROWER_3 **188** · DROID_ITEM_FLAME_THROWER_4 **189** · ITEM_ABILITY_ROCKET_PIERCING **190** · ITEM_ABILITY_ROCKET_POISON **191** · ITEM_ABILITY_ROCKET_ION **192** · ITEM_ABILITY_ROCKET_PLASMA **193** · ITEM_ABILITY_ROCKET_CONCUSSION **194** · ITEM_ABILITY_GRENADE_LAUNCHED_FRAGMENTATION **246** · ITEM_ABILITY_GRENADE_LAUNCHED_STUN **247** · ITEM_ABILITY_GRENADE_LAUNCHED_THERMAL_DETONATOR **248** · ITEM_ABILITY_GRENADE_LAUNCHED_POISON **249** · ITEM_ABILITY_GRENADE_LAUNCHED_SONIC **250** · ITEM_ABILITY_GRENADE_LAUNCHED_FIRE **253** · ITEM_ABILITY_GRENADE_LAUNCHED_ION **254** · ITEM_ABILITY_GRENADE_LAUNCHED_SONIC_2 **255** · ITEM_ABILITY_GRENADE_LAUNCHED_SONIC_3 **256** · DROID_ITEM_PLASMA_THROWER **277** · DROID_ITEM_TOXIN_EMITTER **279** · DROID_ITEM_BIO_ASSAULT_SPRAY **280**
+
+These Force powers, grenades, rockets and droid weapons hurt enemies in an area. Grenades require at least 2 enemies inside the blast with no allies inside. Area Force powers have no friendly fire, so they hit clusters without checking for allies and also work on a single out-of-reach or staggered target. Their rows in `spells.2da` are 11 / 13 / 25 / 87 / 88 / 89 / 90 / 91 / 94 / 95 / 120 / 121 / 154 / 155 / 159 / 160 / 161 / 185 / 186 / 187 / 188 / 189 / 190 / 191 / 192 / 193 / 194 / 246 / 247 / 248 / 249 / 250 / 253 / 254 / 255 / 256 / 277 / 279 / 280.
+
+<sub>Source: the designer's call of 18 November 2026, docs/superpowers/specs/2026-11-18-combat-ai-choices-design.md section The chooser. Code: `sim::combat::spells::kind_of_row`.</sub>
+
+<a id="ai-choices-kinds-heal"></a>**Heals** = **10 / 28 / 64 / 65 / 66 / 84 / 127 / 128 / 129 / 134 / 173 / 174 / 175** · `ai.choices.kinds.heal`
+
+FORCE_POWER_CURE **10** · FORCE_POWER_HEAL **28** · ITEM_ABILITY_MED_PACK **64** · ITEM_ABILITY_ADVANCED_MED_PACK **65** · ITEM_ABILITY_LIFE_SUPPORT_KIT **66** · ITEM_ABILITY_DROID_REPAIR_KIT **84** · ITEM_ABILITY_DROID_REPAIR_KIT_ADV **127** · ITEM_ABILITY_DROID_CONSTRUCTION_KIT **128** · ITEM_ABILITY_RECOVERY_STIM **129** · FORCE_POWER_MASTER_HEAL **134** · FORCE_POWER_REVITALIZE **173** · FORCE_POWER_IMPROVED_REVITALIZE **174** · FORCE_POWER_MASTER_REVITALIZE **175**
+
+These Force powers, medpacs, repair kits and stims restore hit points. A character uses one when it or an ally has less than 0.5 times its maximum hit points left. Their rows in `spells.2da` are 10 / 28 / 64 / 65 / 66 / 84 / 127 / 128 / 129 / 134 / 173 / 174 / 175.
+
+<sub>Source: the designer's call of 18 November 2026, docs/superpowers/specs/2026-11-18-combat-ai-choices-design.md section The chooser. Code: `sim::combat::spells::kind_of_row`.</sub>
+
+<a id="ai-choices-kinds-buff"></a>**Buffs** = **8 / 17 / 18 / 20 / 22 / 24 / 33 / 34 / 36 / 37 / 40 / 41 / 42 / 69 / 70 / 71 / 72 / 73 / 74 / 75 / 76 / 77 / 99 / 100 / 101 / 102 / 103 / 104 / 105 / 106 / 107 / 110 / 111 / 112 / 113 / 114 / 115 / 132 / 133 / 135 / 136 / 137 / 138 / 139 / 140 / 141 / 142 / 143 / 150 / 151 / 152 / 164 / 165 / 166 / 167 / 168 / 169 / 170 / 171 / 172 / 180 / 257 / 271 / 272 / 273** · `ai.choices.kinds.buff`
+
+FORCE_POWER_SPEED_BURST **8** · FORCE_POWER_FORCE_ARMOR **17** · FORCE_POWER_FORCE_AURA **18** · FORCE_POWER_FORCE_IMMUNITY **20** · FORCE_POWER_FORCE_VALOR **22** · FORCE_POWER_FORCE_SHIELD **24** · FORCE_POWER_KNIGHT_VALOR **33** · FORCE_POWER_KNIGHT_SPEED **34** · FORCE_POWER_MASTER_VALOR **36** · FORCE_POWER_SPEED_MASTERY **37** · FORCE_POWER_RESIST_ENERGY_2 **40** · FORCE_POWER_RESIST_FORCE **41** · FORCE_POWER_RESIST_ENERGY_1 **42** · ITEM_ABILITY_ADRENAL_SHOT_STRENGTH **69** · ITEM_ABILITY_ADRENAL_SHOT_ALACRITY **70** · ITEM_ABILITY_ADRENAL_SHOT_STAMINA **71** · ITEM_ABILITY_HYPER_ADRENAL_SHOT_STRENGTH **72** · ITEM_ABILITY_HYPER_ADRENAL_SHOT_ALACRITY **73** · ITEM_ABILITY_HYPER_ADRENAL_SHOT_STAMINA **74** · ITEM_ABILITY_COMBAT_SHOT_1 **75** · ITEM_ABILITY_COMBAT_SHOT_2 **76** · ITEM_ABILITY_COMBAT_SHOT_3 **77** · ITEM_ABILITY_ENERGY_SHIELD **99** · ITEM_ABILITY_SITH_ENERGY_SHIELD **100** · ITEM_ABILITY_ARKANIAN_ENERGY_SHIELD **101** · ITEM_ABILITY_ECHANI_SHIELD **102** · ITEM_ABILITY_MANDLORIAN_MELEE_SHIELD **103** · ITEM_ABILITY_MANDLORIAN_POWER_SHIELD **104** · ITEM_ABILITY_ECHANI_DUELING_SHIELD **105** · ITEM_ABILITY_YUSANIS_DUELING_SHIELD **106** · ITEM_ABILITY_VERPINE_ENERGY_SHIELD **107** · DROID_ITEM_ENERGY_SHIELD_1 **110** · DROID_ITEM_ENERGY_SHIELD_2 **111** · DROID_ITEM_ENERGY_SHIELD_3 **112** · DROID_ITEM_HAZARD_SHIELD_1 **113** · DROID_ITEM_HAZARD_SHIELD_2 **114** · DROID_ITEM_HAZARD_SHIELD_3 **115** · ITEM_ABILITY_HEAT_SHIELD **132** · FORCE_POWER_MASTER_ENERGY_RESISTANCE **133** · FORCE_POWER_FORCE_BARRIER **135** · FORCE_POWER_IMPROVED_FORCE_BARRIER **136** · FORCE_POWER_MASTER_FORCE_BARRIER **137** · FORCE_POWER_BATTLE_MEDITATION_PC **138** · FORCE_POWER_IMPROVED_BATTLE_MEDITATION_PC **139** · FORCE_POWER_MASTER_BATTLE_MEDITATION_PC **140** · FORCE_POWER_BAT_MED_ENEMY **141** · FORCE_POWER_IMP_BAT_MED_ENEMY **142** · FORCE_POWER_MAS_BAT_MED_ENEMY **143** · FORCE_POWER_FORCE_BODY **150** · FORCE_POWER_IMPROVED_FORCE_BODY **151** · FORCE_POWER_MASTER_FORCE_BODY **152** · FORCE_POWER_FURY **164** · FORCE_POWER_IMPROVED_FURY **165** · FORCE_POWER_MASTER_FURY **166** · FORCE_POWER_INSPIRE_FOLLOWERS_I **167** · FORCE_POWER_INSPIRE_FOLLOWERS_II **168** · FORCE_POWER_INSPIRE_FOLLOWERS_III **169** · FORCE_POWER_INSPIRE_FOLLOWERS_IV **170** · FORCE_POWER_INSPIRE_FOLLOWERS_V **171** · FORCE_POWER_INSPIRE_FOLLOWERS_VI **172** · FORCE_POWER_FORCE_ENLIGHTENMENT **180** · ITEM_ABILITY_DREXL_SHIELD **257** · WOOKIEE_RAGE_I **271** · WOOKIEE_RAGE_II **272** · WOOKIEE_RAGE_III **273**
+
+These Force powers, stims and shields strengthen the character or its allies. A character uses one only when its reason fits the fight (`ai.choices.reasons`). A buff whose reason is an intense fight may also be used after the opening while the fight is intense, when no other buff of that reason runs on the character. Every other buff is used only in the first 15 seconds of a fight. Their rows in `spells.2da` are 8 / 17 / 18 / 20 / 22 / 24 / 33 / 34 / 36 / 37 / 40 / 41 / 42 / 69 / 70 / 71 / 72 / 73 / 74 / 75 / 76 / 77 / 99 / 100 / 101 / 102 / 103 / 104 / 105 / 106 / 107 / 110 / 111 / 112 / 113 / 114 / 115 / 132 / 133 / 135 / 136 / 137 / 138 / 139 / 140 / 141 / 142 / 143 / 150 / 151 / 152 / 164 / 165 / 166 / 167 / 168 / 169 / 170 / 171 / 172 / 180 / 257 / 271 / 272 / 273.
+
+<sub>Source: the designer's call of 18 November 2026, docs/superpowers/specs/2026-11-18-combat-ai-choices-design.md section The chooser. Code: `sim::combat::spells::kind_of_row`.</sub>
+
+<a id="ai-choices-kinds-droids-only"></a>**Only Against Droids** = **12 / 13 / 47 / 84 / 95 / 127 / 128 / 192 / 201 / 254 / 269 / 274 / 275 / 276** · `ai.choices.kinds.droids_only`
+
+FORCE_POWER_DROID_DISABLE **12** · FORCE_POWER_DROID_DESTROY **13** · FORCE_POWER_DROID_STUN **47** · ITEM_ABILITY_DROID_REPAIR_KIT **84** · ITEM_ABILITY_GRENADE_ION **95** · ITEM_ABILITY_DROID_REPAIR_KIT_ADV **127** · ITEM_ABILITY_DROID_CONSTRUCTION_KIT **128** · ITEM_ABILITY_ROCKET_ION **192** · FORCE_POWER_DROID_TRICK **201** · ITEM_ABILITY_GRENADE_LAUNCHED_ION **254** · FORCE_POWER_DROID_CONFUSION **269** · DROID_ITEM_ION_BLAST_I **274** · DROID_ITEM_ION_BLAST_II **275** · DROID_ITEM_ION_BLAST_III **276**
+
+These rows work only on droids. A character uses one of these Force powers, grenades, rockets or droid weapons only against droids. A character uses one of these repair kits only on a droid ally. Their rows in `spells.2da` are 12 / 13 / 47 / 84 / 95 / 127 / 128 / 192 / 201 / 254 / 269 / 274 / 275 / 276.
+
+<sub>Source: the designer's call of 18 November 2026, docs/superpowers/specs/2026-11-18-combat-ai-choices-design.md section The chooser. Code: `sim::combat::spells::kind_of_row`.</sub>
+
+<a id="ai-choices-kinds-never"></a>**Never Chosen** = **156 / 157 / 158 / 178 / 179 / 183 / 270** · `ai.choices.kinds.never`
+
+FORCE_POWER_FORCE_CAMOUFLAGE **156** · FORCE_POWER_IMPROVED_FORCE_CAMOUFLAGE **157** · FORCE_POWER_MASTER_FORCE_CAMOUFLAGE **158** · FORCE_POWER_PRECOGNITION **178** · FORCE_POWER_BATTLE_PRECOGNITION **179** · XXXFORCE_POWER_IMPROVED_BEAST_CONTROL **183** · FORCE_POWER_BREATH_CONTROL **270**
+
+A character never chooses these rows of KOTOR 2's own `spells.2da` in a fight. Force Camouflage and its higher ranks are stealth powers. Force Precognition and Battle Precognition are always in effect. Breath Control is a utility power. Row 183 is a row the game does not use. Their rows are 156 / 157 / 158 / 178 / 179 / 183 / 270.
+
+<sub>Source: the coordinator's ruling of 19 November 2026 on the kinds of the games' own rows. Code: `sim::combat::choose::kind_of`.</sub>
+
+#### <a id="ai-choices-reasons"></a>Buffs That Fit the Fight
+
+Each buff power has one reason. A character uses the buff
+only while its reason is true. The lists below name the rows of each reason.
+A buff in no list, such as Force Aura, a stim, a shield or a buff from a mod,
+is always fit. A buff is also never used while its effect, or the effect of a
+higher rank of the same power, already runs on the character.
+
+The hostiles a reason looks at are the living hostiles in the party's fight.
+These are the hostiles that aim at a member of the party, and the hostiles a
+member of the party aims at. A character outside the party also counts the
+hostiles that aim at it and the one it aims at. Force Aura, Force Shield and
+Force Armor raise the character's Defense and saving throws, and they lessen
+the damage of every weapon hit, so they fit every fight. Force Enlightenment
+casts several buffs at once and fits every fight too.
+
+<a id="ai-choices-reasons-energy"></a>**Buffs Against Energy** = **40 / 42 / 133** · `ai.choices.reasons.energy`
+
+FORCE_POWER_RESIST_ENERGY_2 **40** · FORCE_POWER_RESIST_ENERGY_1 **42** · FORCE_POWER_MASTER_ENERGY_RESISTANCE **133**
+
+Energy Resistance resists energy, electrical, sonic, fire and cold damage. A character uses it only when a hostile in the fight holds a weapon that deals one of these damage types, or knows a lightning power. The damage that a property of the weapon adds counts too. Blasters and lightsabers both deal energy damage. Its rows in `spells.2da` are 40 / 42 / 133.
+
+<sub>Source: the owner's call of 19 November 2026, and the damage types in both games' impact script k_sp1_generic for these rows. Code: `sim::combat::choose::fits`.</sub>
+
+<a id="ai-choices-reasons-physical"></a>**Buffs Against Physical Damage** = **135 / 136 / 137** · `ai.choices.reasons.physical`
+
+FORCE_POWER_FORCE_BARRIER **135** · FORCE_POWER_IMPROVED_FORCE_BARRIER **136** · FORCE_POWER_MASTER_FORCE_BARRIER **137**
+
+Force Barrier resists bludgeoning, piercing and slashing damage. A character uses it only when a hostile in the fight is a beast, or holds a weapon that deals one of these damage types. A vibroblade and empty hands count, and a lightsaber does not. Its rows in `spells.2da` are 135 / 136 / 137.
+
+<sub>Source: the owner's call of 19 November 2026, and the damage types in KOTOR 2's impact script k_sp1_generic for these rows. Code: `sim::combat::choose::fits`.</sub>
+
+<a id="ai-choices-reasons-force-users"></a>**Buffs Against Force Powers** = **20 / 41** · `ai.choices.reasons.force_users`
+
+FORCE_POWER_FORCE_IMMUNITY **20** · FORCE_POWER_RESIST_FORCE **41**
+
+Force Resistance and Force Immunity guard against Force powers. A character uses one only when a hostile in the fight knows a Force power that it uses on its foes, which is a disable, a damage power or an area power (`ai.choices.kinds`). Their rows in `spells.2da` are 20 / 41.
+
+<sub>Source: the owner's call of 19 November 2026. Code: `sim::combat::choose::fits`.</sub>
+
+<a id="ai-choices-reasons-intense"></a>**Buffs for an Intense Fight** = **22 / 33 / 36 / 138 / 139 / 140 / 141 / 142 / 143 / 150 / 151 / 152 / 167 / 168 / 169 / 170 / 171 / 172** · `ai.choices.reasons.intense`
+
+FORCE_POWER_FORCE_VALOR **22** · FORCE_POWER_KNIGHT_VALOR **33** · FORCE_POWER_MASTER_VALOR **36** · FORCE_POWER_BATTLE_MEDITATION_PC **138** · FORCE_POWER_IMPROVED_BATTLE_MEDITATION_PC **139** · FORCE_POWER_MASTER_BATTLE_MEDITATION_PC **140** · FORCE_POWER_BAT_MED_ENEMY **141** · FORCE_POWER_IMP_BAT_MED_ENEMY **142** · FORCE_POWER_MAS_BAT_MED_ENEMY **143** · FORCE_POWER_FORCE_BODY **150** · FORCE_POWER_IMPROVED_FORCE_BODY **151** · FORCE_POWER_MASTER_FORCE_BODY **152** · FORCE_POWER_INSPIRE_FOLLOWERS_I **167** · FORCE_POWER_INSPIRE_FOLLOWERS_II **168** · FORCE_POWER_INSPIRE_FOLLOWERS_III **169** · FORCE_POWER_INSPIRE_FOLLOWERS_IV **170** · FORCE_POWER_INSPIRE_FOLLOWERS_V **171** · FORCE_POWER_INSPIRE_FOLLOWERS_VI **172**
+
+Force Valor, Battle Meditation, Force Body and Inspire Followers are used only while the fight is intense for the party (`ai.choices.intense_hostiles` and the rules after it). A character uses one only while no buff of this list runs on it, so it keeps one of them up at a time. Their rows in `spells.2da` are 22 / 33 / 36 / 138 / 139 / 140 / 141 / 142 / 143 / 150 / 151 / 152 / 167 / 168 / 169 / 170 / 171 / 172.
+
+<sub>Source: the owner's call of 19 November 2026. Code: `sim::combat::choose::fits`.</sub>
+
+<a id="ai-choices-reasons-blade"></a>**Buffs for a Blade** = **8 / 34 / 37 / 164 / 165 / 166 / 271 / 272 / 273** · `ai.choices.reasons.blade`
+
+FORCE_POWER_SPEED_BURST **8** · FORCE_POWER_KNIGHT_SPEED **34** · FORCE_POWER_SPEED_MASTERY **37** · FORCE_POWER_FURY **164** · FORCE_POWER_IMPROVED_FURY **165** · FORCE_POWER_MASTER_FURY **166** · WOOKIEE_RAGE_I **271** · WOOKIEE_RAGE_II **272** · WOOKIEE_RAGE_III **273**
+
+Burst of Speed, Fury and Wookiee Rage are used only by a character that fights in melee itself. A character with a lightsaber, a sword, a vibroblade, a stun baton or empty hands fights in melee. A character with a gun does not. Their rows in `spells.2da` are 8 / 34 / 37 / 164 / 165 / 166 / 271 / 272 / 273.
+
+<sub>Source: the owner's call of 19 November 2026. Code: `sim::combat::choose::fits`.</sub>
+
+#### <a id="ai-choices-feats"></a>Choosing Feats
+
+A character that chooses its own Force powers also chooses its feat line in a
+fight. With a single blade the line is the saber style. Power Attack is the
+strong style, Critical Strike the medium style and Flurry the fast style. The
+character fights in the strong style against a target that blocks often, in
+the fast style against a tired or staggered target, and in the medium style
+otherwise. Two blades, a double-bladed weapon, fists and a stun baton take the
+feat line of the same three reasons. A gun takes Rapid Shot against a close
+target or one that charges at the character, Sniper Shot against a far target
+that stands still, and Power Blast against a target that does not block.
+When none of these reasons holds, a gun takes Power Blast, or else the first
+other line the character knows. A target blocks often when it holds its block or holds a lit lightsaber. A line
+that the player picked for a companion with the next-feat key stays until the
+player changes it.
+
+<a id="ai-choices-feats-hold-ms"></a>**Feat Line Kept** = **6 seconds** (`6000 ms`) · `ai.choices.feats.hold_ms`
+
+After a character changes its saber style or its feat line, it keeps the new one for at least 6 seconds.
+
+<sub>Source: the design of 18 November 2026, docs/superpowers/specs/2026-11-18-combat-ai-choices-design.md section Feats. Code: `sim::combat::choose::feat_kept`.</sub>
+
+<a id="ai-choices-feats-close-m"></a>**Close Target for Rapid Shot** = **5 m** · `ai.choices.feats.close_m`
+
+A gunner takes Rapid Shot against a target within 5 meters.
+
+<sub>Source: the builder's call of 20 November 2026. Code: `sim::combat::choose::feat_reason`.</sub>
+
+<a id="ai-choices-feats-far-m"></a>**Far Target for Sniper Shot** = **15 m** · `ai.choices.feats.far_m`
+
+A gunner takes Sniper Shot against a target that stands still at least 15 meters away.
+
+<sub>Source: the builder's call of 20 November 2026. Code: `sim::combat::choose::feat_reason`.</sub>
+
+#### <a id="ai-choices-specials"></a>Special Saber Moves by Tier
+
+A Skilled fighter and a Boss start the special moves of their saber style
+themselves, such as a kata, a lunge or a leap. They do so under the Advanced
+rules and under the Jedi Academy rules. Under the Advanced rules a special
+move uses Stamina. Under the Jedi Academy rules it uses Force points, or the
+stamina of a fighter without the Force, as the player's special moves do. A
+fighter starts a special move only for a reason. Its target is stunned,
+knocked down or staggered, is tired, swings, holds its block and stands still,
+or stands still or comes at the fighter. Its chance then decides. A
+fighter that holds a melee weapon that is not a lightsaber is Skilled when it
+knows the second or third rank of Power Attack, Critical Strike or Flurry, or
+when its tag is in the list `data/duel_skilled.txt`. A companion is always
+Skilled.
+
+<a id="ai-choices-specials-skilled-one-in"></a>**Special Move Chance of a Skilled Fighter** = **10 times** · `ai.choices.specials.skilled_one_in`
+
+A Skilled fighter that is about to attack starts a special move of its saber style instead one time in 10, when it can pay for it. A Boss does so one time in 4.
+
+<sub>Source: the design of 18 November 2026, docs/superpowers/specs/2026-11-18-combat-ai-choices-design.md section Special saber moves. Code: `sim::combat::pace::special_one_in`.</sub>
+
+<a id="ai-choices-specials-companion-boss-level"></a>**Companion Level for the Boss Chance** = **15 level** · `ai.choices.specials.companion_boss_level`
+
+A companion of level 15 or higher starts special moves at a Boss's chance, and waits after a choice of a power or an item as long as a Boss does. It keeps the Skilled tier for every other rule.
+
+<sub>Source: the design of 18 November 2026, docs/superpowers/specs/2026-11-18-combat-ai-choices-design.md section Special saber moves. Code: `sim::combat::pace::veteran`.</sub>
+
+<a id="ai-choices-specials-leaving-m-s"></a>**Target Leaving or Circling** = **1.5 m/s** · `ai.choices.specials.leaving_m_s`
+
+A fighter starts no special move at a target that moves away from it, or sideways around it, faster than 1.5 meters a second. The speed is the target's average over the last 0.5 seconds, so a target that only jitters does not count.
+
+<sub>Source: the owner's call of 21 November 2026: skilled enemies must not get stuck in special moves while the player runs away or circles them. Code: `sim::combat::pace::special_reason`.</sub>
+
+<a id="ai-choices-specials-still-m-s"></a>**Target Standing Still** = **0.5 m/s** · `ai.choices.specials.still_m_s`
+
+A target that moves slower than 0.5 meters a second, on average over the last 0.5 seconds, stands still.
+
+<sub>Source: the builder's call of 21 November 2026. Code: `sim::combat::pace::special_reason`.</sub>
+
+<a id="ai-choices-specials-drift-ms"></a>**Target Speed Window** = **0.5 seconds** (`500 ms`) · `ai.choices.specials.drift_ms`
+
+A fighter judges how fast its target moves away from it and around it as an average over about 0.5 seconds. Each look the fighter takes moves the average toward what it sees by its share of that time.
+
+<sub>Source: the builder's call of 21 November 2026. Code: `sim::combat::pace::Pace::note_drift`.</sub>
+
+<a id="ai-choices-specials-length-ms"></a>**Length of Each Special Move** = **0.8 seconds / 4.1 seconds / 2 seconds / 1.5 seconds / 2.8 seconds / 2.3 seconds** (`800 / 4050 / 2000 / 1500 / 2800 / 2300 ms`) · `ai.choices.specials.length_ms`
+
+lunge **0.8 seconds** · kata **4.1 seconds** · flip_slash **2 seconds** · leap **1.5 seconds** · jump_attack **2.8 seconds** · spin **2.3 seconds**
+
+How long each special move that a fighter starts itself plays, from Jedi Academy's animation of it: the lunge 0.8 seconds, the longest kata (the two-weapon one) 4.1 seconds, the flip attack 2 seconds, the strong style's leap 1.5 seconds, the longest jump attack (the staff's) 2.8 seconds and the longest spin (the staff's) 2.3 seconds.
+
+The other katas take 2.45 to 4.0 seconds, the two-weapon jump attack 2.1 seconds and the two-weapon spin 2.05 seconds.
+
+<sub>Source: Jedi Academy's models/players/_humanoid/animation.cfg, frames and frame rate of each move's animation. Code: `sim::combat::pace::Special::long_for`.</sub>
+
+<a id="ai-choices-specials-dual-jump-attack-ms"></a>**Length of Two-Weapon Jump Attack** = **2.1 seconds** (`2100 ms`) · `ai.choices.specials.dual_jump_attack_ms`
+
+The two-weapon style's jump attack plays for 2.1 seconds, so it counts as a short move rather than a long move.
+
+<sub>Source: Jedi Academy's models/players/_humanoid/animation.cfg, DUAL_JUMPATTACK. Code: `sim::combat::pace::Special::long_for`.</sub>
+
+<a id="ai-choices-specials-long-from-ms"></a>**Long Special Move** = **2.4 seconds** (`2400 ms`) · `ai.choices.specials.long_from_ms`
+
+A special move that plays for 2.4 seconds or longer is a long move. The katas and the jump attacks are long. A fighter starts a long move only at a target that is stunned or knocked down, or that is tired and stands still. Against any other target it starts a short move.
+
+<sub>Source: the owner's call of 21 November 2026: fewer long katas. Code: `sim::combat::pace::Special::long`.</sub>
+
+<a id="ai-choices-specials-skip-log-ms"></a>**Skipped Special Moves in the Log** = **3 seconds** (`3000 ms`) · `ai.choices.specials.skip_log_ms`
+
+With the choice log on, a fighter that skips a special move because its target leaves or circles it writes a line about it at most once in 3 seconds. This changes nothing in the fight.
+
+<sub>Source: the builder's call of 21 November 2026. Code: `sim::combat::pace::Pace::begin_special`.</sub>
+
+<a id="ai-choices-specials-miss-wait-ms"></a>**Wait After a Missed Special Move** = **15 seconds** (`15000 ms`) · `ai.choices.specials.miss_wait_ms`
+
+A fighter whose special move ends without having hit its target starts no special move for 15 seconds.
+
+<sub>Source: the owner's call of 21 November 2026, relayed by the coordinator. Code: `sim::combat::pace::Pace::note_special_end`.</sub>
+
+#### <a id="ai-choices-escapes"></a>Rolls and Cartwheels Out of Danger
+
+A Skilled fighter and a Boss roll or cartwheel to one side to get out of
+danger. They do so when a grenade lands near them, when their target winds up
+a kata or a spin within reach, and, under the Advanced rules, when they start
+to back off because they are tired. A fighter cartwheels when its weapon is
+drawn and ready and it can pay for the cartwheel. A cartwheel is the jumping
+side attack of the saber styles and costs what the player's costs. Otherwise
+the fighter runs to the side and then crouches, as the player rolls. Its body
+rolls only when it runs fast enough, as the player's does, and a slower body
+only runs to the side. An escape is never counted as an attack.
+
+<a id="ai-choices-escapes-grenade-within-m"></a>**Grenade Near** = **4 m** · `ai.choices.escapes.grenade_within_m`
+
+A fighter escapes from a grenade that rests, or falls, within 4 meters of it.
+
+<sub>Source: the builder's call of 21 November 2026. Code: `sim::combat::pace::Pace::escape_reason`.</sub>
+
+<a id="ai-choices-escapes-wait-ms"></a>**Wait Between Escapes** = **5 seconds** (`5000 ms`) · `ai.choices.escapes.wait_ms`
+
+After an escape, a fighter starts no other escape for 5 seconds.
+
+<sub>Source: the builder's call of 21 November 2026. Code: `sim::combat::pace::Pace::end_escape`.</sub>
+
+<a id="ai-choices-escapes-give-up-ms"></a>**Escape Given Up** = **1 second** (`1000 ms`) · `ai.choices.escapes.give_up_ms`
+
+A fighter that has pressed the keys of an escape and has not started the roll or the cartwheel within 1 second lets go of the keys and fights on.
+
+<sub>Source: the builder's call of 21 November 2026: an escape the sim refuses must never leave the fighter standing still. Code: `sim::combat::pace::Pace::note_escape`.</sub>
+
+<a id="ai-choices-escapes-run-ms"></a>**Run Before a Roll** = **0.3 seconds** (`300 ms`) · `ai.choices.escapes.run_ms`
+
+A fighter that rolls out of danger first runs to the side for 0.3 seconds, and then crouches to roll, as a running player does. A body that starts to run from a stand is not yet fast enough to roll.
+
+<sub>Source: the builder's call of 21 November 2026. Code: `sim::combat::pace::Pace::escape_keys`.</sub>
 
 ## <a id="minds"></a>Perception and Tactics
 
@@ -8325,28 +9197,21 @@ the power's range. It uses at most one power each round. Choke, Force
 Lightning and Drain Life are held powers. A creature keeps a held power going
 for some time instead of using it in one instant.
 
-Where no scripts run, a creature chooses its powers for itself. It heals
-itself when hurt. It uses Choke, Force Lightning or Drain Life on an enemy
-within range. It pushes a nearby enemy away. It stuns an enemy that is not
-already stunned. It slows a living enemy. It cancels an enemy's active Force
-powers. It also uses a protective power on itself when that power is not
-already active.
+A companion, and every creature where no scripts run, chooses its own powers
+as the rules under Choosing Powers and Items say.
 
-After a creature uses a power, it waits 2.5 seconds plus a
-random extra time of up to 3 seconds before it uses
-another. After a creature lets go of a held power, it waits
-2 seconds plus a random extra time of up to
-3 seconds.
+After a creature uses a power its script chose, it waits
+2.5 seconds plus a random extra time of up to
+3 seconds before it uses another. After a creature lets
+go of a held power its script chose, it waits 2 seconds
+plus a random extra time of up to 3 seconds. After a
+power of its own choice, it waits as long as its tier says
+(8 seconds to 12 seconds for an
+Ordinary creature).
 
-<a id="minds-powers-grip-hold-ms"></a>**Choke Duration** = **1.5 seconds** (`1500 ms`) · `minds.powers.grip_hold_ms`
+<a id="minds-powers-scripted-grip-hold-ms"></a>**Choke Duration** = **6 seconds** (`6000 ms`) · `minds.powers.scripted_grip_hold_ms`
 
-Where no scripts run, a creature keeps Choke going for 1.5 seconds.
-
-<sub>Source: ours. Code: `sim::combat::ai::choose_power`.</sub>
-
-<a id="minds-powers-scripted-grip-hold-ms"></a>**Scripted Choke Duration** = **6 seconds** (`6000 ms`) · `minds.powers.scripted_grip_hold_ms`
-
-When a creature's script chooses Choke, the creature keeps it going for 6 seconds. This is the power's full duration.
+When a creature uses Choke, it keeps the power going for 6 seconds. This is the power's full duration.
 
 <sub>Source: K1's choke impact script. Code: `sim::combat::ai::power_cast`.</sub>
 
@@ -8354,53 +9219,11 @@ When a creature's script chooses Choke, the creature keeps it going for 6 second
 
 A creature keeps Force Lightning or Drain Life going for 1 second.
 
-<sub>Source: ours. Code: `sim::combat::ai::choose_power, sim::combat::ai::power_cast`.</sub>
-
-<a id="minds-powers-heal-below"></a>**Healing Threshold** = **40%** · `minds.powers.heal_below`
-
-Where no scripts run, a creature heals itself with the Force when it has less than 40% of its vitality points left.
-
-<sub>Source: ours. Code: `sim::combat::ai::choose_power`.</sub>
-
-<a id="minds-powers-lightning-chance"></a>**Lightning Chance** = **0.6** · `minds.powers.lightning_chance`
-
-Where no scripts run, a creature with an enemy in range has a chance of 0.6 to use Force Lightning each time it looks for enemies. A chance of 1 would mean every time.
-
-<sub>Source: ours. Code: `sim::combat::ai::choose_power`.</sub>
-
-<a id="minds-powers-push-within"></a>**Force Push Range** = **4.9 meters** (`192 units`) · `minds.powers.push_within`
-
-Where no scripts run, a creature uses Force Push on an enemy within 4.9 meters.
-
-<sub>Source: ours. Code: `sim::combat::ai::choose_power`.</sub>
-
-<a id="minds-powers-slow-chance"></a>**Slow Chance** = **0.4** · `minds.powers.slow_chance`
-
-Where no scripts run, a creature may use Slow, Affliction or Plague on a living enemy that is not already slowed. It has a chance of 0.4 to do so each time it looks for enemies. A chance of 1 would mean every time.
-
-<sub>Source: ours. Code: `sim::combat::ai::choose_power`.</sub>
-
-<a id="minds-powers-dispel-chance"></a>**Force Suppression Chance** = **0.5** · `minds.powers.dispel_chance`
-
-Where no scripts run, a creature may use Force Suppression or Force Breach on an enemy that has an active Force power the creature can cancel. It has a chance of 0.5 to do so each time it looks for enemies. A chance of 1 would mean every time.
-
-<sub>Source: ours. Code: `sim::combat::ai::choose_power`.</sub>
-
-<a id="minds-powers-buff-chance"></a>**Protective Power Chance** = **0.3** · `minds.powers.buff_chance`
-
-Where no scripts run, a creature may use a protective power on itself when that power is not already active. It has a chance of 0.3 to do so each time it looks for enemies. A chance of 1 would mean every time.
-
-<sub>Source: ours. Code: `sim::combat::ai::choose_power`.</sub>
-
-<a id="minds-powers-rage-above"></a>**Rage Threshold** = **50%** · `minds.powers.rage_above`
-
-A creature uses Rage only while it has at least 50% of its vitality points left.
-
-<sub>Source: ours. Code: `sim::combat::ai::choose_power`.</sub>
+<sub>Source: ours. Code: `sim::combat::ai::power_cast`.</sub>
 
 <a id="minds-powers-cast-wait-ms"></a>**Delay After a Power** = **2.5 seconds** (`2500 ms`) · `minds.powers.cast_wait_ms`
 
-After a creature uses a Force power, it waits at least 2.5 seconds before it uses another.
+After a creature uses a Force power its script chose, it waits at least 2.5 seconds before it uses another.
 
 <sub>Source: ours. Code: `sim::world::minds::cast_into`.</sub>
 
@@ -8424,37 +9247,17 @@ When a creature's script chooses a grenade, the creature throws it only once it 
 
 ### <a id="minds-items"></a>Items, Grenades and Special Attacks
 
-Where no scripts run, a creature that has no Force power ready uses its
-items. It uses a medpac when it is hurt. It uses an antidote kit when it is
-poisoned or has a lowered attribute. Otherwise it uses a stim that is not
-already active. It never uses an energy shield. Now and then it throws a
-grenade at a target within its throwing range. A creature with a ranged
+A companion chooses its own grenades, and every creature where no scripts
+run chooses its own medpacs, stims, shields and grenades, as the rules under
+Choosing Powers and Items say. Where no scripts run, a creature with a ranged
 weapon uses the special attack of one of its feats, such as Power Blast or
-Sniper Shot, whenever it can.
-
-<a id="minds-items-heal-below"></a>**Medpac Threshold** = **35%** · `minds.items.heal_below`
-
-Where no scripts run, a creature uses a medpac when it has less than 35% of its vitality points left. A droid uses a repair kit instead.
-
-<sub>Source: ours. Code: `sim::combat::ai::choose_item`.</sub>
-
-<a id="minds-items-grenade-nearest-m"></a>**Grenade Minimum Range** = **4 m** · `minds.items.grenade_nearest_m`
-
-Where no scripts run, a creature throws a grenade only at a target that is at least 4 meters away.
-
-<sub>Source: ours. Code: `sim::combat::ai::choose_grenade`.</sub>
+Sniper Shot, whenever it uses nothing else.
 
 <a id="minds-items-grenade-farthest-m"></a>**Grenade Maximum Range** = **12 m** · `minds.items.grenade_farthest_m`
 
 A creature throws a grenade only at a target within 12 meters. It always throws at full strength.
 
-<sub>Source: ours. Code: `sim::combat::ai::choose_grenade, sim::combat::ai::throw`.</sub>
-
-<a id="minds-items-grenade-chance"></a>**Grenade Chance** = **0.3** · `minds.items.grenade_chance`
-
-Where no scripts run, a creature with a grenade and a target in range has a chance of 0.3 to throw the grenade each time it looks for enemies. A chance of 1 would mean every time.
-
-<sub>Source: ours. Code: `sim::combat::ai::choose_grenade`.</sub>
+<sub>Source: ours. Code: `sim::combat::ai::throw`.</sub>
 
 <a id="minds-items-charge-past-ms"></a>**Held Past the Charge** = **0.01 seconds** (`10 ms`) · `minds.items.charge_past_ms`
 
@@ -8746,9 +9549,11 @@ can use that skill.
 To enter Stealth Mode, a character needs ranks in the Stealth skill and a
 stealth unit equipped. A character cannot enter Stealth Mode during combat.
 A character in Stealth Mode cannot run, unless the character knows Stealth
-Run. Stealth Mode ends when the
-character attacks, uses a Force power, throws a grenade, enters combat,
-removes the stealth unit or starts a conversation.
+Run. Stealth Mode ends when the character fires a shot, throws a grenade,
+swings a melee weapon or uses a Force power. Charging a Power Blast,
+steadying a Sniper Shot and charging a grenade throw do not end it. Stealth
+Mode also ends when the character enters combat, removes the stealth unit
+or starts a conversation.
 
 Disarming, recovering or setting a mine does not end Stealth Mode. Opening
 doors and using objects do not end it either. Party members under computer
@@ -8757,13 +9562,19 @@ control never enter Stealth Mode.
 Drawing a weapon does not end Stealth Mode. A lightsaber drawn in Stealth
 Mode stays unlit until the character attacks.
 
+A shot ends Stealth Mode on the moment it leaves the gun, and a grenade on
+the moment it leaves the hand. A Sniper Shot let go before it is steady
+fires nothing, so the character stays in Stealth Mode. A Power Blast whose
+charge is dropped by a change of weapons also fires nothing, and the
+character stays in Stealth Mode.
+
 <a id="stealth-mode-opener-ms"></a>**Sneak Attack Window** = **1.5 seconds** (`1500 ms`) · `stealth.mode.opener_ms`
 
-An attack that hits within 1.5 seconds after the character
-leaves Stealth Mode is a sneak attack. This only works against a target
-that has not yet noticed the attacker.
+An attack that hits within 1.5 seconds after the shot is
+fired or the swing begins is a sneak attack. This only works against a
+target that has not yet noticed the attacker.
 
-<sub>Source: ours, agreed with the owner 2026-10-04. Code: `sim::world::covert::covert`.</sub>
+<sub>Source: ours, agreed with the owner 2026-10-04. Code: `sim::combat::fighter::Covert::attacked`.</sub>
 
 <a id="stealth-mode-walk-axis"></a>**Stealth Walk** = **64** · `stealth.mode.walk_axis`
 
@@ -9210,6 +10021,35 @@ add nothing.
 
 <sub>Source: TSL's executable's table. Code: `sim::traps::blast_strength`.</sub>
 
+### <a id="traps-shooting"></a>Shooting Mines
+
+A blaster bolt fired by a player's character sets off a mine that the party
+has found. The mine explodes and harms every creature in its blast, as if a
+creature had walked into it. The party receives no experience and no mine
+for a mine that is shot. A mine that the party has not found cannot be
+shot.
+
+One bolt is enough, whatever the blaster. The mine's own trap script decides
+who is hurt. The script hurts every creature in the blast that is not
+neutral toward the mine, so a mine can hurt its own side. A mine that a
+player's character set deals its damage as that character's attack. Bolts
+fired by enemies, and by companions that no player controls, fly through
+mines. A mine with a story script of its own, a disabled mine and a mine set
+on a lock cannot be shot. Neither original game lets a weapon set off a
+mine. KOTOR 2's droid powers set off a found mine in the same way.
+
+<a id="traps-shooting-radius-m"></a>**Mine Width for Bolts** = **1.5 m** · `traps.shooting.radius_m`
+
+A bolt sets off a mine when it passes within 1.5 meters of the mine's center, measured along each floor axis.
+
+<sub>Source: ours (radius of a detected mine's dome, so aiming inside the mine's body sets it off reliably). Code: `sim::traps::shot_box`.</sub>
+
+<a id="traps-shooting-height-m"></a>**Mine Height for Bolts** = **0.9 m** · `traps.shooting.height_m`
+
+A bolt sets off a mine when it passes no higher than 0.9 meters above the mine.
+
+<sub>Source: ours. Code: `sim::traps::shot_box`.</sub>
+
 ## <a id="interaction"></a>Doors, Locks and Bashing
 
 [Use] opens doors and containers, uses placeables and starts conversations.
@@ -9373,6 +10213,12 @@ A character can use a target up to 2.5 meters above or below it.
 
 <sub>Source: ours. Code: `sim::world::uses::may_use`.</sub>
 
+<a id="interaction-using-door-clear-fraction"></a>**Door Clear Fraction** = **0.75** · `interaction.using.door_clear_fraction`
+
+Fraction (0.75) of a door's opening animation that elapses before its closed collision and line of sight clear.
+
+<sub>Source: ours. Code: `sim::snapshot::ObjectState::blocking_opening`.</sub>
+
 ### <a id="interaction-bashing"></a>Bashing
 
 A locked door or container can be broken open by attacking it with a
@@ -9446,6 +10292,20 @@ Each point by which the beast's Strength modifier is higher than the blocker's a
 
 <sub>Source: ours (the owner's call of 17 November 2026). Code: `sim::world::sabers::strike_block`.</sub>
 
+<a id="creatures-beasts-max-hit-distance-m"></a>**Maximum Beast Strike Distance** = **1.5 m** · `creatures.beasts.max_hit_distance_m`
+
+A beast's strike reaches at most 1.5 meters past its personal space.
+
+The appearance table gives large creatures such as rancors and terentateks an oversized hit distance. Capping the hit distance keeps those beasts from striking targets far beyond their claws.
+
+<sub>Source: ours (capping oversized appearance.2da hitdist values). Code: `sim::world::strikes::reach_with_rules`.</sub>
+
+<a id="creatures-beasts-front"></a>**Beast Strike Arc** = **0.5** · `creatures.beasts.front`
+
+A beast's strike hits only an opponent in front of the beast. The cosine of the angle between the beast's facing and the opponent must be at least 0.5.
+
+<sub>Source: ours. Code: `sim::world::strikes::strikes`.</sub>
+
 ### <a id="creatures-fists"></a>Fists
 
 A humanoid with no weapon in hand punches once a round under Jedi Academy's
@@ -9499,7 +10359,8 @@ choice, not KOTOR's. With temporal anti-aliasing, a blended body that was
 not quite solid left its movement unknown to the anti-aliasing, and the
 world behind showed through Bastila's shoulders as she moved. A texture
 whose TXI file names an environment map, a bump map, a blending mode or a
-decal keeps its own look, and so does a mesh that asks to be transparent.
+decal keeps its own look, and so does a mesh that asks to be transparent
+or a texture whose alpha is zero everywhere.
 
 <sub>Source: a player's bug report, 2026-11-13 (Bastila's shoulders in the Taris Sith base, with TAA). Code: `game::material::worn_surface`.</sub>
 
@@ -9697,12 +10558,16 @@ The character's base attack bonus, saving throws and Defense rise as the
 class's tables set out. Every 4th
 level, the character adds +1 to one ability score.
 
-At each level, the character gains skill points equal to the class's skill
-points plus the Intelligence modifier. In KOTOR, this number is divided by
-2. A level always grants at least
-1 skill point. A character's
-first level grants 4 times as
-many skill points.
+At character creation in KOTOR, a character gains skill points equal to the
+class's skill points divided by 2,
+plus the full Intelligence modifier, times
+4. At later levels in KOTOR, the
+class's skill points and the Intelligence modifier are added first and divided
+by 2. In KOTOR 2, each level adds
+the class's skill points and the Intelligence modifier whole, and the first
+level grants 4 times that amount. A
+level always grants at least 1 skill
+point.
 
 One rank in a class skill takes 1
 skill point. One rank in a cross-class skill takes
@@ -9740,7 +10605,7 @@ A character's first level grants 4 times the skill points of a normal level.
 
 <a id="progression-levels-k1-points-divisor"></a>**KOTOR Skill Points** = **2** · `progression.levels.k1_points_divisor`
 
-In KOTOR, the skill points of a level are divided by 2. The skill points of a level are the class's skill points plus the Intelligence modifier.
+In KOTOR, character creation divides the class's skill points by 2 before adding the Intelligence modifier, and later levels divide the sum of the class's skill points and the Intelligence modifier by 2.
 
 <sub>Source: K1's level-up screen. Code: `sim::levels::Classes::skill_points`.</sub>
 
@@ -9944,6 +10809,67 @@ A Sith Lord or a Jedi Master multiplies the pull on party members by ×1.2 / ×1
 
 <sub>Source: TSL's executable's steps. Code: `sim::script::influence::by_level`.</sub>
 
+### <a id="progression-mastery"></a>Alignment Mastery
+
+A Jedi or Sith class whose alignment reaches full Light Side
+(100) or full Dark Side
+(0) gains a class mastery bonus while at
+extreme alignment. In KOTOR 1 this bonus applies to the player character
+only. In KOTOR 2 it applies to both the player character and companions,
+and a base class's mastery stacks with its prestige class's mastery.
+
+Full Light Side grants +3 Strength
+for Guardians (and Weapon Masters or Marauders),
++3 Constitution for Sentinels (and
+Watchmen or Assassins), and +3
+Charisma (KOTOR 1) or Wisdom (KOTOR 2) for Consulars (and Jedi Masters or
+Sith Lords).
+
+Full Dark Side grants +1d8
+weapon damage on every armed attack (melee weapons, lightsabers, and
+blasters, excluding unarmed strikes) for Guardians, Weapon Masters, and
+Marauders. For Sentinels, Watchmen, and Assassins, full Dark Side grants
+poison immunity in KOTOR 1 or +3
+Dexterity in KOTOR 2. For Consulars, Jedi Masters, and Sith Lords, full
+Dark Side grants +50 maximum
+Force points.
+
+<a id="progression-mastery-light-min"></a>**Light Mastery Threshold** = **100** · `progression.mastery.light_min`
+
+Alignment must be at least 100 to gain Light Side mastery.
+
+<sub>Source: both games' alignment mastery threshold. Code: `sim::combat::sheet::Sheet::mastery_side_with_rules`.</sub>
+
+<a id="progression-mastery-dark-max"></a>**Dark Mastery Threshold** = **0** · `progression.mastery.dark_max`
+
+Alignment must be at most 0 to gain Dark Side mastery.
+
+<sub>Source: both games' alignment mastery threshold. Code: `sim::combat::sheet::Sheet::mastery_side_with_rules`.</sub>
+
+<a id="progression-mastery-ability-bonus"></a>**Mastery Ability Bonus** = **3** · `progression.mastery.ability_bonus`
+
+Class mastery ability bonuses grant +3 to the class's attribute per eligible class.
+
+<sub>Source: Both games' class mastery rules. Code: `sim::combat::sheet::Sheet::mastery_abilities_with_rules`.</sub>
+
+<a id="progression-mastery-guardian-dark-dice"></a>**Dark Guardian Damage Dice** = **1** · `progression.mastery.guardian_dark_dice`
+
+Dark Side Guardian, Weapon Master, or Marauder mastery adds 1d8 weapon damage per eligible class on every armed attack (excluding unarmed strikes).
+
+<sub>Source: Both games' class mastery rules. Code: `sim::combat::damage::weapon_roll_with_rules`.</sub>
+
+<a id="progression-mastery-guardian-dark-die"></a>**Dark Guardian Damage Die** = **8** · `progression.mastery.guardian_dark_die`
+
+Dark Side Guardian, Weapon Master, or Marauder mastery uses a d8 die.
+
+<sub>Source: Both games' class mastery rules. Code: `sim::combat::damage::weapon_roll_with_rules`.</sub>
+
+<a id="progression-mastery-consular-dark-fp"></a>**Dark Consular Force Bonus** = **50** · `progression.mastery.consular_dark_fp`
+
+Dark Side Consular, Jedi Master, or Sith Lord mastery adds +50 maximum Force points per eligible class.
+
+<sub>Source: Both games' class mastery rules. Code: `sim::combat::sheet::Sheet::force_points_with_rules`.</sub>
+
 ## <a id="world"></a>The World
 
 This chapter covers how often scripts run, how factions treat each other,
@@ -10108,6 +11034,70 @@ respawn point with full hit points. The player cannot lose in the arena.
 A creature called into the arena appears 5 meters in front of the player.
 
 <sub>Source: ours. Code: `sim::world::arena::orders`.</sub>
+
+#### <a id="world-arena-terminal"></a>Debug Character Page
+
+A computer on the Debug Mode map opens a page that changes a party member's
+class, level, attributes, skills and alignment. An attribute can be set from
+1 to
+50. A skill can be set from 0 to
+50 ranks. Alignment can be set from 0 to
+100. The character on the Debug Mode
+map starts with one of every item that is not a plot item, and
+10 of each grenade, mine, medical item and
+stimulant.
+
+<a id="world-arena-terminal-ability-least"></a>**Lowest Attribute** = **1** · `world.arena.terminal.ability_least`
+
+The Debug character page sets an attribute no lower than 1.
+
+<sub>Source: ours. Code: `sim::world::arena::edits`.</sub>
+
+<a id="world-arena-terminal-ability-most"></a>**Highest Attribute** = **50** · `world.arena.terminal.ability_most`
+
+The Debug character page sets an attribute no higher than 50.
+
+<sub>Source: ours. Code: `sim::world::arena::edits`.</sub>
+
+<a id="world-arena-terminal-skill-most"></a>**Highest Skill Rank** = **50** · `world.arena.terminal.skill_most`
+
+The Debug character page sets a skill no higher than 50 ranks.
+
+<sub>Source: ours. Code: `sim::world::arena::edits`.</sub>
+
+<a id="world-arena-terminal-alignment-most"></a>**Full Light Side** = **100** · `world.arena.terminal.alignment_most`
+
+Alignment runs from 0 (dark) to 100 (light).
+
+<sub>Source: both games' alignment. Code: `sim::world::arena::edits`.</sub>
+
+<a id="world-arena-terminal-stack"></a>**Items in a Stack** = **10** · `world.arena.terminal.stack`
+
+The character on the Debug Mode map starts with 10 of each grenade, mine, medical item and stimulant.
+
+<sub>Source: ours. Code: `game::arena::gear`.</sub>
+
+### <a id="world-console"></a>Console Limits
+
+Caps on credits, XP, and item stack counts added through the console.
+
+<a id="world-console-credits-most"></a>**Max Console Credits** = **9999999** · `world.console.credits_most`
+
+Console commands cap party credits at 9999999.
+
+<sub>Source: ours. Code: `sim::world::cheats`.</sub>
+
+<a id="world-console-xp-most"></a>**Max Console XP** = **9999999** · `world.console.xp_most`
+
+Console commands cap party XP at 9999999.
+
+<sub>Source: ours. Code: `sim::world::cheats`.</sub>
+
+<a id="world-console-items-most"></a>**Max Items per Command** = **100** · `world.console.items_most`
+
+giveitem adds at most 100 items per command.
+
+<sub>Source: ours. Code: `sim::world::cheats`.</sub>
 
 ### <a id="world-force-costs"></a>Force Point Cost
 
@@ -10394,6 +11384,28 @@ probe droids and the mouse droids are such droids. HK-47 and the other droids
 that walk on legs can jump.
 
 <sub>Source: kjk (jumping is Jedi Academy's; both games' footstep rows say which droids roll or float). Code: `sim::script::Library::legless`.</sub>
+
+<a id="movement-body-grounded-droid-footsteps"></a>**Grounded Walking Droids** = **2 / 3** · `movement.body.grounded_droid_footsteps`
+
+droid **2** · heavy droid **3**
+
+A droid whose `appearance.2da` row uses creature model type `L` and has the
+footsteps of row 2 or row
+3 of `footstepsounds.2da` cannot
+jump, crouch or roll. It also cannot flip, run along walls or use Force Jump.
+This covers B-4D4 and the other protocol, war and utility droids. Full-body
+walking droids such as HK-47 use model type `F` and can still jump.
+
+<sub>Source: kjk (creature-model droids such as protocol droids do not jump; full-body droids such as HK-47 still can). Code: `session::library::grounded`.</sub>
+
+<a id="movement-body-silent-droid-sound"></a>**Silent Small Droids** = **5** · `movement.body.silent_droid_sound`
+
+A droid whose `appearance.2da` row leaves `footsteptype` blank and sets
+`soundapptype` to row 5 of
+`appearancesndset.2da` (`Droid_Small`) cannot jump, crouch or roll. It also
+cannot flip, run along walls or use Force Jump. This covers Bao-Dur's Remote.
+
+<sub>Source: kjk (TSL leaves Bao-Dur's Remote with a blank footsteptype and soundapptype 5). Code: `session::library::grounded`.</sub>
 
 ### <a id="movement-keys"></a>Controls
 
@@ -11086,6 +12098,12 @@ If the first spot is blocked, a pushed character is placed in the nearest free s
 
 <sub>Source: ours. Code: `sim::walk::pushed_aside`.</sub>
 
+<a id="walking-walker-arrive-beside-m"></a>**Arriving Beside a Taken Spot** = **1.2 m** · `walking.walker.arrive_beside_m`
+
+A character sent to a spot where another character already stands stops beside that character when it comes within 1.2 meters of the spot.
+
+<sub>Source: ours. Code: `sim::walk::kotor_step`.</sub>
+
 ### <a id="walking-jam"></a>Getting Unstuck
 
 All characters are solid to each other. This includes the player's
@@ -11170,6 +12188,12 @@ The floor beyond a doorway is checked every 0.25 meters.
 
 <sub>Source: ours. Code: `sim::walk::outside`.</sub>
 
+<a id="walking-searches-placeable-tries"></a>**Route Around an Object** = **4 times** · `walking.searches.placeable_tries`
+
+A path does not turn where an object in the level leaves a character no room to stand. Such a path is planned again without the floor around that turn, at most 4 times. If no path without such a turn is found, the first path is used.
+
+<sub>Source: ours (Taris's Lower City: the floor runs on between a rubble pile and the wall behind it). Code: `sim::walk::route_round`.</sub>
+
 <a id="walking-searches-clear-rings"></a>**Around a Pillar** = **0.15 meters / 0.3 meters / 0.46 meters / 0.61 meters / 0.81 meters / 1 meter / 1.2 meters / 1.4 meters / 1.6 meters** (`6 / 12 / 18 / 24 / 32 / 40 / 48 / 56 / 64 units`) · `walking.searches.clear_rings`
 
 first **0.15 meters** · second **0.3 meters** · third **0.46 meters** · fourth **0.61 meters** · fifth **0.81 meters** · sixth **1 meter** · seventh **1.2 meters** · eighth **1.4 meters** · ninth **1.6 meters**
@@ -11183,6 +12207,117 @@ Sometimes a character does not fit at a corner of its path, for example at a pil
 A straight walk is checked for floor every 0.61 meters.
 
 <sub>Source: JA: a Jedi NPC's path checks. Code: `sim::walk::straight`.</sub>
+
+### <a id="walking-walkmesh"></a>Scripted Walkmesh Paths
+
+A character walking a script's path plans its route on the walkmesh itself,
+keeping 0.35 meters off boundary walls and
+preferring open aisles at least twice 900 mm
+wide over narrow gaps between walls or placeable furniture.
+
+<a id="walking-walkmesh-radius-m"></a>**Walkmesh Corner Clearance** = **0.35 m** · `walking.walkmesh.radius_m`
+
+At each corner of a scripted walkmesh path, the center of the character stays 0.35 meters off boundary walls.
+
+<sub>Source: ours. Code: `collision::nav::NavMesh::build_with_walk_radius`.</sub>
+
+<a id="walking-walkmesh-preferred-clear-mm"></a>**Preferred Aisle Clearance** = **900 mm** · `walking.walkmesh.preferred_clear_mm`
+
+A scripted path pays no narrow-gap penalty where the walkmesh stays at least 900 mm clear of boundary walls and placeable footprints.
+
+<sub>Source: ours. Code: `collision::nav::NavMesh::route_round_profile`.</sub>
+
+<a id="walking-walkmesh-narrow-max-pct"></a>**Narrow Gap Cost** = **200%** · `walking.walkmesh.narrow_max_pct`
+
+At zero clearance from a boundary wall or placeable footprint, a scripted walkmesh step costs 200 percent more than in an open aisle.
+
+<sub>Source: ours. Code: `collision::nav::NavMesh::route_round_profile`.</sub>
+
+### <a id="walking-avoid"></a>Avoiding Blocking Bodies
+
+When a scripted walker bumps into a character it cannot push or step beside,
+it remembers up to two blocking characters and replans with a one-time
+15000 mm entry cost across faces within
+0.55 meters plus personal space of those blockers
+and any still, unpushable bystanders. Body-triggered replans wait at least
+0.4 seconds apart and reset the route-progress baseline
+at most 3 times per move.
+
+<a id="walking-avoid-radius-m"></a>**Blocker Avoidance Margin** = **0.55 m** · `walking.avoid.radius_m`
+
+A scripted replan marks walkmesh faces within 0.55 meters plus personal space of an avoided or still unpushable character.
+
+<sub>Source: ours. Code: `sim::walk::kotor_step`.</sub>
+
+<a id="walking-avoid-blocker-penalty-mm"></a>**Blocker Entry Penalty** = **15000 mm** · `walking.avoid.blocker_penalty_mm`
+
+Stepping from an unmasked walkmesh face into a blocker's avoidance mask adds a one-time 15000 mm cost.
+
+<sub>Source: ours. Code: `collision::nav::NavMesh::route_round_avoid`.</sub>
+
+<a id="walking-avoid-replan-gap-ms"></a>**Body Replan Cooldown** = **0.4 seconds** (`400 ms`) · `walking.avoid.replan_gap_ms`
+
+A walker waits at least 0.4 seconds between body-triggered route replans.
+
+<sub>Source: ours. Code: `sim::walk::kotor_step`.</sub>
+
+<a id="walking-avoid-reroute-limit"></a>**Maximum Detour Resets** = **3** · `walking.avoid.reroute_limit`
+
+Newly avoided blockers may reset a walker's route-remaining baseline at most 3 times on one move.
+
+<sub>Source: ours. Code: `sim::walk::kotor_step`.</sub>
+
+### <a id="walking-escalation"></a>Crowd Pass-Through
+
+When a scripted non-combat walker has a valid static walkmesh route (and is
+not wandering at random) yet makes no route progress for
+2.5 seconds, it enters non-hostile
+pass-through until it clears all overlapping characters and advances past the
+bottleneck. If it bumps another unpushable non-hostile character within
+2 seconds of leaving pass-through, it re-enters
+pass-through at once.
+
+<a id="walking-escalation-pass-through-stall-ms"></a>**Pass-Through Stall Time** = **2.5 seconds** (`2500 ms`) · `walking.escalation.pass_through_stall_ms`
+
+A scripted non-combat walker with a valid static walkmesh route enters non-hostile pass-through after 2.5 seconds without route progress.
+
+<sub>Source: ours. Code: `sim::walk::kotor_step`.</sub>
+
+<a id="walking-escalation-reenter-ms"></a>**Crowd Re-Entry Window** = **2 seconds** (`2000 ms`) · `walking.escalation.reenter_ms`
+
+After leaving pass-through, bumping another non-hostile blocker within 2 seconds re-enters pass-through immediately.
+
+<sub>Source: ours. Code: `sim::walk::kotor_step`.</sub>
+
+### <a id="walking-yield"></a>Stepping Aside
+
+When a scripted walker pushes an idle non-hostile bystander out of its way,
+the bystander steps onto the clear spot at 1.5 m/s for up to
+0.75 seconds while the walker passes without stopping.
+
+<a id="walking-yield-speed-m-s"></a>**Bystander Step-Aside Speed** = **1.5 m/s** · `walking.yield.speed_m_s`
+
+An idle bystander pushed aside by a walker steps toward its clear spot at 1.5 m/s.
+
+<sub>Source: ours. Code: `sim::world::move_actors`.</sub>
+
+<a id="walking-yield-duration-ms"></a>**Bystander Step-Aside Duration** = **0.75 seconds** (`750 ms`) · `walking.yield.duration_ms`
+
+A pushed bystander steps toward its clear spot for at most 0.75 seconds, and the walker ignores contact with that bystander meanwhile.
+
+<sub>Source: ours. Code: `sim::world::move_actors`.</sub>
+
+### <a id="walking-steering"></a>Corner Blending
+
+As a scripted walker approaches an intermediate corner of its walkmesh route,
+it steers smoothly onto the outgoing leg within 0.45
+meters whenever the blended chord stays clear on the walkmesh.
+
+<a id="walking-steering-corner-blend-m"></a>**Corner Blend Distance** = **0.45 m** · `walking.steering.corner_blend_m`
+
+Within 0.45 meters of an intermediate route corner, a scripted walker aims 0.45 meters along the next leg when the chord keeps to passable walkmesh floor.
+
+<sub>Source: ours. Code: `sim::walk::kotor_step`.</sub>
 
 ## <a id="targeting"></a>Targeting
 
@@ -11237,7 +12372,10 @@ An object counts as in sight if nothing blocks the line to its middle or its top
 
 Each kind of object can be targeted anywhere inside an upright cylinder
 that stands on the object's base. A door can also be targeted anywhere on
-its own surfaces.
+its own surfaces. A usable object can also be targeted anywhere on its
+drawn model, as in the original games. For such an object, the targeting
+range is measured to the nearest part of its model. A large object, such
+as a ship, can therefore be targeted anywhere on its hull.
 
 <a id="targeting-volumes-creature-radius"></a>**Creature Radius** = **0.4 m** · `targeting.volumes.creature_radius`
 
@@ -11328,6 +12466,20 @@ A character walking to a mine counts as arrived once it is within 0.7 meters of 
 
 <sub>Source: ours (beyond a walk's own arrival, {walking.route.arrived:bare} × {walking.route.reached:m}, so a short walk arrives too). Code: `sim::target::Walk::near`.</sub>
 
+<a id="targeting-walk-round-rings"></a>**Stands Around a Target** = **×0.5 / ×0.75 / ×1** (`×0.5 / 0.75 / 1`) · `targeting.walk.round_rings`
+
+nearest **×0.5** · middle **×0.75** · farthest **×1**
+
+Sometimes no path leads to the spot in front of a target, for example when a bartender stands deep behind a long counter. The character then walks to the place around the target that is nearest to the character and that a path leads to. The places tried lie 0.5, 0.75 and 1 times the action's arrival distance from the target, which is 0.8 times the action's reach. Only talking to a character and using an object look for such a place.
+
+<sub>Source: ours (KOTOR's player talks to Mika Dorin in Dreshdae's cantina from beside the bar). Code: `sim::target::Walk::round_stand`.</sub>
+
+<a id="targeting-walk-round-directions"></a>**Directions Around a Target** = **16** · `targeting.walk.round_directions`
+
+A character looking for a place around a target tries 16 places, evenly spaced, at each distance.
+
+<sub>Source: ours. Code: `sim::target::Walk::round_stand`.</sub>
+
 <a id="targeting-walk-walk-ms"></a>**Walk Time Limit** = **10 seconds** (`10000 ms`) · `targeting.walk.walk_ms`
 
 A walk to a target is canceled if it lasts longer than 10 seconds.
@@ -11400,7 +12552,11 @@ with a voice shorter than 0.15 seconds, lasts as long as
 its text takes to read. A line with its own delay lasts for that delay
 instead. If such a line also has its wait flag set, it lasts at least as long
 as its voice. In an animated cutscene, a line with no wait flag and no delay
-lasts only as long as its animation.
+lasts only as long as its animation. On a computer screen, a line with no
+voice, no delay, no wait flag and no placed camera shows its replies after
+0.01 seconds, if at least one of its replies has words and
+no condition. Such a line stays on screen with its replies until the player
+picks one.
 
 <a id="dialogue-lines-read-tenths-ms-per-char"></a>**Reading Time** = **1125** · `dialogue.lines.read_tenths_ms_per_char`
 
@@ -11457,6 +12613,11 @@ sequence. The conversation's name decides where in the sequence it starts.
 Angle 1 is a close-up of the speaker. Angle 2 is a shot over the listener's
 shoulder. Angle 3 is a wide shot of both. A speaker turns its head toward the
 listener. It turns its body only as far as its head cannot turn.
+
+Only some characters can turn their heads: the player, the party and a few
+named characters. Their row in `appearance.2da` sets `headtrack` to 1. Every
+other character keeps its head still and turns its whole body to face the
+listener.
 
 <a id="dialogue-cameras-default-angles"></a>**Default Angles** = **1 / 3 / 1 / 3 / 2 / 2 / 1 / 3 / 1 / 2 / 1 / 2 / 1 / 3 / 2 / 3 / 1 / 1 / 1** · `dialogue.cameras.default_angles`
 
@@ -11519,7 +12680,7 @@ leads to does one of these things.
 
 <a id="dialogue-coop-gather-beyond-m"></a>**Gathering the Party** = **10 m** · `dialogue.coop.gather_beyond_m`
 
-When a conversation begins, party members who are farther away than 10 meters are brought to it. When a Pazaak match begins, other players within 10 meters watch it.
+When a conversation begins, party members who are farther away than 10 meters are brought to it. When the main character's player starts a conversation of their own, every other player who is free, can see it and stands within 10 meters joins it. When a Pazaak match begins, other players within 10 meters watch it.
 
 <sub>Source: ours [verify against KOTOR's scene staging]. Code: `sim::world::coop_talk::gather`.</sub>
 
@@ -11528,6 +12689,12 @@ When a conversation begins, party members who are farther away than 10 meters ar
 A line spoken by another player's character waits up to 10 seconds for that player's own conversation to end. After that, the line plays without that player.
 
 <sub>Source: ours. Code: `sim::script::dialogue`.</sub>
+
+<a id="dialogue-coop-shown-reply-most-ms"></a>**Shown Reply** = **4 seconds** (`4000 ms`) · `dialogue.coop.shown_reply_most_ms`
+
+When more than one player is in a conversation, the reply a player takes is shown to every player in it before it runs. It stays on screen as long as a line with no voice would, and at most 4 seconds. Any player in the conversation can skip it once it has been on screen for the skip delay.
+
+<sub>Source: ours. Code: `sim::script::dialogue::answers`.</sub>
 
 <a id="dialogue-coop-story-depth"></a>**Story Replies** = **4** · `dialogue.coop.story_depth`
 
@@ -12053,6 +13220,14 @@ Every character loses 2 Stamina each time they start a plain swing. A player and
 
 <sub>Source: docs/SABER-RULES.md 1.2, and the owner's call of 13 November 2026. Code: `sim::combat::saber::duel::meter::started`.</sub>
 
+<a id="duel-costs-punch"></a>**Punch Cost** = **1 points / 1 points / 2 points** (`1 / 1 / 2 points`) · `duel.costs.punch`
+
+fast **1 points** · medium **1 points** · strong **2 points**
+
+Under the Advanced rules, each chained bare-handed punch uses 1 Stamina in the fast style, 1 in the medium style, and 2 in the strong style.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::world::strikes`.</sub>
+
 <a id="duel-costs-pair-knockaway"></a>**Two-Blade Knockaway** = **2 points** · `duel.costs.pair_knockaway`
 
 An NPC loses 2 Stamina when it starts a knockaway with a double-bladed lightsaber or with two lightsabers. A knockaway is a parry that knocks the attacker's blade aside.
@@ -12127,7 +13302,7 @@ A character who blocks with a weapon they have no proficiency feat for counts th
 
 ### <a id="duel-refill"></a>Recovery
 
-How Stamina and Force points come back during a fight.
+How Stamina comes back during a fight.
 
 <a id="duel-refill-tick-ms"></a>**Recovery Rate** = **0.1 seconds** (`100 ms`) · `duel.refill.tick_ms`
 
@@ -12161,29 +13336,17 @@ A character whose lightsaber is thrown waits 2000 ms longer for each point of St
 
 <sub>Source: docs/SABER-RULES.md 1.3. Code: `sim::combat::saber::duel::meter::refill`.</sub>
 
-<a id="duel-refill-crouch"></a>**Crouching Force Recovery** = **2 points** · `duel.refill.crouch`
-
-A crouching player regains 2% of their maximum Force points every 100 ms, as long as they are on the ground and not swinging, running or knocked down. This is a Force point rule and does not change Stamina.
-
-<sub>Source: docs/SABER-RULES.md 1.3. Code: `sim::combat::saber::duel::meter::refill`.</sub>
-
 <a id="duel-refill-under-fire"></a>**Recovery under Fire** = **0 percent** · `duel.refill.under_fire`
 
 An NPC who deflected a blaster bolt in the last 2 seconds regains Stamina at 0% of the usual rate. At 0% the NPC regains no Stamina while it keeps deflecting bolts, in the same way that a player regains none while holding block. An NPC with less Stamina than a deflection takes does not deflect the bolt. Sustained blaster fire therefore wears an enemy Jedi down.
 
 <sub>Source: the owner's call of 18 November 2026: an enemy that is blocking blaster fire regains no Stamina. Code: `sim::combat::saber::duel::meter::refill`.</sub>
 
-<a id="duel-refill-force-hold-ms"></a>**Force While Blocking** = **2 seconds** (`2000 ms`) · `duel.refill.force_hold_ms`
+<a id="duel-refill-parry-hold-ms"></a>**Recovery After an NPC Parry** = **0.75 seconds** (`750 ms`) · `duel.refill.parry_hold_ms`
 
-While a player is holding down the block button, their normal Force point regeneration stops. Instead they regain 1% of their maximum Force points every 2000 ms. After the player lets go of the button, normal regeneration starts again up to 2000 ms later.
+An NPC that blocks a melee blow regains no Stamina for 750 ms afterwards, in the same way that a player regains none while holding block.
 
-<sub>Source: docs/SABER-RULES.md 1.3. Code: `sim::combat::saber::duel::meter::refill`.</sub>
-
-<a id="duel-refill-creature-busy-ms"></a>**NPC's Force After a Throw** = **2 seconds** (`2000 ms`) · `duel.refill.creature_busy_ms`
-
-An NPC's Force points stop regenerating while its lightsaber is thrown and for 2000 ms afterwards.
-
-<sub>Source: docs/SABER-RULES.md 1.3. Code: `sim::combat::saber::duel::meter::refill`.</sub>
+<sub>Source: ours: melee parity with {duel.refill.under_fire:bare}% under blaster fire and a player's held block. Code: `sim::world::sabers`.</sub>
 
 ### <a id="duel-gains"></a>Rewards
 
@@ -12245,9 +13408,9 @@ A character whose kick hits a melee fighter regains 0 Stamina. The kicker loses 
 
 <a id="duel-gains-fake-parried"></a>**Parried Fake Reward** = **10 points** · `duel.gains.fake_parried`
 
-A character who parries an attack fake with a perfect block, or an NPC that parries one, regains 10% of their maximum Force points. This rule applies in both saber modes.
+A character who parries an attack fake with a perfect block, or an NPC that parries one, regains 10 Stamina.
 
-<sub>Source: docs/SABER-RULES.md 1.3. Code: `sim::combat::saber::duel::exchange::resolve`.</sub>
+<sub>Source: docs/SABER-RULES.md 1.3, moved from Force points to Stamina with the rest of the duel bar. Code: `sim::combat::saber::duel::exchange::resolve`.</sub>
 
 <a id="duel-gains-thrown-disarm"></a>**Disarmed by a Throw** = **10 points** · `duel.gains.thrown_disarm`
 
@@ -12405,37 +13568,29 @@ A player who blocks with 50 Stamina or less plays a weary parry. A player blocki
 
 weary up to **40 points** · plain up to **75 points**
 
-An NPC with 40 Stamina or less plays a weary parry. An NPC with up to 75 plays a plain parry, and one with more plays a good parry. Against the strong style an NPC always plays a weary parry and loses no Stamina for it.
+An NPC with 40 Stamina or less, or blocking a blow from the strong style, plays a weary parry. Otherwise an NPC with up to 75 Stamina plays a plain parry, and one with more plays a good parry.
 
 <sub>Source: docs/SABER-RULES.md 4.1. Code: `sim::combat::saber::duel::exchange::resolve`.</sub>
 
-<a id="duel-block-held"></a>**Held Block Cost** = **5 points / 0 points** (`5 / 0 points`) · `duel.block.held`
+<a id="duel-block-held"></a>**Held Block Cost** = **5 points** · `duel.block.held`
 
-player **5 points** · NPC **0 points**
-
-A player who blocks a blow by holding down the block button loses 5 Stamina. An NPC blocking in this way loses 0. Any character who blocks with both the block and attack buttons held down loses 5.
+A character who blocks a blow by holding down the block button, or with both the block and attack buttons held down, loses 5 Stamina.
 
 <sub>Source: docs/SABER-RULES.md 4.1. Code: `sim::combat::saber::duel::exchange::resolve`.</sub>
 
-<a id="duel-block-creature-parry"></a>**NPC Parry Cost** = **2 points / 3 points / 10 points** (`2 / 3 / 10 points`) · `duel.block.creature_parry`
+<a id="duel-block-creature-parry"></a>**NPC Parry Cost** = **5 points / 5 points / 10 points** (`5 / 5 / 10 points`) · `duel.block.creature_parry`
 
-weary **2 points** · plain **3 points** · good **10 points**
+weary **5 points** · plain **5 points** · good **10 points**
 
-An NPC loses 2 Stamina for a weary parry, 3 for a plain parry and 10 for a good parry.
+An NPC loses 5 Stamina for a weary parry, 5 for a plain parry and 10 for a good parry. Weary and plain parries match a player's 5-point block cost, including against the strong style.
 
-<sub>Source: docs/SABER-RULES.md 4.1. Code: `sim::combat::saber::duel::exchange::resolve`.</sub>
-
-<a id="duel-block-player-good"></a>**Player's Good Parry** = **3 points** · `duel.block.player_good`
-
-A player loses 3 Stamina for a good parry.
-
-<sub>Source: docs/SABER-RULES.md 4.1. Code: `sim::combat::saber::duel::exchange::resolve`.</sub>
+<sub>Source: ours: melee Stamina parity between NPCs and players. Code: `sim::combat::saber::duel::exchange::resolve`.</sub>
 
 <a id="duel-block-unblocked"></a>**Unblocked Cost** = **10 points** · `duel.block.unblocked`
 
-A player whose blade is struck while they are neither blocking nor swinging loses 10 Stamina. An NPC loses nothing in this case. The swing that struck the blade is not stopped. It goes on and can still hurt the character whose blade it struck, and no saber lock starts from it. If the character's own move is unblockable, the attacker is heavily staggered instead, which ends the swing.
+A character whose blade is struck while they are neither blocking nor swinging loses 10 Stamina. The swing that struck the blade is not stopped. It goes on and can still hurt the character whose blade it struck, and no saber lock starts from it. If the character's own move is unblockable, the attacker is heavily staggered instead, which ends the swing.
 
-<sub>Source: docs/SABER-RULES.md 4.1. Code: `sim::combat::saber::duel::exchange::resolve`.</sub>
+<sub>Source: docs/SABER-RULES.md 4.1, applied equally to players and NPCs. Code: `sim::combat::saber::duel::exchange::resolve`.</sub>
 
 <a id="duel-block-kata"></a>**Kata Clash** = **10 points** · `duel.block.kata`
 
@@ -12543,6 +13698,44 @@ A swing made by a tired character plays at a further ×0.85 of the speed its sty
 
 <sub>Source: docs/SABER-RULES.md 6.4 (attack fatigue). Code: `sim::combat::saber::duel::play_speed`.</sub>
 
+<a id="duel-speed-fists"></a>**Unarmed Style Speeds** = **125% / 100% / 80%** (`125 / 100 / 80%`) · `duel.speed.fists`
+
+fast **125%** · medium **100%** · strong **80%**
+
+A bare-handed character punches at 125% of the normal speed in the fast style (Flurry), 100% in the medium style (Critical Strike, or no style), and 80% in the strong style (Power Attack). The style's speed is the only speed a punch plays at. Flurry does not speed up punches a second time. A faster punch deals less damage, so a character deals the same damage over a round in every style.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::world::strikes`.</sub>
+
+### <a id="duel-fists"></a>Punch Chains
+
+A bare-handed character who keeps punching throws two quick punches and then a finisher, as in Knights of the Old Republic II. The finisher is a longer blow. It plays one of Knights of the Old Republic II's three finisher animations for the character's style, at the style's speed. It strikes when the fist reaches the target in that animation.
+
+<a id="duel-fists-chain"></a>**Punches Before a Finisher** = **2 punches** · `duel.fists.chain`
+
+After 2 punches in a row, a bare-handed character's next punch is a finisher.
+
+<sub>Source: Knights of the Old Republic II's unarmed attack chain (jab, cross, finisher). Code: `sim::world::strikes`.</sub>
+
+<a id="duel-fists-finisher-ms"></a>**Finisher Length** = **1.5 seconds** (`1467 ms`) · `duel.fists.finisher_ms`
+
+A finisher takes 1467 ms at the normal speed. It plays at the speed of the character's style, like the punches before it. A finisher in the fast style is over sooner, and one in the strong style takes longer. A longer finisher deals more damage, so a character deals the same damage over a round in every style.
+
+<sub>Source: the length of Knights of the Old Republic II's unarmed finisher animations (44 frames at 30 frames a second). Code: `sim::world::strikes`.</sub>
+
+<a id="duel-fists-finisher-hit-ms"></a>**Finisher Strike Times** = **0.5 seconds / 0.5 seconds / 1.2 seconds / 0.77 seconds / 0.93 seconds / 1.2 seconds / 0.87 seconds / 0.83 seconds / 0.83 seconds** (`500 / 500 / 1167 / 767 / 933 / 1167 / 867 / 833 / 833 ms`) · `duel.fists.finisher_hit_ms`
+
+fast 1 **0.5 seconds** · fast 2 **0.5 seconds** · fast 3 **1.2 seconds** · medium 1 **0.77 seconds** · medium 2 **0.93 seconds** · medium 3 **1.2 seconds** · strong 1 **0.87 seconds** · strong 2 **0.83 seconds** · strong 3 **0.83 seconds**
+
+Each finisher strikes when the fist reaches its target in its animation. At the normal speed, the fast style's three finishers strike 500 ms, 500 ms and 1167 ms into the finisher. The medium style's finishers strike 767 ms, 933 ms and 1167 ms in. The strong style's finishers strike 867 ms, 833 ms and 833 ms in. The style's speed changes these times in the same proportion as the finisher's length.
+
+<sub>Source: the Hit events of Knights of the Old Republic II's animations g10a1, g10a2 and c10a4 (fast), c10a1, c10a2 and c10a3 (medium), and f10a3b, f10a3a and f10a3c (strong), in the S_Male02 and S_Male01 supermodels. Code: `sim::world::strikes`.</sub>
+
+<a id="duel-fists-chain-reset-ms"></a>**Punch Chain Reset** = **1.8 seconds** (`1800 ms`) · `duel.fists.chain_reset_ms`
+
+A bare-handed character who does not punch for 1800 ms starts the punch chain again from the first punch.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::world::strikes`.</sub>
+
 ### <a id="duel-bolts"></a>Blaster Bolts
 
 Under the Advanced rules, a character deflects a blaster bolt only with a lit lightsaber and the Jedi Defense feat. A player must also hold down the block button. A character with no feat, or with a sword, a vibroblade or a staff, does not deflect bolts. The tier of the feat decides from which side a bolt can be deflected, and every deflected bolt takes Stamina from the character. A bolt that arrives from behind always hits, whatever the tier. The one exception to the feat rule is a bolt that touches the blade of a character who is not blocking. That bolt is knocked away wildly, as the Wild Deflection rule says.
@@ -12567,11 +13760,11 @@ Each point of the Blaster Bolt Deflection bonus on a lightsaber, a crystal or a 
 
 <sub>Source: ours: the advanced saber mode spec, section 4. Code: `sim::combat::saber::duel::shots::bolt_price`.</sub>
 
-<a id="duel-bolts-price-least"></a>**Least Deflection Price** = **25%** · `duel.bolts.price_least`
+<a id="duel-bolts-price-least"></a>**Least Deflection Price** = **12%** · `duel.bolts.price_least`
 
-However many tiers and bonuses a character has, a deflected bolt always costs at least 25% of its normal Stamina, and at least 1 Stamina.
+However many tiers and bonuses a character has, a deflected bolt always costs at least 12% of its normal Stamina, and at least 1 Stamina.
 
-<sub>Source: ours: the advanced saber mode spec, section 4. Code: `sim::combat::saber::duel::shots::bolt_price`.</sub>
+<sub>Source: ours: lowered from 25% so high deflection bonuses (such as Weapon Master Deflect, forms, and crystals) keep scaling past +6. Code: `sim::combat::saber::duel::shots::bolt_price`.</sub>
 
 <a id="duel-bolts-base"></a>**Deflection Cost** = **1 points** · `duel.bolts.base`
 
@@ -12601,13 +13794,13 @@ A player holding down both the block and attack buttons sends each bolt back at 
 
 <sub>Source: docs/SABER-RULES.md 7.3. Code: `sim::combat::saber::duel::shots::cost`.</sub>
 
-<a id="duel-bolts-wild"></a>**Wild Deflection** = **12 points / 7 points** (`12 / 7 points`) · `duel.bolts.wild`
+<a id="duel-bolts-wild"></a>**Wild Deflection** = **0 points / 0 points** (`0 / 0 points`) · `duel.bolts.wild`
 
-anyone **12 points** · Master Jedi Defense **7 points**
+anyone **0 points** · Master Jedi Defense **0 points**
 
-A bolt that hits a blade while its wielder is not blocking flies off wildly, and the wielder loses 12 Stamina. A character with the Master Jedi Defense feat loses 7 instead. This happens to any character with a lit lightsaber, whatever feats they have, unless the bolt comes from the 120 degrees straight behind them. A bolt from there always hits.
+A bolt that hits a blade while its wielder is not blocking flies off wildly, costing 0 Stamina (0 with Master Jedi Defense). This happens to any character with a lit lightsaber, whatever feats they have, unless the bolt comes from the 120 degrees straight behind them. A bolt from there always hits.
 
-<sub>Source: docs/SABER-RULES.md 7.4. Code: `sim::world::sabers`.</sub>
+<sub>Source: ours: lowered from docs/SABER-RULES.md 7.4 (12 / 7) so an unguarded blade graze does not drain Stamina on top of swing costs. Code: `sim::world::sabers`.</sub>
 
 <a id="duel-bolts-wild-spread"></a>**Wild Spread** = **0.4** · `duel.bolts.wild_spread`
 
@@ -12807,15 +14000,89 @@ A player absorbs a kick if they hold down the block button, are not running, fac
 
 <a id="duel-kicks-uses"></a>**Kick Stamina** = **40 points** · `duel.kicks.uses`
 
-A character who starts a kick loses 40 Stamina, whether or not the kick hits. This counts the four kicks, the three special kicks and the four air kicks. A bash with the hilt uses no Stamina. A kick that turns into another kick move is one kick and uses Stamina only once. A character with less than 40 Stamina cannot start a kick. The press of the kick key then does nothing, and no Stamina is lost.
+A character holding a weapon who starts a kick loses 40 Stamina, whether or not the kick hits. This counts the four kicks, the three special kicks and the four air kicks. A bash with the hilt uses no Stamina. A kick that turns into another kick move is one kick and uses Stamina only once. A character with less than 40 Stamina cannot start a weapon kick.
 
 <sub>Source: the owner's call of 15 November 2026. Code: `sim::combat::saber::duel::meter::kicked`.</sub>
+
+<a id="duel-kicks-bare-uses"></a>**Unarmed Kick Stamina** = **12 points** · `duel.kicks.bare_uses`
+
+Under the Advanced rules, a quick bare-handed kick or bare-handed air kick uses 12 Stamina.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::combat::saber::duel::meter::bare_kicked`.</sub>
+
+<a id="duel-kicks-special-uses"></a>**Unarmed Special Kick Stamina** = **18 points** · `duel.kicks.special_uses`
+
+Under the Advanced rules, a bare-handed spin kick or split kick uses 18 Stamina.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::combat::saber::duel::meter::bare_kicked`.</sub>
+
+<a id="duel-kicks-charge-max-uses"></a>**Charged Kick Extra Stamina** = **16 points** · `duel.kicks.charge_max_uses`
+
+Holding a bare-handed kick past the tap window drains up to 16 extra Stamina across a full charge.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::motion::weapon`.</sub>
+
+<a id="duel-kicks-charge-ms"></a>**Charged Kick Timing** = **0.2 seconds / 0.8 seconds** (`200 / 800 ms`) · `duel.kicks.charge_ms`
+
+tap threshold **0.2 seconds** · full charge **0.8 seconds**
+
+Releasing a bare-handed kick before 200 ms fires a quick kick. Holding up to 800 ms charges a heavy kick.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::motion::weapon`.</sub>
+
+<a id="duel-kicks-stagger-guard-ms"></a>**Kick Stagger Guard** = **2 seconds** (`2000 ms`) · `duel.kicks.stagger_guard_ms`
+
+A character staggered by a quick bare-handed kick cannot be staggered by another quick kick for 2000 ms, under both rule sets.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::world::sabers`.</sub>
 
 <a id="duel-kicks-split-speed-pct"></a>**Split Kick Speed** = **60%** · `duel.kicks.split_speed_pct`
 
 A character who kicks to one side while an enemy stands on each side does the split kick, which hits both. The split kick plays at 60% of the speed Jedi Academy plays it.
 
 <sub>Source: the owner's call of 18 November 2026, from a preview. Code: `sim::motion::clip_speed`.</sub>
+
+<a id="duel-kicks-split-lift"></a>**Split Kick Lift** = **4.2 meters per second** (`165 units/s`) · `duel.kicks.split_lift`
+
+Starting a split kick launches the kicker upward at 4.2 meters per second so the split happens in mid-air.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::motion::weapon`.</sub>
+
+<a id="duel-kicks-split-window-pct"></a>**Split Kick Hit Window** = **52% / 75%** (`52 / 75%`) · `duel.kicks.split_window_pct`
+
+from **52%** · to **75%**
+
+The split kick strikes from 52% to 75% of its animation, when both legs are stretched out.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::combat::saber::kick::kick`.</sub>
+
+<a id="duel-kicks-split-push"></a>**Split Kick Knockback** = **0.76 meters per second / 1.3 meters per second** (`30 / 50 units/s`) · `duel.kicks.split_push`
+
+least **0.76 meters per second** · most **1.3 meters per second**
+
+A split kick knocks each flanked target back at 0.76 meters per second to 1.3 meters per second.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::combat::saber::kick::kick`.</sub>
+
+<a id="duel-kicks-bare-air-above"></a>**Bare-Handed Air Kick Height** = **0.41 meters** (`16 units`) · `duel.kicks.bare_air_above`
+
+A bare-handed character in the air makes an air kick when more than 0.41 meters above the ground, reachable on a normal jump without Force Jump.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::motion::saber`.</sub>
+
+<a id="duel-kicks-bare-air-reach"></a>**Bare-Handed Air Kick Reach** = **0.81 meters** (`32 units`) · `duel.kicks.bare_air_reach`
+
+A bare-handed air kick reaches 0.81 meters ahead of the kicker so contact matches the extended foot.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::world::sabers`.</sub>
+
+<a id="duel-kicks-bare-kick-height"></a>**Bare-Handed Kick Height** = **×0 / ×-0.25** (`×0 / -0.25`) · `duel.kicks.bare_kick_height`
+
+split **×0** · air **×-0.25**
+
+A kick usually traces from the kicker's waist. A bare-handed split kick traces at 0 of the kicker's height above the origin, which is level with the hips while the kicker is in the air. A bare-handed air kick traces at -0.25 of that height, below the origin, where the kicking foot is.
+
+<sub>Source: unarmed combat overhaul (2026-12-06), measured against the clips' feet. Code: `sim::world::sabers`.</sub>
 
 <a id="duel-kicks-spin-window-ms"></a>**Spin Kick Window** = **0.3 seconds** (`300 ms`) · `duel.kicks.spin_window_ms`
 
@@ -12879,31 +14146,55 @@ A kick against an actively guarding NPC breaks its guard 60% of the time. An NPC
 
 ### <a id="duel-grab"></a>Grabs
 
-Under the Advanced rules, a character with no weapon in hand grabs the enemy in front with the alternate attack button. A grab that holds plays one of Jedi Academy's three grapple finishers on both characters. Each blow of a finisher deals one unarmed hit's damage, and the finisher ends with the victim on the ground.
+Under both rule sets, a character with no weapon in hand grabs the enemy in front of them with the Saber throw/kata/ranged feat button. An enemy who faces the grabber with a ready blade parries the grab. A blade is ready when it is a lit lightsaber or another melee weapon, and its holder is not tired, staggered or in the middle of a swing. A grab from behind is never parried. An enemy who does not parry makes a Fortitude save, and breaks free if the save succeeds. A grab that holds plays one of Jedi Academy's three grapple finishers on both characters. The finisher's blows deal at most the damage of a clinch or of a finisher, measured in parts of a round's damage. While a finisher plays, no other attack, Force power or script knocks either character down, pushes them or plays another animation on them, and Stamina does not refill.
 
-<a id="duel-grab-hurt-below-pct"></a>**Hurt Enough to Grab** = **40%** · `duel.grab.hurt_below_pct`
+<a id="duel-grab-hurt-below-pct"></a>**Hurt Enough for a Finisher** = **40%** · `duel.grab.hurt_below_pct`
 
-A grab is rolled as an attack: a d20 plus the grabber's melee attack bonus against the victim's Defense. A victim with less than 40% of its maximum health counts its Defense 10 lower. A victim with 40% or more counts it 5 higher. A natural 20 always holds, and a natural 1 always misses.
+A victim with less than 40% of its maximum health has an opening, and takes a -5 penalty on its Fortitude save against the grab. If the grab holds, its blows deal up to the full finisher damage, which is 225 hundredths of a round's damage. A bare-handed enemy only tries to grab a victim below this health, and never one in front of it with a ready blade.
 
-<sub>Source: the owner's call of 18 November 2026. Code: `sim::combat::grab::grab_roll`.</sub>
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::world::grapples`.</sub>
 
-<a id="duel-grab-hurt-defence"></a>**Hurt Victim's Defense** = **10 points** · `duel.grab.hurt_defence`
+<a id="duel-grab-miss-uses"></a>**Grab Attempt Stamina** = **12 points** · `duel.grab.miss_uses`
 
-A victim below 40% of its maximum health counts its Defense 10 lower against a grab.
+Under the Advanced rules, starting a bare-handed grab uses 12 Stamina, whether or not the grab holds.
 
-<sub>Source: the owner's call of 18 November 2026. Code: `sim::combat::grab::grab_roll`.</sub>
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::combat::saber::duel::meter::grabbed`.</sub>
 
-<a id="duel-grab-healthy-defence"></a>**Healthy Victim's Defense** = **5 points** · `duel.grab.healthy_defence`
+<a id="duel-grab-hold-uses"></a>**Grab Connect Stamina** = **13 points** · `duel.grab.hold_uses`
 
-A victim with 40% or more of its maximum health counts its Defense 5 higher against a grab.
+Under the Advanced rules, a bare-handed grab that holds uses 13 more Stamina (down to 0).
 
-<sub>Source: the owner's call of 18 November 2026. Code: `sim::combat::grab::grab_roll`.</sub>
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::combat::saber::duel::meter::grab_held`.</sub>
 
-<a id="duel-grab-uses"></a>**Grab Stamina** = **40 points** · `duel.grab.uses`
+<a id="duel-grab-guard-ms"></a>**Grab Guard** = **5 seconds** (`5000 ms`) · `duel.grab.guard_ms`
 
-A character who starts a grab loses 40 Stamina, whether or not the grab holds. A character with less than 40 Stamina cannot grab.
+A character let go by a grapple finisher cannot be grabbed again for 5000 ms, under both rule sets.
 
-<sub>Source: ours, the same as a kick's, until the Stamina balance pass. Code: `sim::combat::saber::duel::meter::grabbed`.</sub>
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::world::grapples`.</sub>
+
+<a id="duel-grab-opening-penalty"></a>**Grab Opening Penalty** = **5 points** · `duel.grab.opening_penalty`
+
+A victim that is staggered, tired, below 40% health, or grabbed from behind takes -5 on its Fortitude save against the grab (non-stacking).
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::combat::grab::grab_resisted`.</sub>
+
+<a id="duel-grab-flank-below-pct"></a>**Grab Flank Threshold** = **60%** · `duel.grab.flank_below_pct`
+
+A grab from behind against a victim at or below 60% health uses the full finisher damage cap.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::world::grapples`.</sub>
+
+<a id="duel-grab-clinch-hundredths"></a>**Healthy Clinch Damage Cap** = **125 hundredths** · `duel.grab.clinch_hundredths`
+
+All blows of a grab against a healthy victim together deal 125 hundredths of one round's unarmed damage.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::world::grapples`.</sub>
+
+<a id="duel-grab-finisher-hundredths"></a>**Wounded Finisher Damage Cap** = **225 hundredths** · `duel.grab.finisher_hundredths`
+
+All blows of a grab against a wounded or flanked victim together deal 225 hundredths of one round's unarmed damage.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::world::grapples`.</sub>
 
 <a id="duel-grab-reach-left-ms"></a>**Grab Reach** = **0.2 seconds / 0.2 seconds** (`200 / 200 ms`) · `duel.grab.reach_left_ms`
 
@@ -12915,9 +14206,15 @@ The grab's clip is held 200 ms past its end. The grab reaches for the victim, an
 
 <a id="duel-grab-height-units"></a>**Grab Height** = **0.2 meters** (`8 units`) · `duel.grab.height_units`
 
-A grab takes only a victim standing on the ground within 8 units of the grabber's height, in front of the grabber and within the reach of a punch.
+A grab takes only a victim standing on the ground within 8 units of the grabber's height, in front of the grabber and within the reach of a punch. On a slope the victim may stand higher or lower by what the slope rises over the distance between them (Grab Slope).
 
 <sub>Source: G_GrabClient in code/game/g_active.cpp:2286. Code: `sim::world::grapples`.</sub>
+
+<a id="duel-grab-slope-deg"></a>**Grab Slope** = **25°** · `duel.grab.slope_deg`
+
+A grab takes a victim on a hillside. The victim may stand higher or lower than the grabber by 8 units, plus what a slope of 25 degrees rises over the distance between the two characters. Jedi Academy's maps are flat where its characters fight, but KOTOR's outdoor areas, such as the plains of Dantooine, are hilly.
+
+<sub>Source: kjk, for KOTOR's hilly ground (a grab on a Mandalorian on Dantooine's plains failed, reported on 22 November 2026). Code: `sim::world::grapples`.</sub>
 
 <a id="duel-grab-victim-extra-ms"></a>**Victim Held Longer** = **0.2 seconds** (`200 ms`) · `duel.grab.victim_extra_ms`
 
@@ -12963,9 +14260,21 @@ The first and the third finisher throw the victim back from the grabber at 140 u
 
 <sub>Source: ours, lowered from Jedi Academy's 400 units a second (code/game/wp_saber.cpp:504) at the owner's request of 19 November 2026, so the victim lands about 1.5 to 2 m away rather than about 4 m. Code: `sim::world::grapples`.</sub>
 
+<a id="duel-grab-parry-push"></a>**Parried Grab Recoil** = **3.2 meters per second** (`125 units/s`) · `duel.grab.parry_push`
+
+A grabber whose grab is parried by a ready blade is pushed back at 125 units a second.
+
+<sub>Source: unarmed combat overhaul (2026-12-06), the same as the hardest kick's knockback. Code: `sim::world::grapples`.</sub>
+
+<a id="duel-grab-break-push"></a>**Broken Grab Shove** = **1.8 meters per second** (`70 units/s`) · `duel.grab.break_push`
+
+A victim without the Force who breaks free of a grab shoves the grabber back at 70 units a second. A victim with the Force pushes the grabber back and knocks them down instead.
+
+<sub>Source: unarmed combat overhaul (2026-12-06), half the finisher throw speed. Code: `sim::world::grapples`.</sub>
+
 <a id="duel-grab-let-go-ms"></a>**Foot Let Go** = **3.5 seconds** (`3500 ms`) · `duel.grab.let_go_ms`
 
-The second finisher ends 3500 ms into its clips, when the grabber's hands leave the victim's foot. The victim dies then, and it falls limp from the pose it is in.
+The second finisher lets the victim go 3500 ms into its clips, when the grabber's hands leave the victim's foot. The victim is knocked down then, or dies and falls limp from the pose it is in if a blow already marked it to die.
 
 <sub>Source: the last touch of Jedi Academy's own pair in the second finisher (the probe foot_let_go_measured), at the owner's request of 19 November 2026. Code: `sim::world::grapples`.</sub>
 
@@ -13175,7 +14484,14 @@ character opens or uses a door or an object from within
 2 meters.
 
 If a script orders a move to a place that cannot be reached, the move fails
-after 0.5 seconds. If a character's movement stalls
+after 0.5 seconds. A move to an object never fails this way.
+When the only way to the object leads through a door that will not open for
+the character, such as a locked door, the character walks up to that door
+and waits in front of it. It never passes the door while the door stays
+shut, and walks on once the door opens. When no way leads to the object at
+all, the character stands still and looks for a way again every
+2 seconds or a little more. If a
+character's movement stalls
 6 times in a row, its scripted move ends
 where the character stands.
 
@@ -13193,9 +14509,9 @@ A scripted move ends when the character is within 0.1 meters of its destination,
 
 <a id="scripts-moves-grace-ms"></a>**Failed Move** = **0.5 seconds** (`500 ms`) · `scripts.moves.grace_ms`
 
-A scripted move to a place that cannot be reached fails after 0.5 seconds.
+A scripted move to a place that cannot be reached fails after 0.5 seconds. A scripted move to an object does not fail this way. The character waits, in front of a locked door when one is in the way, until a way to the object opens.
 
-<sub>Source: ours. Code: `sim::script::MOVE_GRACE_MS`.</sub>
+<sub>Source: ours (TSL's executable keeps a move to an object going: `ActionMoveToObject` queues a check that queues the move again until the mover is in range). Code: `sim::script::MOVE_GRACE_MS`.</sub>
 
 <a id="scripts-moves-check-ms"></a>**Path Check** = **0.25 seconds** (`250 ms`) · `scripts.moves.check_ms`
 
@@ -13402,9 +14718,9 @@ A character that jumps, or that an area places or a script creates, finds a free
 
 <a id="scripts-jumps-party-m"></a>**Party Arrival Search** = **10 m** · `scripts.jumps.party_m`
 
-Companions arriving in an area stand within 10 meters of the arrival point. Their place does not need a straight walk back to that point.
+Companions arriving in an area stand within 10 meters of the arrival point. Each companion's place has room for its whole body, so a companion never arrives half inside a wall or a closed door. A companion is placed where a route leads back to the arrival point whenever such a place exists, so the party cannot leave a companion in a pocket it cannot get out of. The route may bend, and the place does not need a straight walk back.
 
-<sub>Source: ours [verify in K1's executable]. Code: `sim::install::stand_among`.</sub>
+<sub>Source: ours [verify in K1's executable]. Code: `sim::install::stand_among_reachable`.</sub>
 
 <a id="scripts-jumps-ring-m"></a>**Jump Search Step** = **1 m** · `scripts.jumps.ring_m`
 
@@ -13423,6 +14739,53 @@ while the door stays closed.
 When a closed door stops a creature, its OnBlocked event runs again every 1 second.
 
 <sub>Source: ours [verify the executable's retry]. Code: `sim::world::scripts::scripts`.</sub>
+
+## <a id="lighting"></a>Lighting
+
+Under the options' Enhanced lighting, smoke, dust and steam take the light
+of the room they are in. A cloud of smoke is dark in a dark corridor and
+light in a bright hangar.
+
+### <a id="lighting-particles"></a>Room Light on Smoke and Dust
+
+Under Enhanced lighting, the particles of smoke, dust, steam, blowing sand
+and falling debris are as bright as the room around them. Fire, sparks,
+energy and the Force's effects shine by their own light and do not change.
+Classic lighting draws every particle as the game does.
+
+Once in each frame the game reads the room's light at each emitter, the
+point that gives birth to the particles. The six sides of that light are
+averaged into one colour, since a particle faces no side. The colour then
+multiplies the colour of every particle of that emitter, on top of any
+colour a script gave it. The game's lamps stay in that light, because the
+particles take no lamp light of their own. A particle's light is never
+lower than 0.04 and never higher than
+1. When an emitter moves into a room with
+other light, its particles' light changes over at most
+0.3 seconds. An emitter with no room light near it keeps
+the area's own light, as before.
+
+<a id="lighting-particles-least"></a>**Darkest Particle Light** = **0.04** · `lighting.particles.least`
+
+The particles of smoke and dust are never darker than 0.04 of their own colour, even in a black room.
+
+The value is on the scale of the game's light levels, the same scale the rooms' lightmaps store. A higher value keeps smoke visible in very dark rooms, and is less true to the room.
+
+<sub>Source: ours, the starting value of the room-lit particles plan (2026-11-30), to be tuned by eye. Code: `game::light_probes::particle_light`.</sub>
+
+<a id="lighting-particles-most"></a>**Brightest Particle Light** = **1** · `lighting.particles.most`
+
+The particles of smoke and dust are never brighter than 1 of their own colour, so smoke is never brighter than a white wall in the same light.
+
+<sub>Source: ours, the starting value of the room-lit particles plan (2026-11-30), to be tuned by eye. Code: `game::light_probes::particle_light`.</sub>
+
+<a id="lighting-particles-ease-ms"></a>**Particle Light Change** = **0.3 seconds** (`300 ms`) · `lighting.particles.ease_ms`
+
+When an emitter of smoke or dust moves into a room with other light, its particles take at most 0.3 seconds to change from black to full light.
+
+The light changes at a steady rate, so a smaller change takes less time. The light does not jump in a single frame.
+
+<sub>Source: ours, the starting value of the room-lit particles plan (2026-11-30), to be tuned by eye. Code: `game::particle_light::eased`.</sub>
 
 ## <a id="engine"></a>Time and Messages
 

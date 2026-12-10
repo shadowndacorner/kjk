@@ -3,7 +3,8 @@
 //! trades with; wearing what the party carries, on the seat's own
 //! character or, for the host, a companion nobody plays; taking a level (its
 //! picks); Security on a lock; closing the party selection screen; making
-//! a companion the party's leader; using an object (a door, a container, a
+//! a companion the party's leader; playing a companion no player controls;
+//! using an object (a door, a container, a
 //! placeable, a creature); reviving a downed party member; using an item
 //! (on itself, or a droid's on a foe); fitting an upgrade into an item and
 //! taking one out; calling or ending a break; readiness for, or forcing, a
@@ -101,6 +102,14 @@ pub enum Action {
     /// or the seat's own character, the player again. As `SetLeader`, the
     /// first seat's only.
     Lead(crate::snapshot::SimId),
+    /// Play party member `body`, a companion no player controls (the HUD's
+    /// portrait click, the leader key, for every seat but the first): the
+    /// seat's choice is kept for it (`drivers::Kept`), so it drives that
+    /// companion from this step, and the one it leaves goes back to its
+    /// mind. Refused for a companion another seat drives or the first seat
+    /// leads, and while the seat's body or the companion is in a
+    /// conversation, a pazaak match or a store (`drivers::assign`).
+    Play(crate::snapshot::SimId),
     /// Solo mode on or off (KOTOR's solo-mode button): the companions
     /// stand where they are rather than following the leader
     /// (`GetSoloMode`).
@@ -252,8 +261,13 @@ pub enum Action {
     /// (by the rule of `Fit`), made together, or none of them
     /// (`script::items::State::assemble`).
     Assemble { item: u32, changes: Vec<Fitting> },
-    /// A combat arena's order (`world::arena`), on an arena level only.
+    /// A combat arena's order (`world::arena`). It is carried out on an
+    /// arena level, and on any other level when the cheat rule lets the
+    /// seat cheat (`world::cheats`).
     Arena(ArenaOrder),
+    /// A console order that changes the game (`world::cheats`). The cheat
+    /// rule decides whether the seat may give it.
+    Cheat(CheatOrder),
     /// Stance set `set` of the level's sets for character `whom`
     /// (`world::stances`). A seat picks for its own character, and the first
     /// seat also for any party member. Set 0 picks the character's table
@@ -264,7 +278,31 @@ pub enum Action {
         whom: crate::snapshot::SimId,
         set: u8,
     },
+    /// The seat's player turned "Join nearby conversations" on or off. With
+    /// it on, the seat's body joins a conversation of the first seat's own
+    /// when it is free and near (`script::dialogue`). A player's game sends
+    /// it each time it connects, because options are not part of a save.
+    JoinTalks(bool),
+    /// The seat's player opened (true) or closed (false) a screen of its
+    /// own machine: a menu, the level-up screen or the workbench. While
+    /// one is open the seat counts as busy and joins no conversation by
+    /// standing near it.
+    Screen(bool),
+    /// A live co-op player's conversation pick (`Reply`, `Skip`, `Point`, or
+    /// `Leave`) sent reliably as an action rather than via `Command::reply`.
+    DialogPick(crate::script::dialogue::Pick),
+    /// A mod action declared in `mod.toml` (`[inputs.<id>]`, kind = "action",
+    /// Phase 2B.2). Delivered on the authority to the `ModAction` hooks of
+    /// `mod_index` with `tag` and up to `MAX_MOD_ACTION_PAYLOAD` (64) bytes.
+    Mod {
+        mod_index: u16,
+        tag: u16,
+        payload: Vec<u8>,
+    },
 }
+
+/// A rebuild's second class byte when it has none (`ArenaOrder::Rebuild`).
+const NO_CLASS: u8 = u8::MAX;
 
 /// What a player orders in a combat arena (`world::arena`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -279,6 +317,113 @@ pub enum ArenaOrder {
     /// `BOTH_DEATH1`…), revived where it lies `falls::ARENA_REVIVE_MS` later
     /// (a playtester's look at each death's get-up).
     Down(u8),
+    /// The Debug Mode character page's orders (`world::arena::edits`). Each sets a
+    /// value and never adds to one, so an order sent twice does no harm.
+    /// `who` is the party member changed: the seat's own character, or a
+    /// companion no other seat plays.
+    ///
+    /// `who` rebuilt as a character of class `class` (`classes.2da` row)
+    /// at total level `level`, every level's picks the game's own. With
+    /// `second`, that many of the levels are in a second class taken on
+    /// top of the first (`levels::Classes::second_classes`): a K1 Jedi
+    /// class on a soldier, scout or scoundrel, or a TSL prestige class on a
+    /// Jedi base class.
+    Rebuild {
+        who: crate::snapshot::SimId,
+        class: u8,
+        level: u8,
+        second: Option<(u8, u8)>,
+    },
+    /// `who`'s ability `ability` (`Ability` order) at `score`.
+    Ability {
+        who: crate::snapshot::SimId,
+        ability: u8,
+        score: u8,
+    },
+    /// `who`'s ranks in skill `skill` (`skills.2da` row).
+    Skill {
+        who: crate::snapshot::SimId,
+        skill: u8,
+        ranks: u8,
+    },
+    /// `who`'s alignment, 0 (dark) to 100 (light).
+    Alignment {
+        who: crate::snapshot::SimId,
+        good_evil: u8,
+    },
+    /// `who`, a player's own character, made the Debug Mode map's starting
+    /// character again (`sheet`), with full hit points and Force points. A
+    /// companion is never restored: the terminal keeps no starting state
+    /// of its own.
+    Restore {
+        who: crate::snapshot::SimId,
+        sheet: Box<crate::combat::Sheet>,
+    },
+}
+
+/// A console order that changes the game (`Action::Cheat`,
+/// `world::cheats`). `Credits` and `Xp` add to the party's totals (clamped
+/// between 0 and the console limits).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheatOrder {
+    /// Who may cheat from now on. Only the first seat may send it.
+    Policy(crate::world::cheats::Rule),
+    /// `count` of the item of this template added to the party's inventory.
+    Item { template: String, count: u16 },
+    /// This many credits added to the party's credits (taken away when
+    /// negative). The total stays between 0 and the console's limit.
+    Credits(i32),
+    /// This many experience points added to the party's experience. The
+    /// total stays between 0 and the console's limit.
+    Xp(i32),
+    /// `who` given full hit points and Force points. With no one named,
+    /// every party member the seat may change.
+    Heal { who: Option<crate::snapshot::SimId> },
+    /// The creature `who` killed in the normal way, so its death script
+    /// runs.
+    Kill { who: Mark },
+    /// The script global `name` set to `value`. A boolean global is set
+    /// true for any value but 0.
+    Global { name: String, value: i32 },
+    /// The script `resref` run with `who` as its caller, or with no caller
+    /// when no one is named. The script reads `params` with KOTOR 2's
+    /// `GetScriptParameter` and `GetScriptStringParameter`.
+    Script {
+        resref: String,
+        who: Option<crate::snapshot::SimId>,
+        params: ScriptParams,
+    },
+    /// Changes nothing but the mark that the game was cheated. The console's
+    /// `warp` sends it, because a warp skips parts of the story outside the
+    /// simulation.
+    Warped,
+}
+
+/// The parameters a console command gives the script it runs
+/// (`CheatOrder::Script`). KOTOR 2's `GetScriptParameter(1)` to
+/// `GetScriptParameter(5)` read `numbers`, and `GetScriptStringParameter`
+/// reads `text`, as they read a conversation script's parameters. `text` is
+/// game text, one character for each byte (`fmt_odyssey::code_page`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScriptParams {
+    pub numbers: [i32; 5],
+    pub text: String,
+}
+
+impl ScriptParams {
+    /// Whether every number is 0 and the text is empty, as a script without
+    /// parameters reads them.
+    pub fn is_empty(&self) -> bool {
+        self.numbers == [0; 5] && self.text.is_empty()
+    }
+}
+
+/// An object a cheat order names: by its id, or by its tag (the nearest
+/// object so tagged to the seat's body).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mark {
+    Id(crate::snapshot::SimId),
+    Tag(String),
 }
 
 /// What a seat asks of its body's readied grenade (`Action::Grenade`).
@@ -415,6 +560,17 @@ impl Workbench {
     }
 }
 
+/// The bench a shown screen (`notice::Bench`) is, as its buttons send it.
+impl From<&crate::notice::Bench> for Workbench {
+    fn from(shown: &crate::notice::Bench) -> Workbench {
+        Workbench {
+            list: shown.list.clone(),
+            lab: shown.lab,
+            maker: shown.maker,
+        }
+    }
+}
+
 /// What a Use does to its object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verb {
@@ -499,6 +655,154 @@ const BAR: u8 = 65;
 const FEAT: u8 = 66;
 const GRENADE: u8 = 67;
 const MINE_KIT: u8 = 68;
+const PLAY: u8 = 69;
+const JOIN_TALKS: u8 = 72;
+const SCREEN: u8 = 73;
+const DIALOG_PICK: u8 = 74;
+const CHEAT: u8 = 75;
+// Tags 76..=80 are reserved for pull request 883 (Multi-PC co-op).
+const MOD_ACTION: u8 = 81;
+
+/// A cheat order's optional object: `u32::MAX` for none.
+const NO_ONE: u32 = u32::MAX;
+
+fn encode_someone(out: &mut Writer, who: Option<crate::snapshot::SimId>) {
+    out.u32(who.map_or(NO_ONE, |who| who.0));
+}
+
+fn decode_someone(input: &mut Reader) -> Result<Option<crate::snapshot::SimId>, DecodeError> {
+    let who = input.u32()?;
+    Ok((who != NO_ONE).then_some(crate::snapshot::SimId(who)))
+}
+
+impl CheatOrder {
+    fn encode(&self, out: &mut Writer) {
+        match self {
+            CheatOrder::Policy(rule) => {
+                out.u8(0);
+                out.u8(rule.code());
+            }
+            CheatOrder::Item { template, count } => {
+                out.u8(1);
+                out.string(template);
+                out.u16(*count);
+            }
+            CheatOrder::Credits(amount) => {
+                out.u8(2);
+                out.u32(*amount as u32);
+            }
+            CheatOrder::Xp(total) => {
+                out.u8(3);
+                out.u32(*total as u32);
+            }
+            CheatOrder::Heal { who } => {
+                out.u8(4);
+                encode_someone(out, *who);
+            }
+            CheatOrder::Kill { who: Mark::Id(id) } => {
+                out.u8(5);
+                out.u32(id.0);
+            }
+            CheatOrder::Kill {
+                who: Mark::Tag(tag),
+            } => {
+                out.u8(6);
+                out.string(tag);
+            }
+            CheatOrder::Global { name, value } => {
+                out.u8(7);
+                out.string(name);
+                out.u32(*value as u32);
+            }
+            CheatOrder::Script {
+                resref,
+                who,
+                params,
+            } if params.is_empty() => {
+                out.u8(8);
+                out.string(resref);
+                encode_someone(out, *who);
+            }
+            CheatOrder::Script {
+                resref,
+                who,
+                params,
+            } => {
+                out.u8(10);
+                out.string(resref);
+                encode_someone(out, *who);
+                for number in params.numbers {
+                    out.u32(number as u32);
+                }
+                out.string(&params.text);
+            }
+            CheatOrder::Warped => out.u8(9),
+        }
+    }
+
+    fn decode(input: &mut Reader) -> Result<CheatOrder, DecodeError> {
+        let at = input.at();
+        Ok(match input.u8()? {
+            0 => {
+                let at = input.at();
+                let code = input.u8()?;
+                let rule = crate::world::cheats::Rule::from_code(code)
+                    .ok_or_else(|| input.invalid("cheat rule", at))?;
+                CheatOrder::Policy(rule)
+            }
+            1 => CheatOrder::Item {
+                template: input.string()?,
+                count: input.u16()?,
+            },
+            2 => CheatOrder::Credits(input.u32()? as i32),
+            3 => CheatOrder::Xp(input.u32()? as i32),
+            4 => CheatOrder::Heal {
+                who: decode_someone(input)?,
+            },
+            5 => CheatOrder::Kill {
+                who: Mark::Id(crate::snapshot::SimId(input.u32()?)),
+            },
+            6 => CheatOrder::Kill {
+                who: Mark::Tag(input.string()?),
+            },
+            7 => CheatOrder::Global {
+                name: input.string()?,
+                value: input.u32()? as i32,
+            },
+            8 => CheatOrder::Script {
+                resref: input.string()?,
+                who: decode_someone(input)?,
+                params: ScriptParams::default(),
+            },
+            9 => CheatOrder::Warped,
+            10 => {
+                let resref = input.string()?;
+                let who = decode_someone(input)?;
+                let mut numbers = [0; 5];
+                for number in &mut numbers {
+                    *number = input.u32()? as i32;
+                }
+                let text = input.string()?;
+                CheatOrder::Script {
+                    resref,
+                    who,
+                    params: ScriptParams { numbers, text },
+                }
+            }
+            _ => return Err(input.invalid("cheat order", at)),
+        })
+    }
+}
+
+/// A byte that is 0 (false) or 1 (true), as an action's flag.
+fn flag(input: &mut Reader) -> Result<bool, DecodeError> {
+    let at = input.at();
+    match input.u8()? {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(input.invalid("flag", at)),
+    }
+}
 
 impl Action {
     pub(crate) fn encode(&self, out: &mut Writer) {
@@ -609,6 +913,10 @@ impl Action {
             }
             Action::Lead(body) => {
                 out.u8(LEAD);
+                out.u32(body.0);
+            }
+            Action::Play(body) => {
+                out.u8(PLAY);
                 out.u32(body.0);
             }
             Action::Solo(on) => {
@@ -745,6 +1053,25 @@ impl Action {
                 out.u8(*page);
             }
             Action::ReturnToShip => out.u8(RETURN_TO_SHIP),
+            Action::JoinTalks(on) => {
+                out.u8(JOIN_TALKS);
+                out.u8(u8::from(*on));
+            }
+            Action::Screen(open) => {
+                out.u8(SCREEN);
+                out.u8(u8::from(*open));
+            }
+            Action::DialogPick(pick) => {
+                out.u8(DIALOG_PICK);
+                let (kind, nth) = match pick {
+                    crate::script::dialogue::Pick::Reply(n) => (0u8, *n),
+                    crate::script::dialogue::Pick::Skip => (1u8, 0),
+                    crate::script::dialogue::Pick::Point(n) => (2u8, *n),
+                    crate::script::dialogue::Pick::Leave => (3u8, 0),
+                };
+                out.u8(kind);
+                out.u8(nth);
+            }
             Action::PickStance { whom, set } => {
                 out.u8(PICK_STANCE);
                 out.u32(whom.0);
@@ -763,7 +1090,63 @@ impl Action {
                         out.u8(3);
                         out.u8(*n);
                     }
+                    ArenaOrder::Rebuild {
+                        who,
+                        class,
+                        level,
+                        second,
+                    } => {
+                        out.u8(4);
+                        out.u32(who.0);
+                        out.u8(*class);
+                        out.u8(*level);
+                        let (second, levels) = second.unwrap_or((NO_CLASS, 0));
+                        out.u8(second);
+                        out.u8(levels);
+                    }
+                    ArenaOrder::Ability {
+                        who,
+                        ability,
+                        score,
+                    } => {
+                        out.u8(5);
+                        out.u32(who.0);
+                        out.u8(*ability);
+                        out.u8(*score);
+                    }
+                    ArenaOrder::Skill { who, skill, ranks } => {
+                        out.u8(6);
+                        out.u32(who.0);
+                        out.u8(*skill);
+                        out.u8(*ranks);
+                    }
+                    ArenaOrder::Alignment { who, good_evil } => {
+                        out.u8(7);
+                        out.u32(who.0);
+                        out.u8(*good_evil);
+                    }
+                    ArenaOrder::Restore { who, sheet } => {
+                        out.u8(8);
+                        out.u32(who.0);
+                        sheet.encode(out);
+                    }
                 }
+            }
+            Action::Cheat(order) => {
+                out.u8(CHEAT);
+                order.encode(out);
+            }
+            Action::Mod {
+                mod_index,
+                tag,
+                payload,
+            } => {
+                out.u8(MOD_ACTION);
+                out.u16(*mod_index);
+                out.u16(*tag);
+                let len = payload.len().min(sim_core::hooks::MAX_MOD_ACTION_PAYLOAD);
+                out.u8(len as u8);
+                out.bytes(&payload[..len]);
             }
         }
     }
@@ -843,6 +1226,7 @@ impl Action {
             SCREEN_CLOSED => Action::ScreenClosed,
             SET_LEADER => Action::SetLeader(input.u8()?),
             LEAD => Action::Lead(crate::snapshot::SimId(input.u32()?)),
+            PLAY => Action::Play(crate::snapshot::SimId(input.u32()?)),
             TRAVEL => Action::Travel(input.u8()?),
             SOLO => Action::Solo(input.u8()? != 0),
             PUT => Action::Put {
@@ -947,6 +1331,19 @@ impl Action {
             FORFEIT => Action::Forfeit,
             SUB_SCREEN => Action::SubScreen(input.u8()?),
             RETURN_TO_SHIP => Action::ReturnToShip,
+            JOIN_TALKS => Action::JoinTalks(flag(input)?),
+            SCREEN => Action::Screen(flag(input)?),
+            DIALOG_PICK => {
+                let kind = input.u8()?;
+                let nth = input.u8()?;
+                match kind {
+                    0 => Action::DialogPick(crate::script::dialogue::Pick::Reply(nth)),
+                    1 => Action::DialogPick(crate::script::dialogue::Pick::Skip),
+                    2 => Action::DialogPick(crate::script::dialogue::Pick::Point(nth)),
+                    3 => Action::DialogPick(crate::script::dialogue::Pick::Leave),
+                    _ => return Err(input.invalid("dialog pick", at)),
+                }
+            }
             PICK_STANCE => Action::PickStance {
                 whom: crate::snapshot::SimId(input.u32()?),
                 set: input.u8()?,
@@ -958,8 +1355,51 @@ impl Action {
                     1 => ArenaOrder::Clear,
                     2 => ArenaOrder::God,
                     3 => ArenaOrder::Down(input.u8()?),
+                    4 => ArenaOrder::Rebuild {
+                        who: crate::snapshot::SimId(input.u32()?),
+                        class: input.u8()?,
+                        level: input.u8()?,
+                        second: match (input.u8()?, input.u8()?) {
+                            (NO_CLASS, _) => None,
+                            second => Some(second),
+                        },
+                    },
+                    5 => ArenaOrder::Ability {
+                        who: crate::snapshot::SimId(input.u32()?),
+                        ability: input.u8()?,
+                        score: input.u8()?,
+                    },
+                    6 => ArenaOrder::Skill {
+                        who: crate::snapshot::SimId(input.u32()?),
+                        skill: input.u8()?,
+                        ranks: input.u8()?,
+                    },
+                    7 => ArenaOrder::Alignment {
+                        who: crate::snapshot::SimId(input.u32()?),
+                        good_evil: input.u8()?,
+                    },
+                    8 => ArenaOrder::Restore {
+                        who: crate::snapshot::SimId(input.u32()?),
+                        sheet: Box::new(crate::combat::Sheet::decode(input)?),
+                    },
                     _ => return Err(input.invalid("arena order", at)),
                 })
+            }
+            CHEAT => Action::Cheat(CheatOrder::decode(input)?),
+            MOD_ACTION => {
+                let mod_index = input.u16()?;
+                let tag = input.u16()?;
+                let len_at = input.at();
+                let len = usize::from(input.u8()?);
+                if len > sim_core::hooks::MAX_MOD_ACTION_PAYLOAD {
+                    return Err(input.invalid("mod action payload", len_at));
+                }
+                let payload = input.take(len)?.to_vec();
+                Action::Mod {
+                    mod_index,
+                    tag,
+                    payload,
+                }
             }
             _ => return Err(input.invalid("action", at)),
         })
@@ -987,6 +1427,7 @@ impl Action {
             | Action::ShowParty
             | Action::SetLeader(_)
             | Action::Lead(_)
+            | Action::Play(_)
             | Action::Solo(_)
             | Action::Travel(_)
             | Action::Use { .. }
@@ -1023,7 +1464,12 @@ impl Action {
             | Action::ReturnToShip
             | Action::Forfeit
             | Action::Arena(_)
-            | Action::PickStance { .. } => None,
+            | Action::Cheat(_)
+            | Action::PickStance { .. }
+            | Action::JoinTalks(_)
+            | Action::Screen(_)
+            | Action::DialogPick(_)
+            | Action::Mod { .. } => None,
         }
     }
 

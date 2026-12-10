@@ -22,6 +22,10 @@
 //!   the item kinds, then mines, leaves out what
 //!   is on the bar, what is hidden and lower tiers not shown, and lists
 //!   mines only for a character with a rank in Demolitions;
+//! - a device the party carries is offered for the bar but never shown on
+//!   the wheel, goes in the first empty slot once, stays off after the
+//!   player takes it off, and is left off a full bar;
+//! - a bar from a snapshot older than devices on the bar reads no device;
 //! - a player's bar is filled by the host's first step, and a client's
 //!   predicted step leaves it unfilled;
 //! - with no game data, the fill and the wheel go by Jedi Academy's own
@@ -100,8 +104,10 @@ fn others() -> Vec<Content> {
 
 fn content_bits() -> Result<String, String> {
     let mut seen = Contents::default();
+    // A device is kept apart from a power of the same row.
     let shared: Vec<Content> = others()
         .into_iter()
+        .chain([Content::Power(SONIC), Content::Device(SONIC)])
         .filter(|content| {
             let had = seen.has(*content);
             seen.insert(*content);
@@ -117,6 +123,10 @@ fn content_bits() -> Result<String, String> {
 /// A bar holding each kind of content, two hidden powers, one shown lower
 /// tier, every content seen by the fill, and the first fill done.
 fn full_bar() -> Bar {
+    full_bar_with(true)
+}
+
+fn full_bar_with(with_launcher: bool) -> Bar {
     let contents = [
         Content::Power(10),
         Content::Item(Shelf::Grenade),
@@ -133,7 +143,9 @@ fn full_bar() -> Bar {
     bar.hidden.insert(300);
     bar.unhidden.insert(7);
     for content in others() {
-        bar.seen.insert(content);
+        if with_launcher || !matches!(content, Content::Item(Shelf::Launcher)) {
+            bar.seen.insert(content);
+        }
     }
     bar.filled = true;
     bar
@@ -141,7 +153,7 @@ fn full_bar() -> Bar {
 
 /// Both the full bar and an empty one come back from their bytes.
 fn round_trip() -> Result<String, String> {
-    let empty_size = SLOTS + 4 * 2 + 1;
+    let empty_size = SLOTS + 5 * 2 + 1;
     let mut sizes = Vec::new();
     for bar in [full_bar(), Bar::default()] {
         let mut out = Writer::default();
@@ -171,7 +183,7 @@ fn old_snapshot_has_empty_bar() -> Result<String, String> {
     };
     let mut old = Writer::default();
     sheet.encode_as(&mut old, versions);
-    sheet.picks.encode(&mut old);
+    sheet.picks.encode_as(&mut old, false, false);
     let mut input = Reader::new("probe", &old.0).with_versions(versions);
     let read_old = crate::snapshot::decode_sheet(&mut input).map(|sheet| sheet.bar);
     let old_whole = input.finish();
@@ -192,6 +204,7 @@ fn old_snapshot_has_empty_bar() -> Result<String, String> {
 /// slots 7 to 10 are empty.
 fn six_slot_snapshot() -> Result<String, String> {
     let bar = full_bar();
+    let expected = full_bar_with(false);
     let versions = Versions {
         snapshot: crate::since::snapshot::FEAT_ACTION_BAR_TEN_SLOTS.1 - 1,
         ..Versions::THIS_BUILD
@@ -200,14 +213,16 @@ fn six_slot_snapshot() -> Result<String, String> {
     bar.encode(&mut now);
     bar.encode_as(&mut old, versions);
     // An empty slot takes one byte, and the old bar has four slots fewer.
-    if now.0.len() != old.0.len() + (SLOTS - KEPT) {
+    // The old bar also has no set of devices seen (two bytes when empty),
+    // and clears the wrist launcher bit from `seen` (two bytes).
+    if now.0.len() != old.0.len() + (SLOTS - KEPT) + 2 + 2 {
         return Err(format!("{} bytes now, {} before", now.0.len(), old.0.len()));
     }
     let mut input = Reader::new("probe", &old.0).with_versions(versions);
     let read = Bar::decode(&mut input);
     let whole = input.finish();
     check(
-        read == Ok(bar) && whole.is_ok(),
+        read == Ok(expected) && whole.is_ok(),
         format!("read {read:?}, rest {whole:?}"),
     )
 }
@@ -238,11 +253,89 @@ fn shown_slots() -> Result<String, String> {
 /// A medpac's and a fragmentation grenade's `spells.2da` rows.
 const MEDPAC: u16 = 64;
 const GRENADE: u16 = 87;
+/// The Sonic Emitter's `spells.2da` row in K1.
+const SONIC: u16 = 68;
+
+/// A device the party carries (the Sonic Emitter) is offered for the bar
+/// but never shown on the wheel. The bar's placement puts it in the first
+/// empty slot once. After the player takes it off the bar, it stays off.
+/// A full bar only marks it as seen.
+fn devices_placed() -> Result<String, String> {
+    let sheet = soldier();
+    let (offered, on_wheel) = with_rules((false, &[SONIC]), |rules| {
+        let offered = crate::combat::bar::assignable(&sheet, rules);
+        let on_wheel = wheel(&sheet, rules, 0, &|_| false);
+        let device = Content::Device(SONIC);
+        (offered.contains(&device), on_wheel.contains(&device))
+    });
+    let mut bar = Bar::default();
+    for slot in 0..4 {
+        bar.put(slot, Content::Power(slot as u16));
+    }
+    let placed = bar.place_devices(&[SONIC]);
+    let slot = bar.slot_of(Content::Device(SONIC));
+    let again = bar.place_devices(&[SONIC]);
+    bar.clear(4);
+    let after_clear = bar.place_devices(&[SONIC]);
+    let mut full = Bar::default();
+    for slot in 0..SLOTS {
+        full.put(slot, Content::Power(slot as u16));
+    }
+    let full_placed = full.place_devices(&[SONIC]);
+    let full_seen = full.seen.has(Content::Device(SONIC));
+    let full_has = full.slot_of(Content::Device(SONIC)).is_some();
+    check(
+        offered
+            && !on_wheel
+            && placed
+            && slot == Some(4)
+            && !again
+            && !after_clear
+            && bar.slot_of(Content::Device(SONIC)).is_none()
+            && full_placed
+            && full_seen
+            && !full_has,
+        format!(
+            "offered {offered}, on the wheel {on_wheel}, placed {placed} in {slot:?}, \
+             placed again {again}, placed after clearing {after_clear}, \
+             a full bar changed {full_placed}, seen {full_seen}, holds it {full_has}"
+        ),
+    )
+}
+
+/// A bar with a device comes back whole from its bytes. A snapshot older
+/// than devices on the bar writes the device's slot as an empty one and
+/// leaves out the devices seen, so the next step places the device again.
+fn device_snapshot() -> Result<String, String> {
+    let mut bar = Bar::default();
+    bar.put(0, Content::Power(10));
+    bar.place_devices(&[SONIC]);
+    let mut now = Writer::default();
+    bar.encode(&mut now);
+    let read_now = Bar::decode(&mut Reader::new("probe", &now.0));
+    let versions = Versions {
+        snapshot: crate::since::snapshot::FIX_SONIC_EMITTER_BAR.1 - 1,
+        ..Versions::THIS_BUILD
+    };
+    let mut old = Writer::default();
+    bar.encode_as(&mut old, versions);
+    let mut input = Reader::new("probe", &old.0).with_versions(versions);
+    let read_old = Bar::decode(&mut input);
+    let whole = input.finish();
+    let mut want_old = Bar::default();
+    want_old.put(0, Content::Power(10));
+    check(
+        read_now == Ok(bar) && read_old == Ok(want_old) && whole.is_ok(),
+        format!("now reads {read_now:?}, old reads {read_old:?} ({whole:?})"),
+    )
+}
 
 /// Runs `run` with the probes' own game data: Stun and the powers of
 /// Shock's, Push's and Wound's chains are used on enemies, and each tier
-/// of Shock's, Wound's and Cure's chains needs the one below it. `mines` says whether the party carries a mine kit.
-fn with_rules<R>(mines: bool, run: impl FnOnce(&Rules) -> R) -> R {
+/// of Shock's, Wound's and Cure's chains needs the one below it. `mines`
+/// says whether the party carries a mine kit, and `devices` which devices
+/// it carries.
+fn with_rules<R>((mines, devices): (bool, &[u16]), run: impl FnOnce(&Rules) -> R) -> R {
     let hostile = |row: u16| [SHOCK, LIGHTNING, STORM, PUSH, WOUND, CHOKE, STUN].contains(&row);
     let prerequisites = BTreeMap::from(
         [
@@ -254,10 +347,12 @@ fn with_rules<R>(mines: bool, run: impl FnOnce(&Rules) -> R) -> R {
         .map(|(power, needs)| (power, [Some(needs), None])),
     );
     run(&Rules {
+        game: crate::combat::passive::Game::K1,
         hostile: &hostile,
         prerequisites: &prerequisites,
         library: None,
         mines,
+        devices,
     })
 }
 
@@ -297,6 +392,24 @@ fn soldier() -> Sheet {
     sheet
 }
 
+/// A soldier with Flurry, Critical Strike and Power Attack, no powers, a
+/// vibroblade alone in the right hand, grenades and medpacs. A single blade
+/// takes no feat attack in the first fill, though its feat attacks switch
+/// its saber style when the player puts them on the bar.
+fn swordsman() -> Sheet {
+    let mut sheet = Sheet::dev_soldier();
+    sheet.weapons = [sheet.weapons[1], None];
+    sheet.feats = [
+        feats::FLURRY[0],
+        feats::CRITICAL_STRIKE[0],
+        feats::POWER_ATTACK[0],
+    ]
+    .into_iter()
+    .fold(sheet.feats, |known, row| known.with(row));
+    sheet.items = carrying(&[GRENADE, MEDPAC]);
+    sheet
+}
+
 /// A droid with no powers, no feat attacks and no items.
 fn droid() -> Sheet {
     Sheet {
@@ -308,7 +421,7 @@ fn droid() -> Sheet {
 /// Settles `sheet`'s bar with the right hand's weapon, as the world does.
 fn settled(sheet: &mut Sheet) -> bool {
     let mut bar = sheet.bar;
-    let changed = with_rules(false, |rules| bar.settle(sheet, rules, 0));
+    let changed = with_rules((false, &[]), |rules| bar.settle(sheet, rules, 0));
     sheet.bar = bar;
     changed
 }
@@ -320,7 +433,7 @@ fn slots(first: [Option<Content>; FILLED]) -> [Option<Content>; SLOTS] {
     slots
 }
 
-type Characters = [(&'static str, fn() -> Sheet, [Option<Content>; FILLED]); 3];
+type Characters = [(&'static str, fn() -> Sheet, [Option<Content>; FILLED]); 4];
 
 /// Each character and its first fill.
 const CHARACTERS: Characters = [
@@ -341,6 +454,16 @@ const CHARACTERS: Characters = [
             Some(Content::Feat(FeatLine::PowerBlast)),
             Some(Content::Item(Shelf::Grenade)),
             Some(Content::Item(Shelf::Medpac)),
+            None,
+        ],
+    ),
+    (
+        "swordsman",
+        swordsman,
+        [
+            Some(Content::Item(Shelf::Grenade)),
+            Some(Content::Item(Shelf::Medpac)),
+            None,
             None,
         ],
     ),
@@ -449,7 +572,7 @@ fn wheel_groups() -> Result<String, String> {
     let mut sheet = jedi();
     sheet.powers = sheet.powers.with(SPEED);
     sheet.skills[skills::DEMOLITIONS] = 1;
-    let (listed, groups): (Vec<Content>, Vec<_>) = with_rules(true, |rules| {
+    let (listed, groups): (Vec<Content>, Vec<_>) = with_rules((true, &[]), |rules| {
         let listed = wheel(&sheet, rules, 0, &|_| false);
         let groups = listed.iter().map(|content| rules.group(*content)).collect();
         (listed, groups)
@@ -474,7 +597,7 @@ fn wheel_lists() -> Result<String, String> {
     let mut sheet = jedi();
     sheet.bar.put(0, Content::Power(LIGHTNING));
     sheet.bar.filled = true;
-    with_rules(false, |rules| {
+    with_rules((false, &[]), |rules| {
         let listed = |sheet: &Sheet| wheel(sheet, rules, 0, &|_| false);
         let first = listed(&sheet);
         let at = |content| {
@@ -504,7 +627,7 @@ fn wheel_mines_need_demolitions() -> Result<String, String> {
         .map(|ranks| {
             let mut sheet = soldier();
             sheet.skills[skills::DEMOLITIONS] = ranks;
-            let listed = with_rules(true, |rules| wheel(&sheet, rules, 0, &|_| false));
+            let listed = with_rules((true, &[]), |rules| wheel(&sheet, rules, 0, &|_| false));
             (ranks, listed.contains(&Content::Mine))
         })
         .collect();
@@ -524,7 +647,7 @@ fn item_feat_listed() -> Result<String, String> {
     let mut visored = plain;
     visored.gear.feats.insert(feats::POWER_BLAST[1]);
     let listed = |sheet: &Sheet| {
-        with_rules(false, |rules| {
+        with_rules((false, &[]), |rules| {
             crate::combat::bar::assignable(sheet, rules)
                 .contains(&Content::Feat(FeatLine::PowerBlast))
         })
@@ -543,7 +666,7 @@ fn item_feat_listed() -> Result<String, String> {
 fn wheel_empty() -> Result<String, String> {
     let mut sheet = droid();
     settled(&mut sheet);
-    let listed = with_rules(true, |rules| wheel(&sheet, rules, 0, &|_| false));
+    let listed = with_rules((true, &[]), |rules| wheel(&sheet, rules, 0, &|_| false));
     check(listed.is_empty(), format!("listed {listed:?}"))
 }
 
@@ -586,12 +709,17 @@ fn filled_in_the_world() -> Result<String, String> {
 /// the wheel lists Pull before Heal.
 fn no_library() -> Result<String, String> {
     let mut sheet = jedi();
-    let (bar, listed) = Rules::with(None, false, |rules| {
-        let mut bar = sheet.bar;
-        bar.settle(&sheet, rules, 0);
-        sheet.bar = bar;
-        (*bar.slots(), wheel(&sheet, rules, 0, &|_| false))
-    });
+    let (bar, listed) = Rules::with(
+        crate::combat::passive::Game::K1,
+        None,
+        (false, &[]),
+        |rules| {
+            let mut bar = sheet.bar;
+            bar.settle(&sheet, rules, 0);
+            sheet.bar = bar;
+            (*bar.slots(), wheel(&sheet, rules, 0, &|_| false))
+        },
+    );
     let at = |row| {
         listed
             .iter()
@@ -930,7 +1058,9 @@ fn edit_refused() -> Result<String, String> {
             snapshot
                 .body(Seat(0))
                 .and_then(|body| body.sheet)
-                .map(|sheet| (sheet.bar, sheet.picks))
+                // The mark of a line the player picked changes nothing the
+                // character fights with.
+                .map(|sheet| (sheet.bar, sheet.picks.without_marks()))
         };
         let before = state(&world.snapshot());
         let after = state(&edit_step(&mut world, Some((seat, action(bodies)))));
@@ -943,9 +1073,178 @@ fn edit_refused() -> Result<String, String> {
     check(true, seen.join("; "))
 }
 
+/// Darts and rockets form a separate `Shelf::Launcher` entry ("Wrist launcher")
+/// on the assignable bar list and power wheel only when wearing a wrist launcher,
+/// while regular grenades stay on `Shelf::Grenade`.
+fn wrist_launcher_shelf() -> Result<String, String> {
+    use crate::combat::gear::traits;
+    use crate::combat::items::Pack;
+    use crate::combat::spells::{
+        ITEM_ABILITY_ADRENAL_SHOT_STRENGTH, ITEM_ABILITY_DART_POISON, ITEM_ABILITY_ENERGY_SHIELD,
+        ITEM_ABILITY_GRENADE_FRAGMENTATION, ITEM_ABILITY_MED_PACK, ITEM_ABILITY_ROCKET_EXPLOSIVE,
+    };
+    let carried = [
+        Some(Carried {
+            row: ITEM_ABILITY_MED_PACK,
+            count: 2,
+        }),
+        Some(Carried {
+            row: ITEM_ABILITY_ADRENAL_SHOT_STRENGTH,
+            count: 2,
+        }),
+        Some(Carried {
+            row: ITEM_ABILITY_ENERGY_SHIELD,
+            count: 2,
+        }),
+        Some(Carried {
+            row: ITEM_ABILITY_GRENADE_FRAGMENTATION,
+            count: 2,
+        }),
+        Some(Carried {
+            row: ITEM_ABILITY_ROCKET_EXPLOSIVE,
+            count: 2,
+        }),
+    ];
+    let list = |launcher: bool| {
+        let mut sheet = Sheet::dev_soldier();
+        sheet.items = carried;
+        if launcher {
+            sheet.gear.traits |= traits::WRIST_LAUNCHER;
+        }
+        let listed = Rules::with(
+            crate::combat::passive::Game::Tsl,
+            None,
+            (false, &[]),
+            |rules| {
+                (
+                    crate::combat::bar::assignable(&sheet, rules),
+                    wheel(&sheet, rules, 0, &|_| false),
+                )
+            },
+        );
+        let keyed_launcher = Pack::default()
+            .keyed(&sheet, Shelf::Launcher, 0)
+            .map(|(_, c)| c.row);
+        let keyed_grenade = Pack::default()
+            .keyed(&sheet, Shelf::Grenade, 0)
+            .map(|(_, c)| c.row);
+        (listed, keyed_launcher, keyed_grenade)
+    };
+    let ((no_bar, no_wheel), no_key, no_grenade) = list(false);
+    let ((yes_bar, yes_wheel), yes_key, yes_grenade) = list(true);
+    let dart_use = crate::combat::items::use_of(ITEM_ABILITY_DART_POISON);
+
+    // Pre-launcher snapshots/saves with a rocket picked on Shelf::Grenade
+    // migrate it to Shelf::Launcher on decode, and keyed/grenade pull ignore
+    // any stale launcher row left on Shelf::Grenade.
+    let mut old_rocket_buf = Writer::default();
+    old_rocket_buf.bytes(&[0u8; 7]);
+    old_rocket_buf.u8(0);
+    old_rocket_buf.u8(0);
+    old_rocket_buf.u16(u16::MAX); // Medpac (0)
+    old_rocket_buf.u16(u16::MAX); // Stim (1)
+    old_rocket_buf.u16(u16::MAX); // Shield (2)
+    old_rocket_buf.u16(ITEM_ABILITY_ROCKET_EXPLOSIVE); // Grenade (3) held a rocket before this change
+    old_rocket_buf.u8(0);
+    old_rocket_buf.u16(0);
+    let mut rdr = Reader::new("old_rocket_pick", &old_rocket_buf.0);
+    let decoded_picks = Picks::decode(&mut rdr, true, true, true, false)
+        .map_err(|e| format!("decode old rocket pick: {e}"))?;
+    let migrated_ok = decoded_picks.item(Shelf::Launcher) == Some(ITEM_ABILITY_ROCKET_EXPLOSIVE)
+        && decoded_picks.item(Shelf::Grenade).is_none();
+
+    // Even if a stale rocket row sits in Shelf::Grenade (e.g. a new-header
+    // struct before migrate::save runs), Pack::keyed and grenades::pull
+    // ignore it and fall back to an actual grenade.
+    let mut dirty_buf = Writer::default();
+    dirty_buf.bytes(&[0u8; 7]);
+    dirty_buf.u8(0);
+    dirty_buf.u8(0);
+    dirty_buf.u16(u16::MAX); // Medpac (0)
+    dirty_buf.u16(u16::MAX); // Stim (1)
+    dirty_buf.u16(u16::MAX); // Shield (2)
+    dirty_buf.u16(ITEM_ABILITY_ROCKET_EXPLOSIVE); // Stale rocket on Grenade shelf (3)
+    dirty_buf.u16(u16::MAX); // Launcher (4)
+    dirty_buf.u8(0);
+    dirty_buf.u16(0);
+    let mut dirty_rdr = Reader::new("dirty_rocket_pick", &dirty_buf.0);
+    let dirty_picks = Picks::decode(&mut dirty_rdr, true, true, true, true)
+        .map_err(|e| format!("decode dirty rocket pick: {e}"))?;
+    let mut dirty_sheet = Sheet::dev_soldier();
+    dirty_sheet.items = carried;
+    dirty_sheet.gear.traits |= traits::WRIST_LAUNCHER;
+    dirty_sheet.picks = dirty_picks;
+    let dirty_pack = Pack::default();
+    let clean_grenade = dirty_pack
+        .keyed(&dirty_sheet, Shelf::Grenade, 0)
+        .map(|(_, c)| c.row);
+    let mut pull_pack = Pack::default();
+    let _ = crate::combat::grenades::pull(
+        &mut pull_pack,
+        (&carried, dirty_sheet.picks.item(Shelf::Grenade)),
+        0,
+        true,
+        0,
+    );
+    let thrown_row = crate::combat::grenades::pull(
+        &mut pull_pack,
+        (&carried, dirty_sheet.picks.item(Shelf::Grenade)),
+        0,
+        false,
+        10,
+    )
+    .map(|(k, _)| k.row);
+    let slotted_ok = dirty_picks
+        .slotted(&carried.into_iter().flatten().collect::<Vec<_>>(), false)
+        .iter()
+        .any(|c| c.row == ITEM_ABILITY_GRENADE_FRAGMENTATION);
+
+    // Pre-launcher snapshot encoding of Bar clears Shelf::Launcher's slot and
+    // seen bit (>= 13) so older decoders never reject the set.
+    let mut bar = Bar::default();
+    bar.put(0, Content::Item(Shelf::Launcher));
+    bar.seen.insert(Content::Item(Shelf::Launcher));
+    let old_versions = Versions {
+        snapshot: crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05.1 - 1,
+        ..Versions::THIS_BUILD
+    };
+    let mut old_bar_bytes = Writer::default();
+    bar.encode_as(&mut old_bar_bytes, old_versions);
+    let mut bar_rdr = Reader::new("old_bar_launcher", &old_bar_bytes.0).with_versions(old_versions);
+    let decoded_bar = Bar::decode(&mut bar_rdr).map_err(|e| format!("decode old bar: {e}"))?;
+    let bar_finish = bar_rdr.finish().is_ok();
+    let old_bar_stripped = decoded_bar.slots()[0].is_none()
+        && !decoded_bar.seen.has(Content::Item(Shelf::Launcher))
+        && bar_finish;
+
+    let ok = dart_use == Some(crate::combat::items::Use::Launcher)
+        && !no_bar.contains(&Content::Item(Shelf::Launcher))
+        && !no_wheel.contains(&Content::Item(Shelf::Launcher))
+        && no_key.is_none()
+        && no_grenade == Some(ITEM_ABILITY_GRENADE_FRAGMENTATION)
+        && yes_bar.contains(&Content::Item(Shelf::Launcher))
+        && yes_wheel.contains(&Content::Item(Shelf::Launcher))
+        && yes_bar.contains(&Content::Item(Shelf::Grenade))
+        && yes_key == Some(ITEM_ABILITY_ROCKET_EXPLOSIVE)
+        && yes_grenade == Some(ITEM_ABILITY_GRENADE_FRAGMENTATION)
+        && migrated_ok
+        && clean_grenade == Some(ITEM_ABILITY_GRENADE_FRAGMENTATION)
+        && thrown_row == Some(ITEM_ABILITY_GRENADE_FRAGMENTATION)
+        && slotted_ok
+        && old_bar_stripped;
+    check(
+        ok,
+        format!(
+            "without launcher ({no_key:?}, {no_grenade:?}), with launcher ({yes_key:?}, {yes_grenade:?}), migrated {migrated_ok}, clean {clean_grenade:?}/{thrown_row:?}, stripped {old_bar_stripped}"
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     type Case = fn() -> Result<String, String>;
-    let cases: [(&'static str, Case); 20] = [
+    let cases: [(&'static str, Case); 23] = [
+        ("bar_devices_placed", devices_placed),
+        ("bar_device_snapshot", device_snapshot),
         ("bar_put_and_swap", put_and_swap),
         ("bar_put_out_of_range", put_out_of_range),
         ("bar_clear_empties", clear_empties),
@@ -969,6 +1268,7 @@ pub fn probes() -> Checks {
         ("bar_feat_set_and_toggle", feat_set_and_toggle),
         ("bar_action_round_trip", action_round_trip),
         ("bar_edit_refused", edit_refused),
+        ("bar_wrist_launcher_shelf", wrist_launcher_shelf),
     ];
     let later = LATER.into_iter().map(|case| (case.0, later(case)));
     cases

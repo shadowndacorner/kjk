@@ -1,7 +1,8 @@
 //! The resolver's precedence on installs written here (journal
 //! 2026-11-05-override-precedence): `override/` over a module's archives, a
 //! `.mod` standing for its RIMs and `_dlg.erf`, `patch.erf` over a module,
-//! a module's `.rim` over its `_s.rim`, TSL's override subfolders,
+//! a module's `.rim` over its `_s.rim`, TSL's override subfolders, a
+//! texture held as both a TPC and a TGA,
 //! co-op's check covering just the override files the resolver reads, and
 //! the Steam Workshop items TSL loads, in its load order.
 
@@ -455,6 +456,160 @@ fn workshop_case(
     }
 }
 
+/// The conversations the override folders hold (`Resolver::override_names`):
+/// the game's own `override/`, its subfolder one level down (TSL), and a
+/// Workshop item's `override/`. A module's archives are not override
+/// folders, the game's or an item's. A script may start any of these
+/// conversations by a name it puts together as it runs, so the script
+/// library gathers them all (`session::library`).
+fn override_conversations() -> Result<String, String> {
+    let files = [
+        (
+            "modules/m01.rim",
+            archive(b"RIM V1.0", &[("in_rim", DLG, b"rim")]),
+        ),
+        ("override/train_form.dlg", b"game".to_vec()),
+        ("override/sub/in_sub.dlg", b"game".to_vec()),
+        ("override/m_train.ncs", b"game".to_vec()),
+    ];
+    let items = [(
+        7,
+        vec![
+            ("override/in_item.dlg", b"w7".to_vec()),
+            (
+                "modules/m01.mod",
+                archive(b"MOD V1.0", &[("in_mod", DLG, b"w7")]),
+            ),
+        ],
+    )];
+    let (written, index) = workshop_install("override-talks", &files, &items)?;
+    let resolver = Resolver::open(Game::Kotor2, &index, Some("m01"), TextureQuality::High)
+        .map_err(|error| error.to_string());
+    remove(&written);
+    let got = resolver?.override_names(DLG);
+    let expected = ["in_item", "in_sub", "train_form"];
+    if got == expected {
+        Ok(got.join(", "))
+    } else {
+        Err(format!(
+            "got {got:?}, the override folders hold {expected:?}"
+        ))
+    }
+}
+
+const TPC: ResType = ResType::TPC;
+const TGA: ResType = ResType::TGA;
+
+/// Which copy of each texture in `names` the games load from `index`'s
+/// install: its layer, its type and its bytes.
+fn textures_in(index: &DirIndex, game: Game, names: &[&str]) -> Vec<String> {
+    let resolver = match Resolver::open(game, index, Some("m01"), TextureQuality::High) {
+        Ok(resolver) => resolver,
+        Err(error) => return vec![error.to_string()],
+    };
+    names
+        .iter()
+        .map(|name| match resolver.find_any(name, &[TPC, TGA]) {
+            Some((restype, found)) => format!(
+                "{name}={}:{}:{}",
+                found.layer.name,
+                restype.extension().unwrap_or("?"),
+                found.location.read().map_or_else(
+                    |error| format!("unreadable ({error})"),
+                    |bytes| String::from_utf8_lossy(&bytes).into_owned()
+                )
+            ),
+            None => format!("{name}=-"),
+        })
+        .collect()
+}
+
+/// A texture held as both a TPC and a TGA loads as both games' executables
+/// choose. The copy of each type comes from its best source, and the type
+/// whose source is of the better kind wins: a folder, then a RIM, then an
+/// ERF, then a BIF. Between two sources of one kind the TPC wins. So a TPC
+/// and a TGA both in `override/` load the TPC (Vurt's Visual Resurgence
+/// with High Quality Blasters), and a TGA in `override/` loads over a
+/// texture pack's TPC. A module's `.mod` and `patch.erf` are ERFs like the
+/// texture pack, so their TGA loses to the pack's TPC. A RIM's TGA beats
+/// it. In TSL, a TGA in a Workshop item's `override/` loses to a TPC in the
+/// game's own `override/`, because both are folders.
+fn texture_formats() -> Result<String, String> {
+    let pack = archive(
+        b"ERF V1.0",
+        &[
+            ("both", TPC, b"pack"),
+            ("loose", TPC, b"pack"),
+            ("in_mod", TPC, b"pack"),
+            ("in_patch", TPC, b"pack"),
+            ("in_rim", TPC, b"pack"),
+        ],
+    );
+    let files = [
+        ("texturepacks/swpc_tex_tpa.erf", pack),
+        ("override/both.tpc", b"override".to_vec()),
+        ("override/both.tga", b"override".to_vec()),
+        ("override/loose.tga", b"override".to_vec()),
+        (
+            "modules/m01.mod",
+            archive(b"MOD V1.0", &[("in_mod", TGA, b"mod")]),
+        ),
+        (
+            "patch.erf",
+            archive(b"ERF V1.0", &[("in_patch", TGA, b"patch")]),
+        ),
+        (
+            "rims/global.rim",
+            archive(b"RIM V1.0", &[("in_rim", TGA, b"rim")]),
+        ),
+    ];
+    let root = install("texture-formats", &files)?;
+    let k1 = DirIndex::build(&root)
+        .map(|index| {
+            textures_in(
+                &index,
+                Game::Kotor1,
+                &["both", "loose", "in_mod", "in_patch", "in_rim"],
+            )
+        })
+        .map_err(|error| error.to_string());
+    let _ = std::fs::remove_dir_all(&root);
+    let k1 = k1?;
+    let picks = [
+        "both=override:tpc:override",
+        "loose=override:tga:override",
+        "in_mod=texturepacks/swpc_tex_tpa.erf:tpc:pack",
+        "in_patch=texturepacks/swpc_tex_tpa.erf:tpc:pack",
+        "in_rim=rims/global.rim:tga:rim",
+    ];
+    if k1 != picks {
+        return Err(format!("got {k1:?}, the games pick {picks:?}"));
+    }
+    let files = [
+        ("modules/m01.rim", archive(b"RIM V1.0", &[])),
+        ("override/game_tpc.tpc", b"game".to_vec()),
+        ("override/item_tpc.tga", b"game".to_vec()),
+    ];
+    let items = [(
+        7,
+        vec![
+            ("override/game_tpc.tga", b"item".to_vec()),
+            ("override/item_tpc.tpc", b"item".to_vec()),
+        ],
+    )];
+    let (written, index) = workshop_install("texture-formats-ws", &files, &items)?;
+    let tsl = textures_in(&index, Game::Kotor2, &["game_tpc", "item_tpc"]);
+    remove(&written);
+    let picks = [
+        "game_tpc=override:tpc:game",
+        "item_tpc=workshop/7/override:tpc:item",
+    ];
+    if tsl != picks {
+        return Err(format!("got {tsl:?}, TSL picks {picks:?}"));
+    }
+    Ok(format!("k1: {}; tsl: {}", k1.join(", "), tsl.join(", ")))
+}
+
 /// The Workshop items' `override/` beat the game's, the last item's
 /// winning; an item's subfolders are not read; its `.mod` beats the game's
 /// module, and of two items' `.mod`s the last one's, every copy read.
@@ -606,13 +761,16 @@ fn workshop_module_rims() -> Result<String, String> {
 /// `dialog.tlk`, movies and each stream folder's files are the last
 /// item's that has them, the game folder's when none has; an item's `.mp3`
 /// is the sound of its name as a `.wav` is, to the stream folder and to a
-/// sound asked for by name (`Resolver::sound`, the music's lookup).
+/// sound asked for by name (`Resolver::sound`). A sound asked for by name
+/// is the archives' first, the override's here, and a music track is
+/// `streammusic`'s first (`Resolver::music`).
 fn workshop_talk_and_streams() -> Result<String, String> {
     let files = [
         ("dialog.tlk", b"game".to_vec()),
         ("streammusic/a.wav", b"game".to_vec()),
         ("streammusic/c.wav", b"game".to_vec()),
         ("streammusic/d.wav", b"game".to_vec()),
+        ("override/d.wav", b"override".to_vec()),
         ("movies/m.bik", b"game".to_vec()),
     ];
     let items = [
@@ -662,6 +820,9 @@ fn workshop_talk_and_streams() -> Result<String, String> {
             got.push(format!("{folder}/{name}={found}"));
         }
         got.push(format!("sound c={}", text(base.sound("c"))));
+        got.push(format!("sound d={}", text(base.sound("d"))));
+        got.push(format!("music c={}", text(base.music("c"))));
+        got.push(format!("music d={}", text(base.music("d"))));
         Ok(got)
     });
     remove(&written);
@@ -674,6 +835,9 @@ fn workshop_talk_and_streams() -> Result<String, String> {
         "streammusic/d=game",
         "movies/m=w2",
         "sound c=w2",
+        "sound d=override",
+        "music c=w2",
+        "music d=game",
     ];
     if got == expected {
         Ok(got.join(", "))
@@ -771,63 +935,48 @@ fn workshop_fingerprint() -> Result<String, String> {
     ))
 }
 
-/// A Steam library holding `game`'s install (`exe` its executable) and
-/// Workshop items 11, 22 and 33 under `app`, with `extra` files.
-fn steam_library(name: &str, exe: &str, app: u32, extra: &Files) -> Result<PathBuf, String> {
-    let install = "steamapps/common/game";
-    let content = format!("steamapps/workshop/content/{app}");
-    let mut files: Vec<(String, Vec<u8>)> = vec![
-        (format!("{install}/chitin.key"), empty_key()),
-        (format!("{install}/dialog.tlk"), Vec::new()),
-        (
-            format!("{install}/modules/m01.rim"),
-            archive(b"RIM V1.0", &[]),
-        ),
-        (format!("{install}/{exe}"), Vec::new()),
-    ];
-    for id in [11, 22, 33] {
-        files.push((format!("{content}/{id}/override/a.ncs"), Vec::new()));
-    }
-    files.extend(
-        extra
-            .iter()
-            .map(|(path, bytes)| (path.to_string(), bytes.clone())),
-    );
-    let files: Vec<(&str, Vec<u8>)> = files
-        .iter()
-        .map(|(path, bytes)| (path.as_str(), bytes.clone()))
-        .collect();
-    folder(name, &files)
-}
-
-/// TSL's Workshop items in Steam's subscription order: the list of the
-/// account `appworkshop_208580.acf` names, by its numbering, without the
-/// items disabled locally or not installed; in id order without a list.
-/// The game loads the first 30 (`MAX_WORKSHOP_ITEMS`), and the note names
-/// the installed ones past them. K1 reads none, and `KJK_WORKSHOP=off`
-/// leaves them out.
+/// TSL's Workshop items in Steam's chronological subscription order
+/// (oldest first, newest last, matching `GetSubscribedItems` so the
+/// newest item wins): the list of the account `appworkshop_208580.acf`
+/// names, without the items disabled locally or not installed; in id
+/// order without a list. The game loads the first 30
+/// (`MAX_WORKSHOP_ITEMS`), and the note names the installed ones past
+/// them. K1 reads none, and `KJK_WORKSHOP=off` leaves them out.
 fn workshop_subscriptions() -> Result<String, String> {
-    let entry = |number: u32, id: u64, disabled: u8| {
+    let entry = |number: u32, id: u64, disabled: u8, time: Option<u64>| {
+        let subscribed = time.map_or(String::new(), |t| {
+            format!("\t\t\"time_subscribed\"\t\t\"{t}\"\n")
+        });
         format!(
-            "\t\"{number}\"\n\t{{\n\t\t\"publishedfileid\"\t\t\"{id}\"\n\t\t\"disabled_locally\"\t\t\"{disabled}\"\n\t}}\n"
+            "\t\"{number}\"\n\t{{\n\t\t\"publishedfileid\"\t\t\"{id}\"\n\t\t\"disabled_locally\"\t\t\"{disabled}\"\n{subscribed}\t}}\n"
         )
     };
-    let list = |entries: &[(u64, u8)]| {
+    let list = |entries: &[(u64, u8, Option<u64>)]| {
         let body: String = entries
             .iter()
             .enumerate()
-            .map(|(number, (id, disabled))| entry(number as u32, *id, *disabled))
+            .map(|(number, (id, disabled, time))| entry(number as u32, *id, *disabled, *time))
             .collect();
         format!("\"subscribedfiles\"\n{{\n\t\"appid\"\t\t\"208580\"\n{body}}}\n").into_bytes()
     };
-    let acf = b"\"AppWorkshop\"\n{\n\t\"WorkshopItemDetails\"\n\t{\n\t\t\"11\"\n\t\t{\n\t\t\t\"subscribedby\"\t\t\"2\"\n\t\t}\n\t}\n}\n";
+    let acf = b"\"AppWorkshop\"\n{\n\t\"WorkshopItemDetails\"\n\t{\n\t\t\"99\"\n\t\t{\n\t\t\t\"subscribedby\"\t\t\"0\"\n\t\t}\n\t\t\"11\"\n\t\t{\n\t\t\t\"subscribedby\"\t\t\"2\"\n\t\t}\n\t}\n}\n";
     let listed = [
         ("steamapps/workshop/appworkshop_208580.acf", acf.to_vec()),
         (
             "userdata/2/ugc/208580_subscriptions.vdf",
-            list(&[(33, 0), (44, 0), (22, 1), (11, 0)]),
+            list(&[(33, 0, None), (44, 0, None), (22, 1, None), (11, 0, None)]),
         ),
-        ("userdata/9/ugc/208580_subscriptions.vdf", list(&[(22, 0)])),
+        (
+            "userdata/9/ugc/208580_subscriptions.vdf",
+            list(&[(22, 0, None)]),
+        ),
+    ];
+    let timed = [
+        ("steamapps/workshop/appworkshop_208580.acf", acf.to_vec()),
+        (
+            "userdata/2/ugc/208580_subscriptions.vdf",
+            list(&[(11, 0, Some(100)), (33, 0, Some(300)), (22, 0, Some(200))]),
+        ),
     ];
     let unlisted = [("userdata/9/config/localconfig.vdf", Vec::new())];
     // 32 more installed items, with no list: the last 5 by id are past the
@@ -852,6 +1001,25 @@ fn workshop_subscriptions() -> Result<String, String> {
             Game::Kotor2,
             208580,
             &listed[..],
+            "steamapps/common/game",
+            true,
+        ),
+        (
+            "ws-steam-time",
+            "swkotor2.exe",
+            Game::Kotor2,
+            208580,
+            &timed[..],
+            "steamapps/common/game",
+            true,
+        ),
+        (
+            "ws-steam-case",
+            "swkotor2.exe",
+            Game::Kotor2,
+            208580,
+            &timed[..],
+            "SteamApps/Common/game",
             true,
         ),
         (
@@ -860,6 +1028,7 @@ fn workshop_subscriptions() -> Result<String, String> {
             Game::Kotor2,
             208580,
             &unlisted[..],
+            "steamapps/common/game",
             true,
         ),
         (
@@ -868,6 +1037,7 @@ fn workshop_subscriptions() -> Result<String, String> {
             Game::Kotor2,
             208580,
             &listed[..],
+            "steamapps/common/game",
             false,
         ),
         (
@@ -876,6 +1046,7 @@ fn workshop_subscriptions() -> Result<String, String> {
             Game::Kotor1,
             32370,
             &unlisted[..],
+            "steamapps/common/game",
             true,
         ),
         (
@@ -884,27 +1055,56 @@ fn workshop_subscriptions() -> Result<String, String> {
             Game::Kotor2,
             208580,
             &crowded[..],
+            "steamapps/common/game",
             true,
         ),
     ];
     let limited: Vec<u64> = [11, 22, 33].into_iter().chain(100..127).collect();
-    let expected: [&[u64]; 5] = [&[33, 11], &[11, 22, 33], &[], &[], &limited];
+    let expected: [&[u64]; 7] = [
+        &[11, 33],
+        &[11, 22, 33],
+        &[11, 22, 33],
+        &[11, 22, 33],
+        &[],
+        &[],
+        &limited,
+    ];
     let past = format!(
         "5 more not loaded, past the game's limit of {MAX_WORKSHOP_ITEMS}: 127, 128, 129, 130, 131"
     );
     let mut told = Vec::new();
-    for ((name, exe, game, app, extra, on), expected) in cases.into_iter().zip(expected) {
-        let library = steam_library(name, exe, app, extra)?;
-        let found =
-            crate::install_at(game, &library.join("steamapps/common/game")).map(|mut install| {
-                install.workshop = on;
-                let items = install.workshop_items().items;
-                let ids: Vec<u64> = items.iter().map(|item| item.id).collect();
-                (
-                    ids,
-                    install.workshop_note().unwrap_or_else(|| "no note".into()),
-                )
-            });
+    for ((name, exe, game, app, extra, rel, on), expected) in cases.into_iter().zip(expected) {
+        let mut files: Vec<(String, Vec<u8>)> = vec![
+            (format!("{rel}/chitin.key"), empty_key()),
+            (format!("{rel}/dialog.tlk"), Vec::new()),
+            (format!("{rel}/modules/m01.rim"), archive(b"RIM V1.0", &[])),
+            (format!("{rel}/{exe}"), Vec::new()),
+        ];
+        for id in [11, 22, 33] {
+            files.push((
+                format!("steamapps/workshop/content/{app}/{id}/override/a.ncs"),
+                Vec::new(),
+            ));
+        }
+        files.extend(
+            extra
+                .iter()
+                .map(|(path, bytes)| (path.to_string(), bytes.clone())),
+        );
+        let refs: Vec<(&str, Vec<u8>)> = files
+            .iter()
+            .map(|(path, bytes)| (path.as_str(), bytes.clone()))
+            .collect();
+        let library = folder(name, &refs)?;
+        let found = crate::install_at(game, &library.join(rel)).map(|mut install| {
+            install.workshop = on;
+            let items = install.workshop_items().items;
+            let ids: Vec<u64> = items.iter().map(|item| item.id).collect();
+            (
+                ids,
+                install.workshop_note().unwrap_or_else(|| "no note".into()),
+            )
+        });
         let _ = std::fs::remove_dir_all(&library);
         let (ids, note) = found?;
         if ids != expected {
@@ -918,6 +1118,21 @@ fn workshop_subscriptions() -> Result<String, String> {
             ));
         }
         told.push(format!("{name}: {note}"));
+    }
+    let reg_sample = "\r\nHKEY_CURRENT_USER\\Software\\Valve\\Steam\r\n    SteamPath    REG_SZ    d:/games/steam\r\n\r\n";
+    if crate::discover::parse_reg_steam_path(reg_sample)
+        != Some(std::path::PathBuf::from("d:/games/steam"))
+    {
+        return Err("failed to parse Windows registry SteamPath".into());
+    }
+    let reg_spaced = "    SteamPath    REG_SZ    E:\\Program Files\\Steam\n";
+    if crate::discover::parse_reg_steam_path(reg_spaced)
+        != Some(std::path::PathBuf::from(r"E:\Program Files\Steam"))
+    {
+        return Err("failed to parse Windows registry SteamPath with spaces".into());
+    }
+    if crate::discover::parse_reg_steam_path("ERROR: unable to find key").is_some() {
+        return Err("invalid registry output parsed as SteamPath".into());
     }
     Ok(told.join("; "))
 }
@@ -1110,6 +1325,69 @@ fn movie_duels_incomplete() -> Result<String, String> {
     Ok(told.join("; "))
 }
 
+/// `Resolver::sound` lets `override/` (WAV or MP3) win over `streamsounds/`,
+/// lets `streamsounds/` win over lower archive layers (so sound-replacer mods
+/// in `streamsounds/` override copies in `sounds.bif`), and keeps
+/// `streammusic/` below the archives (so TSL's `mus_s_lightshort` /
+/// `mus_s_darkshort` alignment-shift jingles stay intact).
+fn sound_precedence() -> Result<String, String> {
+    let global_rim = archive(
+        b"RIM V1.0",
+        &[
+            ("c_tach_bat1", ResType::WAV, b"archive"),
+            ("c_over", ResType::WAV, b"archive"),
+            ("c_mp3", ResType::WAV, b"archive"),
+            ("mus_s_lightshort", ResType::WAV, b"archive-jingle"),
+        ],
+    );
+    let root = install(
+        "sound-precedence",
+        &[
+            ("rims/global.rim", global_rim),
+            ("streamsounds/c_tach_bat1.wav", b"streamsounds".to_vec()),
+            ("streamsounds/c_over.wav", b"streamsounds".to_vec()),
+            ("override/c_over.wav", b"override-wav".to_vec()),
+            ("streamsounds/c_mp3.wav", b"streamsounds".to_vec()),
+            ("override/c_mp3.mp3", b"override-mp3".to_vec()),
+            (
+                "streammusic/mus_s_lightshort.wav",
+                b"streammusic-track".to_vec(),
+            ),
+        ],
+    )?;
+    let got: Result<Vec<String>, String> = (|| {
+        let index = DirIndex::build(&root).map_err(|error| error.to_string())?;
+        let base = Resolver::base(Game::Kotor1, &index, TextureQuality::High)
+            .map_err(|error| error.to_string())?;
+        let text = |found: Option<&Location>| match found.map(Location::read) {
+            Some(Ok(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
+            Some(Err(error)) => error.to_string(),
+            None => "-".into(),
+        };
+        Ok(vec![
+            format!("tach={}", text(base.sound("c_tach_bat1"))),
+            format!("over={}", text(base.sound("c_over"))),
+            format!("mp3={}", text(base.sound("c_mp3"))),
+            format!("sound_jingle={}", text(base.sound("mus_s_lightshort"))),
+            format!("music_track={}", text(base.music("mus_s_lightshort"))),
+        ])
+    })();
+    remove(&[root]);
+    let got = got?;
+    let expected = [
+        "tach=streamsounds",
+        "over=override-wav",
+        "mp3=override-mp3",
+        "sound_jingle=archive-jingle",
+        "music_track=streammusic-track",
+    ];
+    if got == expected {
+        Ok(got.join(", "))
+    } else {
+        Err(format!("got {got:?}, expected {expected:?}"))
+    }
+}
+
 /// Every probe: its name and what it found, or why it failed.
 pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
     vec![
@@ -1121,14 +1399,17 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
         ("mod_stands_for_rims", mod_stands_for_rims()),
         ("ranks_between_archives", ranks_between_archives()),
         ("override_subfolders", override_subfolders()),
+        ("texture_formats", texture_formats()),
         ("override_fingerprint", override_fingerprint()),
         (
             "world_fingerprint_reads_world",
             world_fingerprint_reads_world(),
         ),
         ("workshop_override_and_mods", workshop_override_and_mods()),
+        ("override_conversations", override_conversations()),
         ("workshop_module_rims", workshop_module_rims()),
         ("workshop_talk_and_streams", workshop_talk_and_streams()),
+        ("sound_precedence", sound_precedence()),
         ("workshop_fingerprint", workshop_fingerprint()),
         ("workshop_subscriptions", workshop_subscriptions()),
         ("linux_tsl_steamassets", linux_tsl_steamassets()),

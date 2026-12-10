@@ -20,22 +20,12 @@ use crate::wire::{DecodeError, Reader, Writer};
 /// gears, about a hundred): a gear's hold (`gear2l`) must outlast the
 /// digits played after it, or the base `gear0` under it shows again.
 const ANIMS_KEPT: usize = 128;
-/// How fast a TSL swoop must be held back by its tunnel's wall to lose its
-/// drift (metres a second: TSL's executable's metre in one frame, at 60
-/// frames a second).
-const WALL_STOP: f32 = rules::minigames::swoop::WALL_STOP;
 /// The most hits kept for the hooks that hear of them: one that runs a step
 /// or more late still finds its own.
 const FACTS_KEPT: usize = 64;
 /// What pulls a TSL swoop's jump down (metres a second, a second: its
 /// executable's constant).
 pub const JUMP_GRAVITY: f32 = rules::minigames::swoop::JUMP_GRAVITY;
-/// How far past touching a bump pushes the player out (metres: TSL's
-/// executable adds it to the two radii).
-const BUMP_ROOM: f32 = rules::minigames::bumps::ROOM;
-/// The most times a step's bumps are pushed out, the first raising the
-/// hooks (TSL's executable: again while a pass still finds one).
-const BUMP_PASSES: usize = rules::minigames::bumps::PASSES;
 
 /// An animation a script plays on a thing (`SWMG_PlayAnimation`): the views
 /// play its clip on every one of the thing's models that has one.
@@ -70,6 +60,10 @@ pub struct Mover {
     pub hp: i32,
     pub max_hp: i32,
     pub radius: f32,
+    /// An accel pad's reach (`Follower::reach`). A script that changes the
+    /// pad's sphere (`SWMG_SetSphereRadius`) sets it to 0, so the two
+    /// spheres alone decide the hit again.
+    pub reach: f32,
     pub invulnerable_until: u64,
     pub alive: bool,
     /// When it died (course ms); 0 while alive.
@@ -216,6 +210,7 @@ pub const LEAVE_WAIT_MS: u64 = rules::minigames::coop::LEAVE_WAIT_MS;
 
 /// The speed TSL's executable starts a minigame's player at, until a
 /// script sets it (every race does as it begins; no turret does).
+#[cfg(feature = "probes")]
 pub(super) const START_SPEED: f32 = rules::minigames::speed::START;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -269,6 +264,11 @@ pub struct Course {
 impl Course {
     /// The minigame `rules` describe, at its start.
     pub fn new(rules: &Rules) -> Course {
+        Self::new_with_rules(rules, &rules::DEFAULTS)
+    }
+
+    /// [`Self::new`] reading a live [`rules::RuleBook`].
+    pub fn new_with_rules(rules: &Rules, book: &rules::RuleBook) -> Course {
         let movers = std::iter::once(&rules.player)
             .chain(&rules.enemies)
             .enumerate()
@@ -278,7 +278,7 @@ impl Course {
                 offset: follower.start_offset,
                 drift: [0.0; 3],
                 speed: if n == 0 && rules.tsl {
-                    START_SPEED
+                    book.minigames.speed.start
                 } else {
                     0.0
                 },
@@ -290,6 +290,7 @@ impl Course {
                 hp: follower.hp,
                 max_hp: follower.max_hp,
                 radius: follower.radius,
+                reach: follower.reach,
                 invulnerable_until: 0,
                 alive: true,
                 died: 0,
@@ -390,13 +391,19 @@ impl Course {
     }
 
     /// The module a co-op race leaves for, once every run has finished or
-    /// `LEAVE_WAIT_MS` has passed since the first did: taken (M10).
+    /// `leave_wait_ms` has passed since the first did: taken (M10).
+    #[cfg(feature = "probes")]
     pub fn leave_due(&mut self) -> Option<Leaving> {
+        self.leave_due_with_rules(&rules::DEFAULTS)
+    }
+
+    /// [`Self::leave_due`] reading a live [`rules::RuleBook`].
+    pub fn leave_due_with_rules(&mut self, book: &rules::RuleBook) -> Option<Leaving> {
         let since = self.leaving.as_ref()?.since;
         let all = std::iter::once(&*self)
             .chain(&self.runs)
             .all(|run| run.finished.is_some());
-        if all || self.time_ms >= since + LEAVE_WAIT_MS {
+        if all || self.time_ms >= since + book.minigames.coop.leave_wait_ms {
             self.leaving.take()
         } else {
             None
@@ -773,12 +780,25 @@ impl Course {
     /// run from its own start) and a gun on the hull at the turret (M11);
     /// the fighters are scaled for the gunners there at the start
     /// (`Rules::per_player_hp`).
+    #[cfg_attr(not(feature = "probes"), allow(dead_code))]
     pub fn step(
         &mut self,
         rules: &Rules,
         commands: &[(u8, Command)],
         msec: u32,
         tick: u64,
+    ) -> Vec<Raised> {
+        self.step_with_rules(rules, commands, msec, tick, &rules::DEFAULTS)
+    }
+
+    /// [`Self::step`] reading a live [`rules::RuleBook`].
+    pub fn step_with_rules(
+        &mut self,
+        rules: &Rules,
+        commands: &[(u8, Command)],
+        msec: u32,
+        tick: u64,
+        book: &rules::RuleBook,
     ) -> Vec<Raised> {
         let others = commands.iter().filter(|(seat, _)| *seat != self.seat);
         match rules.kind {
@@ -791,7 +811,7 @@ impl Course {
                     {
                         self.runs.push(Course {
                             seat,
-                            ..Course::new(rules)
+                            ..Course::new_with_rules(rules, book)
                         });
                     }
                 }
@@ -829,7 +849,7 @@ impl Course {
             .enumerate()
             .filter_map(|(k, gunner)| Some((k, own(gunner.seat)?)))
             .collect();
-        let mut raised = self.step_run(rules, own(self.seat).as_ref(), &gunning, msec, tick);
+        let mut raised = self.step_run(rules, own(self.seat).as_ref(), &gunning, msec, tick, book);
         // Each gunner's lens runs the player's heartbeat too: its own
         // compass from its own aim.
         let beating = raised
@@ -846,7 +866,7 @@ impl Course {
         for (k, run) in self.runs.iter_mut().enumerate() {
             let command = own(run.seat);
             raised.extend(
-                run.step_run(rules, command.as_ref(), &[], msec, tick)
+                run.step_run(rules, command.as_ref(), &[], msec, tick, book)
                     .into_iter()
                     .map(|raised| Raised {
                         span: k as u8 + 1,
@@ -887,6 +907,7 @@ impl Course {
         gunning: &[(usize, Command)],
         msec: u32,
         tick: u64,
+        book: &rules::RuleBook,
     ) -> Vec<Raised> {
         let mut raised = Vec::new();
         self.time_ms += u64::from(msec);
@@ -901,7 +922,8 @@ impl Course {
             }
         }
         let fire = command.buttons & buttons::ATTACK != 0;
-        if fire && !self.fire_held {
+        let pressed = fire && !self.fire_held;
+        if pressed {
             Course::raise(rules, &mut raised, self.shift_hook(rules), 0, 0);
         }
         self.fire_held = fire;
@@ -921,19 +943,19 @@ impl Course {
         let before: Vec<Option<Vec3>> = (0..self.movers.len())
             .map(|n| self.position(rules, n))
             .collect();
-        self.steer(rules, &command, dt);
+        self.steer(rules, &command, dt, book);
         for &(k, command) in gunning {
             let gunner = &mut self.gunners[k];
             turn_turret(rules, &mut gunner.aim_from, &mut gunner.offset, &command);
         }
         self.move_followers(rules, (dt, creating), &mut raised);
-        self.shoot(rules, fire, tick);
+        self.shoot(rules, pressed, tick);
         self.gunners_shoot(rules, gunning);
         self.fly(rules, &mut raised);
         self.touch(rules, &before, &mut raised);
         if rules.do_bumping {
-            for pass in 0..BUMP_PASSES {
-                if !self.bump(rules, &before, pass == 0, &mut raised) {
+            for pass in 0..book.minigames.bumps.passes {
+                if !self.bump(rules, &before, pass == 0, &mut raised, book) {
                     break;
                 }
             }
@@ -959,16 +981,16 @@ impl Course {
 
     /// The player's offset as `command` moves it: a swoop drifts across its
     /// track (`slide`) and, in a TSL race, rises at its jump speed as
-    /// `JUMP_GRAVITY` pulls it down (TSL's executable: the speed is not
+    /// `jump_gravity` pulls it down (TSL's executable: the speed is not
     /// stopped on landing); a turret turns as the view does.
     ///
     /// A swoop's tunnel walls hold its offset. In K1 the drift is kept at a
     /// wall, so a swoop pushed into it stays there until the drift turns.
     /// TSL's executable stops the drift when a wall held the offset back by
     /// a metre or more in one frame. Here that is a wall holding it back at
-    /// `WALL_STOP` metres a second or more, the same at every step rate (a
+    /// `wall_stop` metres a second or more, the same at every step rate (a
     /// metre a frame at 60 frames a second).
-    fn steer(&mut self, rules: &Rules, command: &Command, dt: f32) {
+    fn steer(&mut self, rules: &Rules, command: &Command, dt: f32, book: &rules::RuleBook) {
         let jump = self.jump;
         let slid = self.movers.first().map(|mover| {
             let push = f32::from(command.right) / 127.0;
@@ -987,11 +1009,13 @@ impl Course {
                 }
                 if rules.tsl {
                     mover.offset[2] += jump * dt;
-                    self.jump += JUMP_GRAVITY * dt;
+                    self.jump += book.minigames.swoop.jump_gravity * dt;
                 }
                 let across = mover.offset[0];
                 mover.keep_in_tunnel(rules);
-                if rules.tsl && (across - mover.offset[0]).abs() >= WALL_STOP * dt {
+                if rules.tsl
+                    && (across - mover.offset[0]).abs() >= book.minigames.swoop.wall_stop * dt
+                {
                     mover.drift[0] = 0.0;
                 }
             }
@@ -1062,8 +1086,12 @@ impl Course {
         }
     }
 
-    /// The gun banks: the player's while fire is held, an enemy's at the
-    /// player when it is near and ahead (strayed by a roll of the tick's).
+    /// The gun banks: the player's once each time fire is pressed (`fire`),
+    /// an enemy's at the player when it is near and ahead (strayed by a
+    /// roll of the tick's). Both executables fire the player's guns on the
+    /// key's press alone, and a bank still cooling from its last bolt (its
+    /// `Rate_Of_Fire`) lets that press go by: holding the key fires one
+    /// bolt, not a stream.
     fn shoot(&mut self, rules: &Rules, fire: bool, tick: u64) {
         let now = self.time_ms;
         // Where enemies aim: the player's middle moved by its
@@ -1157,9 +1185,10 @@ impl Course {
         rotate(follower.path.turn(mover.track), v)
     }
 
-    /// The gunners' banks while their fire is held (`gunning`: gunner,
-    /// command), each along its barrel as the gunner turns the hull's gun:
-    /// the player's bolts, numbered by gunner.
+    /// The gunners' banks once each time their fire is pressed (`gunning`:
+    /// gunner, command), as the player's (`shoot`), each along its barrel as
+    /// the gunner turns the hull's gun: the player's bolts, numbered by
+    /// gunner.
     fn gunners_shoot(&mut self, rules: &Rules, gunning: &[(usize, Command)]) {
         let now = self.time_ms;
         if !self.movers.first().is_some_and(|mover| mover.alive) {
@@ -1168,8 +1197,9 @@ impl Course {
         let at = self.position(rules, 0).unwrap_or([0.0; 3]);
         for &(k, command) in gunning {
             let fire = command.buttons & buttons::ATTACK != 0;
+            let pressed = fire && !self.gunners[k].fire_held;
             self.gunners[k].fire_held = fire;
-            if !fire {
+            if !pressed {
                 continue;
             }
             let offset = self.gunners[k].offset;
@@ -1297,6 +1327,14 @@ impl Course {
         self.bullets = flying;
     }
 
+    /// How near the main character's middle must come to the middle of
+    /// trigger enemy `n` to meet it. This is the sum of the two spheres'
+    /// radii, or the enemy's own `reach` when that is more (QUIRKS.md
+    /// Q-0766).
+    pub fn pad_reach(&self, n: usize) -> f32 {
+        (self.movers[0].radius + self.movers[n].radius).max(self.movers[n].reach)
+    }
+
     /// The player meets enemies it may pass through and obstacles, each
     /// newly touched heard of: a pad by the player's `OnHitFollower`, then
     /// its own (each side's last follower hit the other: Nar Shaddaa's pads
@@ -1306,8 +1344,9 @@ impl Course {
     /// sphere on a pad's or an obstacle's box (heights left out [verify]);
     /// a TSL race (`Rules::tsl`) as its executable does, along the ways
     /// they came this step (`before`): a pad where the two spheres' ways
-    /// come within their radii, an obstacle where the player's middle
-    /// passes into its box (a jump clears them).
+    /// come within their radii (or within an accel pad's `reach`, see
+    /// `pad_reach`), an obstacle where the player's middle passes into its box
+    /// (a jump clears them).
     fn touch(&mut self, rules: &Rules, before: &[Option<Vec3>], raised: &mut Vec<Raised>) {
         let Some(player) = self.position(rules, 0) else {
             return;
@@ -1316,7 +1355,6 @@ impl Course {
             return;
         }
         let was = before.first().copied().flatten().unwrap_or(player);
-        let radius = self.movers[0].radius;
         let followers = rules.followers();
         let mut touching = Vec::new();
         // Both executables trace the step's way: a pad is met where the
@@ -1330,7 +1368,7 @@ impl Course {
                 if !mover.alive || !rules.enemies[n - 1].trigger {
                     continue;
                 }
-                let reach = radius + mover.radius;
+                let reach = self.pad_reach(n);
                 self.position(rules, n).is_some_and(|there| {
                     let then = before.get(n).copied().flatten().unwrap_or(there);
                     closest_between((was, player), (then, there)) < reach
@@ -1403,6 +1441,7 @@ impl Course {
         before: &[Option<Vec3>],
         hooks: bool,
         raised: &mut Vec<Raised>,
+        book: &rules::RuleBook,
     ) -> bool {
         let Some(now) = self.position(rules, 0).filter(|_| self.movers[0].alive) else {
             return false;
@@ -1447,7 +1486,10 @@ impl Course {
             math::normalize(&mut away);
             push = math::add(
                 push,
-                math::sub(math::mad(there, reach + BUMP_ROOM, away), now),
+                math::sub(
+                    math::mad(there, reach + book.minigames.bumps.room, away),
+                    now,
+                ),
             );
             met += 1;
         }
@@ -1460,7 +1502,7 @@ impl Course {
         player.keep_in_tunnel(rules);
         if player.invulnerable_until <= now_ms {
             player.invulnerable_until = now_ms
-                + rules::minigames::bumps::INVULNERABLE_TIMES * u64::from(rules.player.invince_ms);
+                + book.minigames.bumps.invulnerable_times * u64::from(rules.player.invince_ms);
             if let Some((by, damage)) = worst {
                 let fact = self.fact(Fact {
                     damage,
@@ -1503,6 +1545,7 @@ impl Course {
             out.u32(mover.hp as u32);
             out.u32(mover.max_hp as u32);
             out.f32(mover.radius);
+            out.f32(mover.reach);
             out.u64(mover.invulnerable_until);
             out.u8(u8::from(mover.alive));
             out.u64(mover.died);
@@ -1618,6 +1661,11 @@ impl Course {
             let hp = input.u32()? as i32;
             let max_hp = input.u32()? as i32;
             let radius = input.f32()?;
+            let reach = if input.since(crate::since::snapshot::FIX_1052) {
+                input.f32()?
+            } else {
+                0.0
+            };
             let invulnerable_until = input.u64()?;
             let alive = input.u8()? != 0;
             let died = input.u64()?;
@@ -1644,6 +1692,7 @@ impl Course {
                 hp,
                 max_hp,
                 radius,
+                reach,
                 invulnerable_until,
                 alive,
                 died,

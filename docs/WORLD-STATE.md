@@ -573,7 +573,8 @@ off its item creation screens, `docs/UI.md`; reone has none):
   success and used up on a failure (owner, 2026-10-09: as K1). A door
   unlocked opens; a container stays shut until used. KOTOR's AI asks `GetIsDoorActionPossible` and
   `DoDoorAction` to unlock: only a lock the creature's own Security
-  reaches taking 20 (`ActionUnlockObject` is the scripts' and unchecked).
+  reaches taking 20 (`ActionUnlockObject` is the scripts', checking only
+  that `KeyRequired` is not set).
 - **The user says** its sound set's lines, heard by every player at it
   (`SOUND.md`, "Sound-set lines"): begun (slot 22: Carth's "On it.", the
   male player's "No problem."), then failed (23: "Damn!", "Didn't work.")
@@ -1163,9 +1164,10 @@ Stealth XP is not raised yet.
   Sensitive 40 FP: `passive::learn`; `GrantFeat`, TSL's, too), base attack
   bonus, saves and class defence to the class's next row, feats granted
   there (a class level past the class's tables keeps its last row), an
-  ability every fourth level, skill points (half of base + the INT
-  modifier, the raised one, at least 1, four times that for a first level:
-  what the screens count; a
+  ability every fourth level, skill points (`rules::skill_points`: at level 1 in
+  K1 half of base + the INT modifier, later levels half of base + INT modifier,
+  whole in TSL, at least 1, four times that for a first level, matching the
+  screens; a
   class skill's rank costs 1, another's 2; at most level + 3, half for
   another class's), feats and powers to pick. Picks that are not the
   level's (more than offered, a feat or power it may not have, points
@@ -1415,12 +1417,14 @@ kjk play --stage end_m01aa --made scout:po_pfha2:Mira --run k_con_isfemale --hea
   (a planet not on offer blocks).
 - **The game's end** (`EndGame`, `StartCreditSequence`): with its death
   screen (`TRUE`, also the default K1's argument-less calls take; nine of
-  K1's calls, the turret's hull and the krayt dragon among them) the game
-  is lost: the party's loss (`Snapshot::lost`, the fall's box).
-  Without it (`FALSE`: K1's ending; Manaan's life sentence; Taris destroyed
-  after a fifth swoop race too slow, after its movie) every player goes to
-  the main menu (`Screen::End`), once credits started by
-  `StartCreditSequence` (`Screen::Credits`) have rolled on its screen.
+  K1's calls, the turret's hull and the krayt dragon among them), and
+  when called with `FALSE` without `StartCreditSequence` or a
+  credits-rolling ending movie (Manaan's giant shark or Selkath death
+  sentence; Taris destroyed after a fifth swoop race too slow, after its
+  movie), the game is lost: the party's loss (`Snapshot::lost`, the
+  fall's box). After `StartCreditSequence` (`Screen::Credits`) or a
+  credits-rolling ending movie, `EndGame(FALSE)` takes every player to
+  the main menu (`Screen::End`) once the credits have rolled.
   `IsCreditSequenceInProgress` is false: the credits roll on the players'
   screens, so the area heartbeat that waits for them (K1's `k_endgame`)
   ends the game under them.

@@ -16,6 +16,7 @@
 //!   the third over; `GetAC`, `GetWillSavingThrow` and
 //!   `GetChallengeRating` read the sheet and template, -1 armour class for
 //!   no object; `GetGoldPieceValue` is at least 1 and 0 for a plot item;
+//!   `CreateItemOnObject` on no object makes nothing;
 //!   `FloatingTextStringOnCreature` tells the player only when not
 //!   broadcast; the effects: haste's speed, Defense and own part (+4 to
 //!   `GetAC`), concealment and miss chance one kind, out-of-range percents
@@ -180,7 +181,14 @@ fn step(world: &mut SimWorld) -> Snapshot {
 /// `script` run once by the module on the proving ground: the snapshot
 /// after it.
 fn ran(script: &str) -> Result<Snapshot, String> {
-    let level = crate::determinism::proving_ground().with_scripts(library());
+    ran_on(
+        crate::determinism::proving_ground().with_scripts(library()),
+        script,
+    )
+}
+
+/// `script` run once by the module of `level`: the snapshot after it.
+fn ran_on(level: super::Level, script: &str) -> Result<Snapshot, String> {
     let mut world =
         SimWorld::new(crate::WorldConfig::one_seat(), level).map_err(|error| error.to_string())?;
     step(&mut world);
@@ -296,6 +304,7 @@ pub fn probes() -> Checks {
     checks.extend(world_checks());
     checks.extend(left_checks());
     checks.extend(k1_checks());
+    checks.push(("door_found_by_both_tags", door_found_by_both_tags()));
     checks.push((
         "strings_and_maths_scripted",
         ran("probe_strings_maths").and_then(|snapshot| {
@@ -315,6 +324,63 @@ pub fn probes() -> Checks {
         }),
     ));
     checks
+}
+
+/// A KOTOR 1 door keeps its template's tag, and its GIT entry can write
+/// another (`ObjectData::placed_tag`). `GetObjectByTag` finds the door by
+/// either tag, and `GetTag` answers with the template's. KOTOR 1's own
+/// scripts look for doors by the GIT entry's tag (Kashyyyk's
+/// `k_pkas22ab_enter` looks for `kas22_towndoor`). Brotherhood of Shadow's
+/// scripts look for its `elevator` door by the template's tag. A trigger
+/// is never found by its GIT entry's tag. Tokens 1 to 3 hold the tag found
+/// by the GIT entry's tag, the tag found by the template's tag, and whether
+/// the trigger is found by its GIT entry's tag.
+fn door_found_by_both_tags() -> Result<String, String> {
+    use crate::module::ObjectData;
+
+    let ground = crate::determinism::proving_ground();
+    let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
+    let at = data.entry.position;
+    let placed = |kind: ObjectKind, tag: &str, placed_tag: &str| ObjectData {
+        placed_tag: placed_tag.into(),
+        ..ObjectData::bare(kind, tag, [at[0] + 3.0, at[1], at[2]])
+    };
+    data.placements.extend(
+        [
+            placed(ObjectKind::Door, "elevator", "ptar_secdoor"),
+            placed(ObjectKind::Trigger, "sleycut2", "sleycut1"),
+        ]
+        .map(Placement::Own),
+    );
+    let mut asm = Asm::default();
+    let tag_of = |tag: &str| [tagged(tag), vec![call(4, 1)]].concat();
+    token(&mut asm, 1, &tag_of("ptar_secdoor"));
+    token(&mut asm, 2, &tag_of("elevator"));
+    token(
+        &mut asm,
+        3,
+        &number([tagged("sleycut1"), vec![call(8, 1)]].concat()),
+    );
+    asm.op(Op::Retn);
+    let library = crate::probe::library(WORLD_CATALOG, [("probe_door_tags", asm.build())]);
+    let snapshot = ran_on(
+        ground.with_module(data).with_scripts(library),
+        "probe_door_tags",
+    )?;
+    let read: Vec<String> = (1..=3)
+        .map(|n| {
+            snapshot
+                .talk
+                .tokens
+                .get(&n)
+                .cloned()
+                .unwrap_or_else(String::new)
+        })
+        .collect();
+    check(
+        read == ["elevator", "elevator", "0"],
+        format!("tokens {read:?}"),
+    )
 }
 
 /// The world probe's creatures: tag, faction, challenge rating.
@@ -432,12 +498,13 @@ fn first_tokens(defence: i32, will: i32) -> Vec<(i32, &'static str, String)> {
         (23, "concealment past 100 is none", "0".to_string()),
         (24, "concealment of 30", "1".to_string()),
         (25, "a drain of nothing is none", "0".to_string()),
+        (26, "no item made on no object", "0".to_string()),
     ]
     .into_iter()
     .collect()
 }
 
-/// `probe_mod_world`, run by the module: tokens 11 to 25, then the effects
+/// `probe_mod_world`, run by the module: tokens 11 to 26, then the effects
 /// on the boss (haste, a miss chance, an immunity to every power) and the
 /// brute (a knockdown), the third creature to the brute's faction, and two
 /// floating lines to the player (one broadcast).
@@ -493,6 +560,18 @@ fn mod_world() -> Ncs {
     token(&mut asm, 20, &worth("probe_cheap"));
     token(&mut asm, 21, &worth("probe_gem"));
     token(&mut asm, 22, &worth("probe_relic"));
+    token(
+        &mut asm,
+        26,
+        &valid(
+            [
+                vec![int(1)],
+                tagged("probe_nobody"),
+                vec![text("probe_gem"), call(12, 3)],
+            ]
+            .concat(),
+        ),
+    );
     token(
         &mut asm,
         23,

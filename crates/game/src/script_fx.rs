@@ -98,10 +98,14 @@ use crate::heat_haze::HeatHazeMaterial;
 use crate::lifecycle::Installer;
 use crate::lifecycle_view::SceneCamera;
 use crate::material::OdysseyMaterial;
+use crate::model_fx;
 use crate::scene::{ModelAssets, SceneContent, SceneModel, SceneRoot, Spawner};
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
 use crate::sound::{Added, Cue, Cues, Forget, Hold, Loops};
 use asset_odyssey::sound::Group;
+
+#[cfg(feature = "probes")]
+pub mod probes;
 
 /// A character's middle, head and hand over its feet (metres) where its
 /// model has no node for them [verify].
@@ -258,22 +262,47 @@ enum Node {
 }
 
 impl Node {
-    /// The node of a model named `model` it stands on: a creature's
+    /// The index of the node on `ir` this hook stands on: a creature's
     /// `impact`, `talkdummy` and `handconjure`; a door's or placeable's
-    /// (`rooted`) `<model>_impact`, `_head_hit` and `_hand`; a hook by its
-    /// name; none for the feet.
-    fn name(self, model: &str, rooted: bool) -> Option<String> {
+    /// (`rooted`) `<model>_<suffix>`, `<stem>_<suffix>` (with `plc_`/`dor_`
+    /// stripped, e.g. `PLC_EndCorps` -> `EndCorps_impact`, `PLC_FcCage2` ->
+    /// `FcCage2_impact` / `FcCage2_Hand`), bare creature hook name, or any
+    /// node ending with `_<suffix>`; a hook by its name; none for the feet.
+    fn find(self, ir: &asset_odyssey::model::ModelIr, rooted: bool) -> Option<usize> {
         let (creature, suffix) = match self {
             Node::Root => return None,
-            Node::Hook(name) => return Some(name.to_string()),
+            Node::Hook(name) => return ir.node_index(name),
             Node::Impact => (hooks::IMPACT, "impact"),
             Node::Head => (hooks::TALK_DUMMY, "head_hit"),
             Node::Hand => (hooks::HAND_CONJURE, "hand"),
         };
-        Some(if rooted {
-            format!("{model}_{suffix}")
-        } else {
-            creature.to_string()
+        if !rooted {
+            return ir.node_index(creature);
+        }
+        let model = &ir.name;
+        if let Some(index) = ir.node_index(&format!("{model}_{suffix}")) {
+            return Some(index);
+        }
+        let stem = model
+            .get(..4)
+            .filter(|p| p.eq_ignore_ascii_case("plc_") || p.eq_ignore_ascii_case("dor_"))
+            .map(|_| &model[4..]);
+        if let Some(stem) = stem
+            && let Some(index) = ir.node_index(&format!("{stem}_{suffix}"))
+        {
+            return Some(index);
+        }
+        if let Some(index) = ir.node_index(creature) {
+            return Some(index);
+        }
+        let ending = format!("_{suffix}");
+        ir.nodes.iter().position(|node| {
+            let len = node.name.len();
+            len > ending.len()
+                && node
+                    .name
+                    .get(len - ending.len()..)
+                    .is_some_and(|tail| tail.eq_ignore_ascii_case(&ending))
         })
     }
 
@@ -301,10 +330,12 @@ struct Row {
     flash: Option<String>,
     glow: Option<String>,
     /// The player's view widened as it begins, blurred while it lasts; the
-    /// character a distortion while it lasts.
+    /// character a distortion while it lasts (or for `FLASH_MS` when the row's
+    /// `type_fd` is fire-and-forget, `F`, like `VFX_DUR_CLOAK_REMOVAL`).
     widen: bool,
     blur: bool,
     distort: bool,
+    fire_and_forget: bool,
     /// Its camera shake: after how long, and for how long (ms).
     shake: Option<(u64, u64)>,
     sound: String,
@@ -362,6 +393,7 @@ impl Row {
         (!self.end_models.is_empty() || !self.end_sound.is_empty()).then(|| Row {
             models: self.end_models.clone(),
             sound: self.end_sound.clone(),
+            fire_and_forget: true,
             ..Row::default()
         })
     }
@@ -431,6 +463,7 @@ struct Asked {
     anchor: Anchor,
     since: u64,
     until: Option<u64>,
+    permanent: bool,
     source: Option<SimId>,
     kept: Kept,
     glows: bool,
@@ -446,6 +479,9 @@ struct Live {
     hung: bool,
     /// The node of its character's model it stands at, as drawn.
     follows: Option<Entity>,
+    /// The node of its target's model a beam aims at, as drawn (a creature's
+    /// chest or a placeable's `*_impact` node).
+    aims_at: Option<Entity>,
     /// Else it stands this high over its feet (its source's, a beam's), and
     /// a beam aims this high over its target's (metres).
     stands: f32,
@@ -454,6 +490,8 @@ struct Live {
     until: Option<u64>,
     lasting: bool,
     source: Option<SimId>,
+    /// Its place among the models its row spawns, a beam last.
+    part: usize,
     frames: u32,
     kept: Kept,
     glows: bool,
@@ -592,6 +630,7 @@ fn at_hook(
         anchor: Anchor::At(point - Vec3::Z * IMPACT_M),
         since: now,
         until: None,
+        permanent: false,
         source: None,
         kept: None,
         glows: false,
@@ -682,6 +721,7 @@ fn rows(table: &fmt_odyssey::twoda::TwoDa) -> BTreeMap<u16, Row> {
             .filter(|cell| !cell.is_empty() && cell != "****")
     };
     let column = |name: &str| table.column(name);
+    let type_fd = column("type_fd");
     let [begins, lasts] = ["progfx_impact", "progfx_duration"].map(column);
     let progfx = |row: usize, column: Option<usize>| text(row, column)?.parse::<u16>().ok();
     let [shakes, delay, duration] = ["shaketype", "shakedelay", "shakeduration"].map(column);
@@ -732,7 +772,9 @@ fn rows(table: &fmt_odyssey::twoda::TwoDa) -> BTreeMap<u16, Row> {
                 .parse::<u16>()
                 .ok()?;
             found.aimed = AIMED.contains(&id);
-            (found != Row::default()).then_some((id, found))
+            let active = found != Row::default();
+            found.fire_and_forget = text(row, type_fd).as_deref() == Some("f");
+            active.then_some((id, found))
         })
         .collect()
 }
@@ -808,23 +850,45 @@ pub fn head_node_probes() -> sim::probe::Checks {
         .and_then(|resolver| resolver.two_da("visualeffects"))
         .and_then(|table| rows(&table).remove(&1045))
         .map(|row| row.models);
-    let node = Node::Head.name("c_rancor", false);
     let rancor = (resolver.as_ref())
         .and_then(|resolver| crate::viewer::model(resolver, "c_rancor").ok().flatten());
     let has = |name: &str| rancor.as_ref().and_then(|ir| ir.node_index(name)).is_some();
-    let held = node.as_deref().is_some_and(has);
-    vec![(
-        "the rancor's death bursts from its mouth",
-        check(
-            death == Some(vec![(Node::Head, "v_rancorexp_imp".to_string())])
-                && held
-                && !has(hooks::HEAD_CONJURE),
-            format!(
-                "row 1045's models {death:?} on {node:?}: c_rancor has it {held}, headconjure {}",
-                has(hooks::HEAD_CONJURE)
+    let found = rancor.as_ref().and_then(|ir| {
+        Node::Head
+            .find(ir, false)
+            .map(|i| ir.nodes[i].name.as_str())
+    });
+    let held = found.is_some();
+    let pod = (resolver.as_ref()).and_then(|resolver| {
+        crate::viewer::model(resolver, "plc_endcorps")
+            .ok()
+            .flatten()
+    });
+    let pod_impact = pod.as_ref().and_then(|ir| {
+        let index = Node::Impact.find(ir, true)?;
+        Some((ir.nodes[index].name.as_str(), ir.nodes[index].world[2][3]))
+    });
+    vec![
+        (
+            "the rancor's death bursts from its mouth",
+            check(
+                death == Some(vec![(Node::Head, "v_rancorexp_imp".to_string())])
+                    && held
+                    && !has(hooks::HEAD_CONJURE),
+                format!(
+                    "row 1045's models {death:?} on {found:?}: c_rancor has it {held}, headconjure {}",
+                    has(hooks::HEAD_CONJURE)
+                ),
             ),
         ),
-    )]
+        (
+            "a placeable's impact hook resolves past its plc_ prefix",
+            check(
+                pod_impact.is_some_and(|(_, z)| z > 1.0),
+                format!("plc_endcorps impact node: {pod_impact:?}"),
+            ),
+        ),
+    ]
 }
 
 /// The aimed visuals' probes (`kjk sim probes --only "effect aim"`): a
@@ -922,10 +986,10 @@ pub(crate) fn feet(snapshot: &Snapshot, id: SimId) -> Option<Vec3> {
     })
 }
 
-/// Whether `id` is a door or placeable: the executable looks for nodes no
-/// placeable model has (`<name>_impact`, `_hand`, `_head`), so what it
-/// carries, and its beams' ends, stand at its root [verify an impact's in
-/// the game: the executable skips one it finds no node for].
+/// Whether `id` is a door or placeable: its position is already its root
+/// (no creature `ORIGIN_M` offset), and when its model lacks a matching
+/// `*_impact` / `*_head_hit` / `*_hand` hook node, effects and beam ends
+/// fall back to its root (`0.0`).
 fn rooted(snapshot: &Snapshot, id: SimId) -> bool {
     snapshot.get(id).is_some_and(
         |entity| matches!(entity.kind, sim::Kind::Object(kind, _) if kind != ObjectKind::Creature),
@@ -970,12 +1034,34 @@ fn beam_from(row_beam: bool, made_beam: bool, by: Option<SimId>, on: SimId) -> O
     by.filter(|by| (row_beam || made_beam) && *by != on)
 }
 
+/// Whether a spawned script visual persists (`permanent` duration with
+/// `type_fd = D`, or an explicit `until` timestamp). Instant (`ms == 0`)
+/// creature visuals have `until: None, permanent: false` and play once even
+/// when their `visualeffects.2da` row has `Type_FD = D`.
+fn is_lasting(until: Option<u64>, permanent: bool, row: &Row) -> bool {
+    until.is_some() || (permanent && !row.fire_and_forget)
+}
+
 /// The probes of a beam's source (`kjk sim probes`, group "beam source").
 #[cfg(feature = "probes")]
 pub fn beam_source_probes() -> sim::probe::Checks {
     use sim::probe::check;
     let [t3, hk] = [SimId(1), SimId(2)];
-    let checks = [
+    let perm_beam = Row {
+        fire_and_forget: false,
+        beam: Some("fx_lghtn".into()),
+        ..Row::default()
+    };
+    let one_shot = Row {
+        fire_and_forget: true,
+        ..Row::default()
+    };
+    let end_row = Row {
+        end_models: vec![(Node::Impact, "v_end".into())],
+        ..Row::default()
+    }
+    .end();
+    let mut checks = vec![
         (
             "a beam row's visual comes from the script's caller",
             beam_from(true, false, Some(hk), t3),
@@ -996,11 +1082,42 @@ pub fn beam_source_probes() -> sim::probe::Checks {
             beam_from(false, false, Some(hk), t3),
             None,
         ),
-    ];
+    ]
+    .into_iter()
+    .map(|(name, got, want)| (name, check(got == want, format!("{got:?}"))))
+    .collect::<Vec<_>>();
+    checks.push((
+        "permanent type_fd=D visual stays lasting without until",
+        check(is_lasting(None, true, &perm_beam), "type_fd=D".into()),
+    ));
+    checks.push((
+        "instant type_fd=D visual does not stay lasting without until",
+        check(
+            !is_lasting(None, false, &perm_beam),
+            "instant type_fd=D".into(),
+        ),
+    ));
+    checks.push((
+        "fire_and_forget type_fd=F visual does not stay lasting without until",
+        check(!is_lasting(None, true, &one_shot), "type_fd=F".into()),
+    ));
+    checks.push((
+        "cessation Row::end() is fire_and_forget and does not stay lasting",
+        check(
+            end_row
+                .as_ref()
+                .is_some_and(|row| row.fire_and_forget && !is_lasting(None, false, row)),
+            format!("{end_row:?}"),
+        ),
+    ));
+    checks.push((
+        "timed type_fd=F visual lasts until its explicit end",
+        check(
+            is_lasting(Some(1000), false, &one_shot),
+            "timed type_fd=F".into(),
+        ),
+    ));
     checks
-        .into_iter()
-        .map(|(name, got, want)| (name, check(got == want, format!("{got:?}"))))
-        .collect()
 }
 
 /// The visual events new on each character since the last frame: what
@@ -1038,6 +1155,7 @@ fn new_visuals(
                     anchor: Anchor::On(entity.id),
                     since: now,
                     until: Some(until),
+                    permanent: false,
                     source,
                     kept: Some((entity.id, number)),
                     glows: true,
@@ -1070,6 +1188,7 @@ fn new_visuals(
                 anchor,
                 since: now,
                 until,
+                permanent: false,
                 source,
                 kept: until.map(|_| (entity.id, visual.row)),
                 glows: true,
@@ -1129,6 +1248,7 @@ fn new_holds(
             anchor: Anchor::On(entity.id),
             since: now,
             until: Some(until),
+            permanent: false,
             source: None,
             kept: Some((entity.id, number)),
             glows: true,
@@ -1165,6 +1285,7 @@ fn new_uncloaks(
                 anchor: Anchor::On(entity.id),
                 since: snapshot.time_ms,
                 until: None,
+                permanent: false,
                 source: None,
                 kept: None,
                 glows: true,
@@ -1207,11 +1328,13 @@ fn new_on_objects(
             },
             false => row.clone(),
         };
+        let until = on.until();
         asked.push(Asked {
             row,
             anchor: Anchor::On(on.on),
             since: on.since,
-            until: on.until(),
+            until,
+            permanent: until.is_none(),
             source,
             kept: None,
             glows: true,
@@ -1305,6 +1428,7 @@ fn asked_by_hand(
         anchor: Anchor::On(on),
         since,
         until: (seconds > 0.0).then(|| since + (seconds * 1000.0) as u64),
+        permanent: false,
         source,
         kept: None,
         glows: true,
@@ -1333,10 +1457,11 @@ fn spawn(
         Res<crate::cast::Hitboxes>,
         Res<crate::ambience::Ambience>,
     ),
-    (bodies, children, placed, globals): (
+    (bodies, made, children, placed, globals): (
         Option<Res<BodyRoots>>,
+        Option<Res<crate::made::Made>>,
         Query<&Children>,
-        Query<&SceneModel>,
+        Query<(Entity, &SceneModel)>,
         Query<&GlobalTransform>,
     ),
     (mut requested, mut hooked): (ResMut<console::VfxRequests>, ResMut<HookVisuals>),
@@ -1406,7 +1531,7 @@ fn spawn(
     // The engine's at a node of a character's model, as last drawn.
     let node = |on: SimId, hook: &str| {
         let body = bodies.as_ref()?.0.get(&on).copied()?;
-        let named = |_: &asset_odyssey::model::ModelIr| Some(hook.to_string());
+        let named = |ir: &asset_odyssey::model::ModelIr| ir.node_index(hook);
         let (entity, _) = body_node(body, named, (&children, &placed), &scene)?;
         let drawn = globals.get(entity).ok()?;
         Some(crate::scene::game_to_bevy().inverse() * drawn.translation())
@@ -1424,6 +1549,7 @@ fn spawn(
                 anchor: asked.anchor,
                 since: until,
                 until: None,
+                permanent: false,
                 source: None,
                 kept: asked.kept,
                 glows: asked.glows,
@@ -1532,11 +1658,17 @@ fn spawn(
         // it begins, blurred while it lasts.
         if let Anchor::On(on) = asked.anchor {
             if asked.row.distort {
+                let impact_end = asked.since + FLASH_MS;
+                let until = if asked.row.fire_and_forget {
+                    asked.until.map_or(impact_end, |u| u.min(impact_end))
+                } else {
+                    asked.until.unwrap_or(impact_end)
+                };
                 view.glows.push(LiveGlow {
                     glow: Glow::distortion(&mut glow_materials),
                     on,
                     since: asked.since,
-                    until: asked.until.unwrap_or(asked.since + FLASH_MS),
+                    until,
                     kept: asked.kept,
                 });
             }
@@ -1585,7 +1717,7 @@ fn spawn(
             .iter()
             .map(|(node, name)| (*node, name))
             .chain(beam);
-        for (node, name) in models {
+        for (part, (node, name)) in models.enumerate() {
             let Some(Loaded::Ready(Some((model, textures)))) = view.models.get(name) else {
                 continue;
             };
@@ -1607,10 +1739,17 @@ fn spawn(
             };
             let on = |id: SimId, node: Node| {
                 let rooted = rooted(current, id);
-                let body = bodies.as_ref()?.0.get(&id).copied()?;
+                let body = object_root(
+                    current,
+                    id,
+                    bodies.as_deref(),
+                    made.as_deref(),
+                    &placed,
+                    &scene,
+                )?;
                 let own = body_node(
                     body,
-                    |ir| node.name(&ir.name, rooted),
+                    |ir| node.find(ir, rooted),
                     (&children, &placed),
                     &scene,
                 );
@@ -1632,8 +1771,16 @@ fn spawn(
                 continue;
             }
             let height = |id: Option<SimId>, node: Node| match id {
-                Some(id) if rooted(current, id) => 0.0,
-                Some(id) => on(id, node).map_or(node.height(), |(_, height)| height),
+                Some(id) => on(id, node).map_or_else(
+                    || {
+                        if rooted(current, id) {
+                            0.0
+                        } else {
+                            node.height()
+                        }
+                    },
+                    |(_, height)| height,
+                ),
                 None => node.height(),
             };
             let target = match asked.anchor {
@@ -1641,6 +1788,10 @@ fn spawn(
                 Anchor::At(_) => None,
             };
             let stands = height(beam.or(target), node);
+            let aims_at = beam
+                .and(target)
+                .and_then(|id| on(id, Node::Impact))
+                .map(|(entity, _)| entity);
             let aims = height(target, Node::Impact);
             let (images, stores) = assets.split();
             let mut spawning = Spawning {
@@ -1662,16 +1813,18 @@ fn spawn(
                 follows: at_node
                     .filter(|_| hooked.is_none())
                     .map(|(entity, _)| entity),
+                aims_at,
                 stands,
                 aims,
                 since: asked.since,
                 until: asked.until,
-                lasting: asked.until.is_some(),
+                lasting: is_lasting(asked.until, asked.permanent, &asked.row),
                 source: if node == Node::Hand {
                     asked.source
                 } else {
                     None
                 },
+                part,
                 frames: 0,
                 kept: asked.kept,
                 glows: asked.glows,
@@ -1770,6 +1923,20 @@ fn set_phase(live: &mut Live, now_ms: f64) {
     }
 }
 
+/// The scene camera with what particle trimming reads from it
+/// (`model_fx::quad_view`): its projection, its viewport and its mip bias.
+type SceneCameraView<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        Option<&'static Projection>,
+        Option<&'static Camera>,
+        Option<&'static bevy::render::camera::MipBias>,
+    ),
+    SceneCamera,
+>;
+
 /// Poses each effect where its character is and by its clips, puts a
 /// beam's ends on its target, holds the lasting ones' sounds, and draws
 /// their emitters; one done (ended, its clips over, its particles gone, or
@@ -1779,7 +1946,7 @@ fn draw(
     mut view: ResMut<ScriptFx>,
     presented: Res<PresentedSnapshot>,
     mut posing: ParamSet<(Query<&mut Transform>, Drawing)>,
-    (cameras, globals): (Query<Entity, SceneCamera>, Query<&GlobalTransform>),
+    (cameras, globals): (SceneCameraView, Query<&GlobalTransform>),
     (mut facts, dump_due): (ResMut<console::DumpFacts>, Res<console::DumpDue>),
     (mut loops, mut carried, ambience): (
         ResMut<Loops>,
@@ -1791,7 +1958,10 @@ fn draw(
         Res<crate::cast::Hitboxes>,
         Res<crate::sim_host::PresentedDoors>,
     ),
-    lighting: Option<Res<crate::rolloff::LightingMode>>,
+    (lighting, room_light): (
+        Option<Res<crate::rolloff::LightingMode>>,
+        crate::particle_light::ParticleLight,
+    ),
     mut commands: Commands,
 ) {
     let view = &mut *view;
@@ -1815,6 +1985,10 @@ fn draw(
                     "follows": live.follows.and_then(|node| globals.get(node).ok()).map(|node| {
                         (crate::scene::game_to_bevy().inverse() * node.translation()).to_array()
                     }),
+                    "aims_at": live.aims_at.and_then(|node| globals.get(node).ok()).map(|node| {
+                        (crate::scene::game_to_bevy().inverse() * node.translation()).to_array()
+                    }),
+                    "aims": live.aims,
                     "feet": match live.anchor {
                         Anchor::On(id) => feet(presented.0.current(), id).map(|at| at.to_array()),
                         Anchor::At(at) => Some(at.to_array()),
@@ -1888,6 +2062,13 @@ fn draw(
             live.until = Some(live.until.map_or(now, |until| until.min(now)));
         }
     }
+    let target_point = |live: &Live, at: Vec3| {
+        live.aims_at
+            .and_then(|node| globals.get(node).ok())
+            .map_or(at + Vec3::Z * live.aims, |node| {
+                crate::scene::game_to_bevy().inverse() * node.translation()
+            })
+    };
     {
         let mut transforms = posing.p0();
         for live in &mut view.live {
@@ -1911,7 +2092,7 @@ fn draw(
                         (to_game * at, to_game * turn)
                     });
                 let stands = drawn.map_or(from.unwrap_or(at) + Vec3::Z * live.stands, |d| d.0);
-                let target = at + Vec3::Z * live.aims;
+                let target = target_point(live, at);
                 let way = (target - stands).normalize_or(Vec3::Y);
                 // One on a character's feet turns as its character looks,
                 // as the executable's root node turns with the creature:
@@ -1945,7 +2126,7 @@ fn draw(
             if live.source.is_some()
                 && let Some(target) = base(live.anchor)
             {
-                aim_beam(&live.spawned, target + Vec3::Z * live.aims, &mut transforms);
+                aim_beam(&live.spawned, target_point(live, target), &mut transforms);
             }
         }
     }
@@ -1967,11 +2148,32 @@ fn draw(
             crate::material::lamp_kind(ambient_only, dynamic_type)
         }
     };
+    let lamps: Vec<Lamp> = view
+        .live
+        .iter()
+        .map(|live| Lamp {
+            shown: live.frames >= HIDDEN_FRAMES,
+            key: live
+                .kept
+                .filter(|_| matches!(live.anchor, Anchor::On(_)))
+                .map(|kept| LightKey {
+                    kept,
+                    part: live.part,
+                    lasting: live.lasting,
+                    source: live.source,
+                }),
+            glowing: live.glows && live.spawned.glow().is_some(),
+        })
+        .collect();
+    let lights: Vec<&Live> = lit_copies(&lamps)
+        .into_iter()
+        .map(|index| &view.live[index])
+        .collect();
     let lit: Vec<crate::material::GpuLight> = {
         let transforms = posing.p0();
-        view.live
+        lights
             .iter()
-            .filter(|live| live.lasting && live.frames >= HIDDEN_FRAMES)
+            .filter(|live| live.lasting)
             .filter_map(|live| Some((live, transforms.get(live.spawned.root).ok()?)))
             .flat_map(|(live, root)| {
                 let ir = &live.spawned.model.placed.ir;
@@ -1987,10 +2189,9 @@ fn draw(
                     }
                 })
             })
-            .chain(
-                view.live
+            .chain(lights
                     .iter()
-                    .filter(|live| live.glows && live.frames >= HIDDEN_FRAMES)
+                    .filter(|live| live.glows)
                     // Where it is drawn (Bevy's space); a beam halfway to
                     // where it ends, on its target.
                     .filter_map(|live| {
@@ -1998,24 +2199,47 @@ fn draw(
                         let drawn = globals.get(live.spawned.root).ok()?.translation();
                         let at = match (live.source, base(live.anchor)) {
                             (Some(_), Some(target)) => {
-                                let target = target + Vec3::Z * live.aims;
+                                let target = target_point(live, target);
                                 (drawn + crate::scene::game_to_bevy() * target) / 2.0
                             }
                             _ => drawn,
                         };
                         Some(glow_light(at, colour, weight))
-                    }),
-            )
+                    }))
             .collect()
     };
     carried.set_if_neq(crate::scene::CarriedLights(lit));
     let mut drawing = posing.p1();
-    let turn = cameras
+    let cam_info = cameras
         .iter()
         .next()
-        .and_then(|camera| drawing.transforms.get(camera).ok())
-        .map_or(Quat::IDENTITY, |t| t.rotation);
+        .and_then(|(camera, proj, cam_comp, bias)| {
+            let t = drawing.transforms.get(camera).ok()?;
+            let cam_world = globals
+                .get(camera)
+                .ok()
+                .map_or(t.translation, GlobalTransform::translation);
+            let vh = cam_comp
+                .and_then(|c| {
+                    c.physical_viewport_size()
+                        .or_else(|| c.physical_target_size())
+                })
+                .map_or(720.0, |s| s.y as f32);
+            Some((
+                t.rotation,
+                proj.cloned(),
+                cam_world,
+                vh,
+                bias.map_or(0.0, |b| b.0),
+            ))
+        });
+    let turn = cam_info.as_ref().map_or(Quat::IDENTITY, |(rot, ..)| *rot);
     let facing = fx_model::facing(turn);
+    let cam_quad = cam_info
+        .as_ref()
+        .and_then(|(_, proj, cam_world, vh, bias)| {
+            proj.as_ref().map(|p| (p, *cam_world, *vh, *bias))
+        });
     // What their bouncing particles meet: the level, the bodies as drawn.
     let states = doors.of(&presented.0, &swap);
     let bodies = crate::particle_surfaces::bodies(&hitboxes, &globals);
@@ -2040,7 +2264,9 @@ fn draw(
             if let Ok(mut visibility) = drawing.visibility.get_mut(live.spawned.root) {
                 visibility.set_if_neq(shown);
             }
-            drawing.begin_effects(&mut live.spawned, (now_ms, dt))
+            let mut begun = drawing.begin_effects(&mut live.spawned, (now_ms, dt));
+            begun.light(&room_light, &globals, dt);
+            begun
         })
         .collect();
     // The effects' particles step on the compute threads and on this
@@ -2055,7 +2281,10 @@ fn draw(
     let queue = std::sync::Mutex::new(begun.iter_mut());
     let step_queued = |queue: &std::sync::Mutex<std::slice::IterMut<'_, fx_model::Begun>>| {
         while let Some(begun) = queue.lock().ok().and_then(|mut queue| queue.next()) {
-            fx_model::step_sprays(begun, Some(&meets), dt, facing);
+            let qv = cam_quad.and_then(|(proj, cam_world, vh, bias)| {
+                model_fx::quad_view(cam_world, proj, vh, bias, globals.get(begun.root()).ok())
+            });
+            fx_model::step_sprays_viewed(begun, Some(&meets), dt, facing, qv);
         }
     };
     // With few particles, this thread steps them all, as handing them out
@@ -2094,14 +2323,19 @@ fn draw(
     });
 }
 
-/// Covers each glowing character's meshes with its glow's shells and plays
-/// its texture; a glow ended, or whose character is gone, takes them off.
+/// Covers each glowing creature, door, or placeable's meshes with its glow's
+/// shells and plays its texture; a glow ended, or whose object is gone, takes
+/// them off.
 #[allow(clippy::too_many_arguments)]
 fn glow(
     mut view: ResMut<ScriptFx>,
     presented: Res<PresentedSnapshot>,
-    roots: Option<Res<BodyRoots>>,
-    (children, meshes): (Query<&Children>, SceneMeshes),
+    (roots, made, scene): (
+        Option<Res<BodyRoots>>,
+        Option<Res<crate::made::Made>>,
+        Res<SceneContent>,
+    ),
+    (children, placed, meshes): (Query<&Children>, Query<(Entity, &SceneModel)>, SceneMeshes),
     (odyssey, mut materials): (Res<Assets<OdysseyMaterial>>, ResMut<Assets<GlowMaterial>>),
     (own, mut screen): (Option<Res<OwnSeat>>, ResMut<OwnScreen>),
     mut commands: Commands,
@@ -2134,12 +2368,19 @@ fn glow(
         *screen = OwnScreen { widen, blur, shake };
     }
     view.glows.retain_mut(|live| {
-        let root = roots
-            .as_ref()
-            .and_then(|roots| roots.0.get(&live.on).copied());
-        let Some(root) = root.filter(|_| now < live.until) else {
+        if now >= live.until || current.get(live.on).is_none() {
             live.glow.remove(&mut commands);
             return false;
+        }
+        let Some(root) = object_root(
+            current,
+            live.on,
+            roots.as_deref(),
+            made.as_deref(),
+            &placed,
+            &scene,
+        ) else {
+            return true;
         };
         live.glow.cover(
             root,
@@ -2151,6 +2392,39 @@ fn glow(
         live.glow.play(seconds, &mut materials);
         true
     });
+}
+
+/// The scene entity rooting `id`'s drawn model: a creature's `BodyRoots`
+/// entry, or a door's / placeable's `SceneModel` root (runtime-spawned
+/// placeables via `Made::prop_root`, module-placed ones via `SceneContent`).
+fn object_root(
+    snapshot: &sim::Snapshot,
+    id: SimId,
+    bodies: Option<&BodyRoots>,
+    made: Option<&crate::made::Made>,
+    placed: &Query<(Entity, &SceneModel)>,
+    scene: &SceneContent,
+) -> Option<Entity> {
+    let entity = snapshot.get(id)?;
+    match entity.kind {
+        sim::Kind::Object(ObjectKind::Door, index) => {
+            let model = *scene.0.instance_models.get(&index)?;
+            placed
+                .iter()
+                .find(|(_, scene_model)| scene_model.index == model)
+                .map(|(root, _)| root)
+        }
+        sim::Kind::Object(ObjectKind::Placeable, index) => {
+            made.and_then(|made| made.prop_root(index)).or_else(|| {
+                let model = *scene.0.instance_models.get(&index)?;
+                placed
+                    .iter()
+                    .find(|(_, scene_model)| scene_model.index == model)
+                    .map(|(root, _)| root)
+            })
+        }
+        _ => bodies?.0.get(&id).copied(),
+    }
 }
 
 /// How a model on a character's feet at `stands` turns for the
@@ -2165,23 +2439,74 @@ fn aimed_turn(stands: Vec3, (pitch, yaw): (f32, f32), aimed: bool) -> (Quat, Vec
     (turn, stands + head - turn * head)
 }
 
-/// The entity of the node `name` picks of the model under `root` (its own,
+/// The entity of the node `pick` selects on a model under `root` (its own,
 /// or one hung from it: a head), if it has one, and its rest height over
 /// that model's root (metres).
 fn body_node(
     root: Entity,
-    name: impl Fn(&asset_odyssey::model::ModelIr) -> Option<String>,
-    (children, placed): (&Query<&Children>, &Query<&SceneModel>),
+    pick: impl Fn(&asset_odyssey::model::ModelIr) -> Option<usize>,
+    (children, placed): (&Query<&Children>, &Query<(Entity, &SceneModel)>),
     scene: &SceneContent,
 ) -> Option<(Entity, f32)> {
     std::iter::once(root)
         .chain(children.iter_descendants(root))
         .find_map(|entity| {
-            let model = placed.get(entity).ok()?;
+            let (_, model) = placed.get(entity).ok()?;
             let ir = &scene.0.models.get(model.index)?.ir;
-            let node = ir.node_index(&name(ir)?)?;
+            let node = pick(ir)?;
             Some((*model.nodes.get(node)?, ir.nodes[node].world[2][3]))
         })
+}
+
+/// What a light of a lasting effect is shared by. That is the character
+/// and row the sim keeps the effect as, the model's place among the row's
+/// models, and a beam's source. Two models of one row on the same node,
+/// such as a power's fizzle and its beam at the hand, keep a light each. A
+/// row's start models last and its end models do not, so an end model never
+/// shares the light of a start model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LightKey {
+    kept: (SimId, u16),
+    part: usize,
+    lasting: bool,
+    source: Option<SimId>,
+}
+
+/// What `lit_copies` reads of one model of an effect in play. `shown` is
+/// false while the model is still hidden after it was spawned
+/// (`HIDDEN_FRAMES`). `key` is None for an effect the sim does not keep,
+/// and for one placed at a point in the world rather than on a character.
+/// `glowing` is true when its particles give a glow this frame.
+#[derive(Debug, Clone, Copy)]
+struct Lamp {
+    shown: bool,
+    key: Option<LightKey>,
+    glowing: bool,
+}
+
+/// The places in `lamps` of the models whose lights are drawn, in order.
+/// A hidden model gives no light. A model with no key always gives its
+/// light. Of the shown models that share a key, only one gives a light.
+/// It is the first one that glows, or the first one when none glows.
+///
+/// A script that applies a lasting effect again stacks one more copy on its
+/// object, as the original game does. TSL's damaged HK-47 takes a new sparks
+/// effect at the end of each conversation. Each copy's particles start from
+/// their own seed, so their glows can differ.
+fn lit_copies(lamps: &[Lamp]) -> Vec<usize> {
+    let mut chosen: Vec<(Option<LightKey>, usize)> = Vec::new();
+    for (index, lamp) in lamps.iter().enumerate().filter(|(_, lamp)| lamp.shown) {
+        let Some(key) = lamp.key else {
+            chosen.push((None, index));
+            continue;
+        };
+        match chosen.iter_mut().find(|(kept, _)| *kept == Some(key)) {
+            Some((_, first)) if lamp.glowing && !lamps[*first].glowing => *first = index,
+            Some(_) => {}
+            None => chosen.push((Some(key), index)),
+        }
+    }
+    chosen.into_iter().map(|(_, index)| index).collect()
 }
 
 /// A visual's glow (`fx_model::Spawned::glow`: its colour and how much of

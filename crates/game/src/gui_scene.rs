@@ -21,7 +21,8 @@
 //!   off the frame; seen across its longest side.
 //! - A party selection's companion: its `appearance.2da` body dressed by the
 //!   item in its body slot, as a creature in the world is
-//!   (`CreatureLoad::place_appearance`), whole, standing at rest.
+//!   (`CreatureLoad::place_appearance`), standing at rest. In KOTOR 2 it
+//!   stands on the character sheet's stage with its alignment's cloud.
 //! - Character creation's class tiles: the body the tile's player portrait
 //!   gives its class (`portraits.2da`, reone's columns) in plain clothes,
 //!   idling on KOTOR 2's class selection stage with its smoke and lights
@@ -53,7 +54,8 @@ use bevy::render::render_resource::{Extent3d, TextureFormat};
 use bevy::render::storage::ShaderBuffer;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use fmt_odyssey::mdl;
-use ui::draw::TextureId;
+use ui::assets::GuiAssets;
+use ui::draw::{DrawList, TextureId};
 use ui::vm::SceneView;
 use vfs::Game;
 use vfs::resolver::Resolver;
@@ -71,6 +73,11 @@ use session::portraits::Portraits;
 /// The first render layer the views take. Each shown view takes one layer of
 /// its own, and gives it back when it is put away.
 const FIRST_LAYER: usize = 16;
+/// Dedicated render layers for the preloaded K1 and K2 main menu scenes so
+/// both can stay spawned and toggle instantly without colliding. They are
+/// below `FIRST_LAYER`, so no other view takes them.
+const MENU_LAYER_K1: usize = 14;
+const MENU_LAYER_K2: usize = 15;
 /// The layers past the last one a view may take. Bevy builds a single layer
 /// only below 64.
 const END_LAYER: usize = 64;
@@ -95,6 +102,33 @@ const STAGE_HOOKS: [(&str, &str); 3] = [
 const STAGE_WARM: f32 = 4.0;
 
 pub struct GuiScenePlugin;
+
+/// The systems that keep the catalogue's 3D views going each frame, after
+/// `want_staged` has spawned them (the catalogue's own system calls it).
+pub(crate) struct StagedViewsPlugin;
+
+/// The catalogue's views' systems, so the catalogue can order its own
+/// around them.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct StagedViews;
+
+impl Plugin for StagedViewsPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<GuiScenes>()
+            .add_systems(
+                Update,
+                (
+                    layer,
+                    view_samples,
+                    crate::emitter_view::step,
+                    particle_facts,
+                )
+                    .chain()
+                    .in_set(StagedViews),
+            )
+            .add_systems(PostUpdate, light_views);
+    }
+}
 
 impl Plugin for GuiScenePlugin {
     fn build(&self, app: &mut App) {
@@ -213,6 +247,12 @@ struct Live {
     state: State,
 }
 
+/// A preloaded main menu 3D scene for one campaign (`Kotor1` or `Kotor2`).
+struct MenuScene {
+    layer: usize,
+    state: State,
+}
+
 /// The lowest layer no view in `taken` is on, if one is left. A view takes
 /// a layer only while it is shown. A long game makes far more than 48
 /// different views (party screens, character sheets at each alignment,
@@ -226,6 +266,10 @@ fn free_layer(taken: &BTreeSet<usize>) -> Option<usize> {
 #[derive(Resource, Default)]
 pub struct GuiScenes {
     views: BTreeMap<u32, Live>,
+    /// Main menu 3D scenes by layer (`menu_layer(game)`), sharing the
+    /// `SceneView::MainMenu` render target; only the active campaign's camera
+    /// and root are enabled so switching campaigns is instant.
+    menus: BTreeMap<usize, MenuScene>,
     menu: MenuHold,
 }
 
@@ -247,6 +291,29 @@ impl GuiScenes {
         self.menu.held
     }
 
+    /// Whether the main menu has finished its initial hold and is visible.
+    pub(crate) fn menu_shown(&self) -> bool {
+        self.menu.done
+    }
+
+    /// Whether each 3D view `layers` ask for is read and in its place, or
+    /// could not be read. The catalogue's state `views` waits on it, then
+    /// on the views being drawn whole (docs/UI.md, "3D views in the
+    /// catalogue").
+    pub(crate) fn all_read(&self, layers: &[DrawList], gui: &GuiAssets) -> bool {
+        let read =
+            |state: Option<&State>| matches!(state, Some(State::Shown { .. } | State::Failed));
+        (layers.iter().flat_map(|layer| &layer.quads))
+            .filter(|quad| quad.texture.0 >= TextureId::SCENES)
+            .all(|quad| match gui.scene_of(quad.texture) {
+                None => true,
+                Some(SceneView::MainMenu) => {
+                    read((self.menus.get(&menu_layer(gui.game))).map(|scene| &scene.state))
+                }
+                Some(_) => read(self.views.get(&quad.texture.0).map(|live| &live.state)),
+            })
+    }
+
     /// View `id`'s image (made the first time it is asked for).
     pub fn image(&mut self, id: TextureId, images: &mut Assets<Image>) -> Handle<Image> {
         self.views
@@ -257,6 +324,22 @@ impl GuiScenes {
             })
             .image
             .clone()
+    }
+
+    /// Whether `game`'s main menu 3D scene is already spawned (or failed to
+    /// load), so switching to it will not show a blank frame.
+    pub fn main_menu_ready(&self, game: Game) -> bool {
+        matches!(
+            self.menus.get(&menu_layer(game)).map(|scene| &scene.state),
+            Some(State::Shown { .. } | State::Failed)
+        )
+    }
+}
+
+fn menu_layer(game: Game) -> usize {
+    match game {
+        Game::Kotor2 => MENU_LAYER_K2,
+        _ => MENU_LAYER_K1,
     }
 }
 
@@ -374,8 +457,15 @@ fn reaching_all(lights: &mut [GpuLight], models: &[Placed]) {
 /// The main menu's model (`menu_figure`: Malak, the story's Sith Lord, the
 /// player's character on the empty stage), looping its `default` clip, with
 /// its own smoke and mist and lit by its own lights, read on the task pool.
-fn main_menu(resolver: Resolver, game: Game) -> Task<Result<Ready, String>> {
+fn main_menu(resolver: Option<Resolver>, game: Game) -> Task<Result<Ready, String>> {
     AsyncComputeTaskPool::get().spawn(async move {
+        let resolver = match resolver {
+            Some(resolver) => resolver,
+            None => {
+                let install = crate::installs::open(&crate::discover(), game)?;
+                install.base()?.clone()
+            }
+        };
         let figure = crate::menu_figure::of(game);
         let name = &figure.model;
         info!(target: "ui", model = name, exile = figure.exile.is_some(), "the main menu's figure");
@@ -633,8 +723,12 @@ fn class_figure(
 
 /// A creature of `appearance.2da` row `appearance` dressed in `armour` (its
 /// body slot's item; none: nothing) and for its alignment `good_evil` as
-/// the world dresses one, facing +Y as a model does at rest, framed whole,
-/// read on the task pool (the party selection's companion).
+/// the world dresses one, read on the task pool (the party selection's
+/// companion). In KOTOR 2 the companion stands on the character sheet's
+/// stage, facing its camera, with the cloud of its alignment behind it
+/// (`on_stage`). In KOTOR 1 the original shows a flat portrait there, so
+/// the companion faces +Y as a model does at rest, is framed whole, and
+/// has no stage and no cloud.
 fn creature_figure(
     resolver: Resolver,
     game: Game,
@@ -643,20 +737,37 @@ fn creature_figure(
 ) -> Task<Result<Ready, String>> {
     AsyncComputeTaskPool::get().spawn(async move {
         let mut models = Vec::new();
+        let on_the_stage = game == Game::Kotor2;
+        // The stage's camera looks from +X.
+        let facing = if on_the_stage {
+            0.0
+        } else {
+            std::f32::consts::FRAC_PI_2
+        };
         placed_body(
             (&resolver, game),
             (appearance, armour.as_deref(), good_evil),
-            ([0.0; 3], std::f32::consts::FRAC_PI_2),
+            ([0.0; 3], facing),
             &mut models,
         )?;
         let (textures, _) = viewer::textures(&resolver, &models);
         let frame = framed((&models, &textures), Vec3::Y, Vec3::Z, aspect);
-        Ok(Ready {
+        let ready = Ready {
             models,
             textures,
             frame,
             stage: None,
-        })
+        };
+        if on_the_stage {
+            on_stage(
+                &resolver,
+                game,
+                (ready, hooks::CAMERA_HOOK),
+                good_evil.unwrap_or(sim::combat::sheet::NEUTRAL),
+            )
+        } else {
+            Ok(ready)
+        }
     })
 }
 
@@ -688,8 +799,13 @@ fn placed_body(
     crate::viewer::CreatureLoad::default()
         .place_appearance(
             (resolver, game),
-            (u32::from(appearance), body, None, None),
-            None,
+            (
+                u32::from(appearance),
+                (body, asset_odyssey::creature::Dressing::Changed),
+                None,
+                None,
+            ),
+            (None, None),
             crate::viewer::aligned_of(game, good_evil),
             at,
             models,
@@ -778,37 +894,47 @@ fn stance(alignment: u8) -> &'static str {
 fn staged(
     resolver: Resolver,
     game: Game,
-    (mut ready, own_hook): (Ready, &'static str),
+    (ready, own_hook): (Ready, &'static str),
     alignment: u8,
 ) -> Task<Result<Ready, String>> {
-    AsyncComputeTaskPool::get().spawn(async move {
-        let mut cache = BTreeMap::new();
-        for (at, model) in ready.models.iter_mut().enumerate() {
-            let side = viewer::clip(&mut cache, &resolver, game, &model.ir, stance(alignment))?;
-            model.clip = match side {
-                Some(clip) => Some(clip),
-                None if at == 0 && model.clip.is_none() => {
-                    viewer::clip(&mut cache, &resolver, game, &model.ir, "pause1")?
-                }
-                None => model.clip.take(),
-            };
-        }
-        let stage = viewer::model(&resolver, STAGE)?.ok_or(format!("{STAGE}.mdl: not found"))?;
-        let hook = stage
-            .node(own_hook)
-            .or_else(|| stage.node(hooks::CAMERA_HOOK))
-            .ok_or(format!("{STAGE}.mdl: no camerahook"))?;
-        let at = |world: &Matrix| to_mat4(world).transform_point3(Vec3::ZERO);
-        let raised = (ready.models.first())
-            .and_then(|body| body.ir.node(hooks::CAMERA_HOOK))
-            .map_or(STAGE_RAISE, |own| at(&own.world).z);
-        let eye = Mat4::from_translation(Vec3::Z * raised) * to_mat4(&hook.world);
-        ready.frame = through_lens(eye);
-        let pose = pose(alignment);
-        let clip = stage.animations.iter().find(|clip| clip.name == pose);
-        ready.stage = Some(stage_of(&resolver, &stage, clip));
-        Ok(ready)
-    })
+    AsyncComputeTaskPool::get()
+        .spawn(async move { on_stage(&resolver, game, (ready, own_hook), alignment) })
+}
+
+/// What `staged` does, for a caller that is already on the task pool's
+/// thread: `ready` on the character sheet's stage in `alignment`'s pose.
+fn on_stage(
+    resolver: &Resolver,
+    game: Game,
+    (mut ready, own_hook): (Ready, &'static str),
+    alignment: u8,
+) -> Result<Ready, String> {
+    let mut cache = BTreeMap::new();
+    for (at, model) in ready.models.iter_mut().enumerate() {
+        let side = viewer::clip(&mut cache, resolver, game, &model.ir, stance(alignment))?;
+        model.clip = match side {
+            Some(clip) => Some(clip),
+            None if at == 0 && model.clip.is_none() => {
+                viewer::clip(&mut cache, resolver, game, &model.ir, "pause1")?
+            }
+            None => model.clip.take(),
+        };
+    }
+    let stage = viewer::model(resolver, STAGE)?.ok_or(format!("{STAGE}.mdl: not found"))?;
+    let hook = stage
+        .node(own_hook)
+        .or_else(|| stage.node(hooks::CAMERA_HOOK))
+        .ok_or(format!("{STAGE}.mdl: no camerahook"))?;
+    let at = |world: &Matrix| to_mat4(world).transform_point3(Vec3::ZERO);
+    let raised = (ready.models.first())
+        .and_then(|body| body.ir.node(hooks::CAMERA_HOOK))
+        .map_or(STAGE_RAISE, |own| at(&own.world).z);
+    let eye = Mat4::from_translation(Vec3::Z * raised) * to_mat4(&hook.world);
+    ready.frame = through_lens(eye);
+    let pose = pose(alignment);
+    let clip = stage.animations.iter().find(|clip| clip.name == pose);
+    ready.stage = Some(stage_of(resolver, &stage, clip));
+    Ok(ready)
 }
 
 /// `stage`'s emitters and lights in the pose of `clip` (its rows set an
@@ -980,6 +1106,45 @@ fn member(
     })
 }
 
+/// The character sheet's figure when no game runs (the catalogue): the body
+/// and head of the player portrait `portrait` (its texture) gives `class`,
+/// else the default main character's, in plain clothes, on the sheet's stage
+/// in `alignment`'s pose.
+fn stand_in_figure(
+    resolver: Resolver,
+    game: Game,
+    (portrait, class): (Option<String>, u8),
+    alignment: u8,
+) -> Task<Result<Ready, String>> {
+    AsyncComputeTaskPool::get().spawn(async move {
+        let portraits = Portraits::read(&crate::modules::ResolverSource(&resolver))
+            .ok_or("portraits.2da: not read")?;
+        let persona = portrait
+            .and_then(|texture| portraits.persona(sim::Seat(0), &texture, class, ""))
+            .or_else(|| portraits.default(sim::Seat(0), Some(false)))
+            .ok_or("portraits.2da: no player portrait")?;
+        let mut models = Vec::new();
+        clothed(
+            (&resolver, game),
+            persona.appearance,
+            ([0.0; 3], 0.0),
+            &mut models,
+        )?;
+        let (textures, _) = viewer::textures(&resolver, &models);
+        let ready = Ready {
+            models,
+            textures,
+            frame: Frame {
+                eye: Mat4::IDENTITY,
+                half: 1.0,
+                lens: None,
+            },
+            stage: None,
+        };
+        on_stage(&resolver, game, (ready, hooks::CAMERA_HOOK), alignment)
+    })
+}
+
 /// The sheet's hook for the member tagged `tag` (`STAGE_HOOKS`).
 fn stage_hook(tag: &str) -> Option<&'static str> {
     STAGE_HOOKS
@@ -991,9 +1156,9 @@ fn stage_hook(tag: &str) -> Option<&'static str> {
 /// Each view the screens draw this frame, and its image's size in window
 /// pixels: its quad's, or the size the screen keeps it at
 /// (`DrawList::sized`).
-fn drawn(ui: &Ui, window: Vec2, scale: f32) -> BTreeMap<u32, UVec2> {
+fn drawn(layers: &[DrawList], window: Vec2, scale: f32) -> BTreeMap<u32, UVec2> {
     let mut sizes = BTreeMap::new();
-    for layer in &ui.layers {
+    for layer in layers {
         let (fitted, _) = layer.placed((window.x, window.y));
         for quad in layer
             .quads
@@ -1028,11 +1193,14 @@ type InPlay<'w> = (
 );
 
 /// The views the screens draw: sized, read, spawned; the others put away.
+#[allow(clippy::too_many_arguments)]
 fn want(
     mut commands: Commands,
     mut scenes: ResMut<GuiScenes>,
     ui: Option<Res<Ui>>,
     window: Query<&Camera, With<UiComposite>>,
+    mut cameras: Query<&mut Camera, Without<UiComposite>>,
+    mut visibilities: Query<&mut Visibility>,
     mut assets: ModelAssets,
     (content, presented, body, own, swap, made): InPlay,
 ) {
@@ -1050,10 +1218,120 @@ fn want(
     if crate::ui_view::minimized(physical) {
         return;
     }
-    let wanted = drawn(&ui, logical, physical.x as f32 / logical.x.max(1.0));
     let Some(gui) = ui.assets.as_ref() else {
         return;
     };
+    let member = |nth: usize, alignment: u8| {
+        let ready = (|| {
+            let snapshot = presented.as_ref()?.0.current();
+            let body = body.as_ref().and_then(|body| body.0);
+            member(
+                nth,
+                (&content.as_ref()?.0, made.as_deref()),
+                snapshot,
+                (own.as_ref()?.0, body),
+            )
+        })();
+        let hook = (|| {
+            let snapshot = presented.as_ref()?.0.current();
+            let party = crate::cast::pages_of(snapshot, own.as_ref()?.0);
+            let sim::Kind::Object(_, index) = party.get(nth)?.kind else {
+                return None;
+            };
+            let instances = sim::Instances::in_snapshot(&swap.as_ref()?.level, snapshot);
+            stage_hook(instances.tag(index)?)
+        })();
+        match ready {
+            Some(ready) => State::Loading(staged(
+                gui.resolver().clone(),
+                gui.game,
+                (ready, hook.unwrap_or(hooks::CAMERA_HOOK)),
+                alignment,
+            )),
+            None => State::Failed,
+        }
+    };
+    want_views(
+        &mut commands,
+        &mut scenes,
+        (&ui.layers, gui, &ui.vm.campaigns),
+        (logical, physical.x as f32 / logical.x.max(1.0)),
+        &member,
+        (&mut cameras, &mut visibilities, &mut assets),
+    );
+}
+
+/// The catalogue's views (docs/UI-CATALOGUE.md, "3D views in the catalogue"): those
+/// `layers` of a staged story ask for, drawn in a virtual window of
+/// `window` logical pixels with `scale` physical pixels to each, as play
+/// draws them. The party member the character sheet shows is the story's
+/// stand-in, as no game runs (`stand_in_figure`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn want_staged(
+    commands: &mut Commands,
+    scenes: &mut GuiScenes,
+    (layers, gui, vm): (&[DrawList], &GuiAssets, &ui::vm::ViewModel),
+    (window, scale): (Vec2, f32),
+    (cameras, visibilities, assets): (
+        &mut Query<&mut Camera, Without<UiComposite>>,
+        &mut Query<&mut Visibility>,
+        &mut ModelAssets,
+    ),
+) {
+    let member = |_: usize, alignment: u8| {
+        let portrait = vm.character.as_ref().and_then(|me| me.portrait.clone());
+        let class = vm
+            .character
+            .as_ref()
+            .and_then(|me| me.class_row)
+            .unwrap_or(0);
+        State::Loading(stand_in_figure(
+            gui.resolver().clone(),
+            gui.game,
+            (portrait, class),
+            alignment,
+        ))
+    };
+    want_views(
+        commands,
+        scenes,
+        (layers, gui, &vm.campaigns),
+        (window, scale),
+        &member,
+        (cameras, visibilities, assets),
+    );
+}
+
+/// Every view and its image put away and forgotten, for screens drawn from
+/// other assets (their texture ids name other views).
+pub(crate) fn forget_views(commands: &mut Commands, scenes: &mut GuiScenes) {
+    for state in (scenes.views.values_mut().map(|live| &mut live.state))
+        .chain(scenes.menus.values_mut().map(|scene| &mut scene.state))
+    {
+        if let State::Shown { camera, root, .. } = *state {
+            commands.entity(camera).despawn();
+            commands.entity(root).despawn();
+        }
+    }
+    *scenes = GuiScenes::default();
+}
+
+/// What `want` and `want_staged` share. `member` makes the view of party
+/// member `nth` at an alignment.
+#[allow(clippy::too_many_arguments)]
+fn want_views(
+    commands: &mut Commands,
+    scenes: &mut GuiScenes,
+    (layers, gui, campaigns): (&[DrawList], &GuiAssets, &[Game]),
+    (logical, scale): (Vec2, f32),
+    member: &dyn Fn(usize, u8) -> State,
+    (cameras, visibilities, assets): (
+        &mut Query<&mut Camera, Without<UiComposite>>,
+        &mut Query<&mut Visibility>,
+        &mut ModelAssets,
+    ),
+) {
+    let wanted = drawn(layers, logical, scale);
     let mut taken: BTreeSet<usize> = (scenes.views.values())
         .filter_map(|live| match live.state {
             State::Shown { layer, .. } => Some(layer),
@@ -1062,27 +1340,30 @@ fn want(
         .collect();
     // A view put away gives its layer back. It is drawn again from its
     // models when next wanted.
-    let put_away = |commands: &mut Commands, live: &mut Live, taken: &mut BTreeSet<usize>| {
+    let put_away = |commands: &mut Commands, state: &mut State, taken: &mut BTreeSet<usize>| {
         if let State::Shown {
             camera,
             root,
             layer,
-        } = live.state
+        } = *state
         {
             commands.entity(camera).despawn();
             commands.entity(root).despawn();
             taken.remove(&layer);
         }
-        if !matches!(live.state, State::Failed) {
-            live.state = State::Idle;
+        if !matches!(state, State::Failed) {
+            *state = State::Idle;
         }
     };
+    let scenes = &mut *scenes;
+    let mut main_menu_live: Option<(Handle<Image>, bool)> = None;
     for (id, live) in &mut scenes.views {
         let Some(size) = wanted.get(id) else {
-            put_away(&mut commands, live, &mut taken);
+            put_away(commands, &mut live.state, &mut taken);
             continue;
         };
         let aspect = size.x as f32 / size.y as f32;
+        let mut resized = false;
         if let Some(mut image) = assets.split().0.get_mut(&live.image)
             && (image.width(), image.height()) != (size.x, size.y)
         {
@@ -1093,14 +1374,19 @@ fn want(
             });
             // Its camera is made for the image's shape (a wide view's
             // follows the window's).
-            put_away(&mut commands, live, &mut taken);
+            put_away(commands, &mut live.state, &mut taken);
+            resized = true;
         }
         let Some(view) = gui.scene_of(TextureId(*id)) else {
             continue;
         };
+        if matches!(view, SceneView::MainMenu) {
+            main_menu_live = Some((live.image.clone(), resized));
+            continue;
+        }
         if let State::Idle = live.state {
             live.state = match view {
-                SceneView::MainMenu => State::Loading(main_menu(gui.resolver().clone(), gui.game)),
+                SceneView::MainMenu => unreachable!(),
                 SceneView::Model(name) => State::Loading(model(
                     gui.resolver().clone(),
                     gui.game,
@@ -1134,37 +1420,7 @@ fn want(
                     gui.game,
                     (portrait.clone(), *class, *head),
                 )),
-                SceneView::Member { nth, alignment } => {
-                    let ready = (|| {
-                        let snapshot = presented.as_ref()?.0.current();
-                        let body = body.as_ref().and_then(|body| body.0);
-                        member(
-                            *nth,
-                            (&content.as_ref()?.0, made.as_deref()),
-                            snapshot,
-                            (own.as_ref()?.0, body),
-                        )
-                    })();
-                    let hook = (|| {
-                        let snapshot = presented.as_ref()?.0.current();
-                        let party = crate::cast::pages_of(snapshot, own.as_ref()?.0);
-                        let sim::Kind::Object(_, index) = party.get(*nth)?.kind else {
-                            return None;
-                        };
-                        let instances =
-                            sim::Instances::in_snapshot(&swap.as_ref()?.level, snapshot);
-                        stage_hook(instances.tag(index)?)
-                    })();
-                    match ready {
-                        Some(ready) => State::Loading(staged(
-                            gui.resolver().clone(),
-                            gui.game,
-                            (ready, hook.unwrap_or(hooks::CAMERA_HOOK)),
-                            *alignment,
-                        )),
-                        None => State::Failed,
-                    }
-                }
+                SceneView::Member { nth, alignment } => member(*nth, *alignment),
             };
         }
         if let State::Loading(task) = &mut live.state
@@ -1173,7 +1429,7 @@ fn want(
             live.state = match (read, free_layer(&taken)) {
                 (Ok(ready), Some(layer)) => {
                     taken.insert(layer);
-                    spawn(&mut commands, (live, layer), ready, &mut assets)
+                    spawn(commands, &live.image, layer, ready, assets, true)
                 }
                 (Ok(_), None) => {
                     warn!(target: "ui", ?view, "a 3D view is not drawn: no render layer is free");
@@ -1184,6 +1440,72 @@ fn want(
                     State::Failed
                 }
             };
+        }
+    }
+    match main_menu_live {
+        Some((image, resized)) => {
+            if resized {
+                for entry in scenes.menus.values_mut() {
+                    put_away(commands, &mut entry.state, &mut taken);
+                }
+            }
+            // Keep the active campaign's menu scene and (when both games are
+            // installed) the other campaign's preloaded and spawned so
+            // switching is an instant camera/visibility toggle.
+            let games: Vec<Game> = if campaigns.is_empty() {
+                vec![gui.game]
+            } else {
+                let mut list = campaigns.to_vec();
+                if !list.contains(&gui.game) {
+                    list.push(gui.game);
+                }
+                list
+            };
+            for game in games {
+                let active = game == gui.game;
+                let layer = menu_layer(game);
+                let entry = scenes.menus.entry(layer).or_insert_with(|| MenuScene {
+                    layer,
+                    state: State::Idle,
+                });
+                if let State::Idle = entry.state {
+                    let resolver = active.then(|| gui.resolver().clone());
+                    entry.state = State::Loading(main_menu(resolver, game));
+                }
+                if let State::Loading(task) = &mut entry.state
+                    && let Some(read) = block_on(poll_once(task))
+                {
+                    entry.state = match read {
+                        Ok(ready) => spawn(commands, &image, entry.layer, ready, assets, active),
+                        Err(why) => {
+                            warn!(target: "ui", ?game, %why, "a main menu 3D view is not drawn");
+                            State::Failed
+                        }
+                    };
+                }
+                if let State::Shown { camera, root, .. } = entry.state {
+                    if let Ok(mut cam) = cameras.get_mut(camera)
+                        && cam.is_active != active
+                    {
+                        cam.is_active = active;
+                    }
+                    let want_vis = if active {
+                        Visibility::Inherited
+                    } else {
+                        Visibility::Hidden
+                    };
+                    if let Ok(mut vis) = visibilities.get_mut(root)
+                        && *vis != want_vis
+                    {
+                        *vis = want_vis;
+                    }
+                }
+            }
+        }
+        None => {
+            for entry in scenes.menus.values_mut() {
+                put_away(commands, &mut entry.state, &mut taken);
+            }
         }
     }
 }
@@ -1208,17 +1530,21 @@ fn hold_menu(
                 quad.texture.0 >= TextureId::SCENES
                     && matches!(gui.scene_of(quad.texture), Some(SceneView::MainMenu))
             })
-            .map(|quad| quad.texture.0)
+            .map(|_| gui.game)
     });
     let hold = &mut scenes.menu;
-    if let Some(id) = menu
+    if let Some(game) = menu
         && !hold.done
     {
         let compiled = compiled.as_deref();
         let wanted = hold
             .wanted
             .get_or_insert_with(|| PictureWait::begin(compiled));
-        match scenes.views.get(&id).map(|live| &live.state) {
+        match scenes
+            .menus
+            .get(&menu_layer(game))
+            .map(|scene| &scene.state)
+        {
             Some(State::Shown { .. }) => {
                 let drawn = hold
                     .drawn
@@ -1244,12 +1570,14 @@ fn hold_menu(
 }
 
 /// `ready`'s models under a root of their own on `layer`, and a camera
-/// drawing them into `live`'s image.
+/// drawing them into `image`.
 fn spawn(
     commands: &mut Commands,
-    (live, layer): (&Live, usize),
+    image: &Handle<Image>,
+    layer: usize,
     ready: Ready,
     assets: &mut ModelAssets,
+    active: bool,
 ) -> State {
     let Ready {
         models,
@@ -1258,14 +1586,22 @@ fn spawn(
         stage,
     } = ready;
     let root = commands
-        .spawn((Transform::IDENTITY, Visibility::default(), ViewRoot(layer)))
+        .spawn((
+            Transform::IDENTITY,
+            if active {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            },
+            ViewRoot(layer),
+        ))
         .id();
     let (images, mut stores) = assets.split();
     // A staged figure is lit by its stage's lights and ambient (none on
     // the sheet: reone's GUI scenes have no ambient light); the other views
     // flat.
     let ambient = stage.as_ref().map_or([1.0; 3], |stage| stage.ambient);
-    let aspect = images.get(&live.image).map_or(1.0, |image| {
+    let aspect = images.get(image).map_or(1.0, |image| {
         image.width() as f32 / image.height().max(1) as f32
     });
     let mut spawner = Spawner::new(&textures, AreaLight::ambient(ambient), images);
@@ -1306,7 +1642,7 @@ fn spawn(
         commands.entity(root).insert(emitters);
         let lights = stores
             .buffers
-            .add(ShaderBuffer::from(LightList::of(stage.lights)));
+            .add(crate::shader_data::buffer_of(&LightList::of(stage.lights)));
         commands.entity(root).insert(ViewLights(lights));
         if backdrop { Color::BLACK } else { Color::NONE }
     } else {
@@ -1332,13 +1668,17 @@ fn spawn(
     let camera = commands
         .spawn((
             Camera3d::default(),
+            // Its models draw with `OdysseyMaterial`, whose shader reads the
+            // transmission texture (`scene::camera_view`).
+            bevy::pbr::ScreenSpaceTransmission::default(),
             Camera {
                 order: -5,
+                is_active: active,
                 clear_color: ClearColorConfig::Custom(clear),
                 sub_camera_view,
                 ..default()
             },
-            RenderTarget::Image(live.image.clone().into()),
+            RenderTarget::Image(image.clone().into()),
             projection,
             Tonemapping::None,
             DebandDither::Disabled,
@@ -1428,12 +1768,14 @@ fn particle_facts(
     }
     let quality = quality.map_or_else(Default::default, |quality| *quality);
     let mut views = Vec::new();
-    for live in scenes.views.values() {
+    let states = (scenes.views.values().map(|live| &live.state))
+        .chain(scenes.menus.values().map(|scene| &scene.state));
+    for state in states {
         let State::Shown {
             camera,
             root,
             layer,
-        } = live.state
+        } = *state
         else {
             continue;
         };

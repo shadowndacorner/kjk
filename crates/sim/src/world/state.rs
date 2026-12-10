@@ -1,6 +1,7 @@
 //! A world made, restored from a snapshot, and taken as one: what every
 //! change to the snapshot's format touches.
 
+use super::stages::staged;
 use super::*;
 
 pub(super) type EntityRow = (
@@ -71,11 +72,47 @@ pub(super) fn entity_state(
     }
 }
 
+/// Deterministic ring-spawn offset in metres for `seat` out of `total_seats`.
+/// Preserves the legacy linear X spacing (`seat * 2.0`) when `total_seats <= 4`
+/// so 1–4 player worlds remain bit-identical.
+pub(crate) fn spawn_offset_m(seat: u8, total_seats: u8) -> [f32; 2] {
+    if total_seats <= 4 {
+        return [f32::from(seat) * 2.0, 0.0];
+    }
+    let rings: [(u8, f32); 4] = [(8, 1.1), (16, 2.2), (20, 3.0), (20, 3.8)];
+    let mut base = 0u8;
+    for (cap, radius) in rings {
+        let end = base.saturating_add(cap);
+        if seat < end {
+            let idx = seat - base;
+            let count = cap.min(total_seats.saturating_sub(base)).max(1);
+            let angle = std::f32::consts::TAU * f32::from(idx) / f32::from(count);
+            let (sin, cos) = collision::trig::sin_cos(angle);
+            return [radius * cos, radius * sin];
+        }
+        base = end;
+    }
+    let idx = seat.saturating_sub(base);
+    let angle =
+        std::f32::consts::TAU * f32::from(idx) / f32::from(total_seats.saturating_sub(base).max(1));
+    let (sin, cos) = collision::trig::sin_cos(angle);
+    [4.6 * cos, 4.6 * sin]
+}
+
 impl SimWorld {
     /// A new world: the players at `config.spawn`, or in a module's level
     /// at its entry, with the module's objects. Refused with more seats
     /// than `MAX_SEATS`, or when a module's entry has no room for them.
     pub fn new(config: WorldConfig, level: Level) -> Result<Self, InstallError> {
+        Self::new_with_rules(config, level, Arc::new(rules::RuleBook::defaults()))
+    }
+
+    /// A new world using a custom runtime [`rules::RuleBook`].
+    pub fn new_with_rules(
+        config: WorldConfig,
+        level: Level,
+        rules: Arc<rules::RuleBook>,
+    ) -> Result<Self, InstallError> {
         if config.seats > MAX_SEATS {
             return Err(InstallError::Seat(Seat(config.seats - 1)));
         }
@@ -89,13 +126,18 @@ impl SimWorld {
         };
         for seat in 0..players {
             let [x, y, z] = config.spawn;
-            let soles = [x + f32::from(seat) * 2.0, y, z];
+            let [dx, dy] = spawn_offset_m(seat, config.seats);
+            let soles = [x + dx, y + dy, z];
             let mut origin = scale(soles, 1.0 / UNIT);
             // Standing where a landing leaves the box: an eighth of a unit
             // above the floor (`CONTACT_GAP`), not touching it,
             // which traces as inside it.
-            origin[2] += 0.125 - motion::SOLE_Z;
-            let player = MotionState::standing(origin, config.yaw);
+            origin[2] += 0.125 - rules.movement.body.sole_z;
+            let mut player = MotionState::standing(origin, config.yaw);
+            player.maxs_z = rules.movement.body.stand_height;
+            player.eye_height = rules.movement.body.eye_height;
+            player.run_speed = rules.movement.ground.base_speed;
+            player.gravity = rules.movement.air.gravity;
             let sheet = config.sheet;
             entities.push(EntityState {
                 id: SimId(next_id),
@@ -142,15 +184,15 @@ impl SimWorld {
             transition: None,
             stash: Stash::default(),
             talk: Told::default(),
-            goods: crate::inventory::Goods::default(),
+            goods: Arc::default(),
             area_sound: crate::snapshot::AreaSound::default(),
             fade: None,
             world_fade_in: crate::snapshot::WorldFadeIn::Done,
             video_effect: None,
             spawned: Arc::default(),
             roster: None,
-            progress: crate::snapshot::Progress::default(),
-            personas: Vec::new(),
+            progress: Arc::default(),
+            personas: Arc::default(),
             lost: None,
             in_combat: false,
             paused_by: None,
@@ -160,7 +202,7 @@ impl SimWorld {
             solo: false,
             minigame: None,
             pazaak: Vec::new(),
-            explored: Vec::new(),
+            explored: Arc::default(),
             visuals: Vec::new(),
             departing: Vec::new(),
             screens: Default::default(),
@@ -171,9 +213,13 @@ impl SimWorld {
             targeted_blocks: false,
             waiting: Vec::new(),
             damage_taken: Default::default(),
+            cheats: Default::default(),
             shared: SimRng::new(config.seed, 0),
             authority,
             next_id,
+            next_cell: 0,
+            mod_components: Vec::new(),
+            authority_components: Vec::new(),
             seats_held: config.seats,
         };
         let start = if level.module.is_some() {
@@ -181,7 +227,7 @@ impl SimWorld {
         } else {
             start
         };
-        let mut world = SimWorld::from_snapshot(&start, level)?;
+        let mut world = SimWorld::from_snapshot_with_rules(&start, level, rules)?;
         let carried = world.take_scripts();
         world.enter_module(carried);
         Ok(world)
@@ -198,326 +244,223 @@ impl SimWorld {
     /// Refused when it holds more seats than `MAX_SEATS`, or a player or
     /// driver's seat is past them.
     pub fn from_snapshot(snapshot: &Snapshot, level: Level) -> Result<Self, InstallError> {
-        let past = (snapshot.seats_held > MAX_SEATS)
-            .then(|| Seat(snapshot.seats_held - 1))
-            .or_else(|| {
-                snapshot
-                    .entities
-                    .iter()
-                    .find_map(|entity| match entity.kind {
-                        Kind::Avatar(seat) if seat.0 >= MAX_SEATS => Some(seat),
-                        _ => entity
-                            .fighter
-                            .and_then(|fighter| fighter.mind.driver)
-                            .filter(|seat| seat.0 >= MAX_SEATS),
-                    })
-            });
-        if let Some(seat) = past {
-            return Err(InstallError::Seat(seat));
-        }
-        let place = level.place();
-        let same = match (&snapshot.place, &place) {
-            (None, None) => true,
-            (Some(a), Some(b)) => a == b,
-            _ => false,
-        };
-        if !same {
-            let name = |place: &Option<Place>| {
-                place
-                    .as_ref()
-                    .map_or_else(String::new, |place| place.module.clone())
-            };
-            return Err(InstallError::WrongLevel {
-                snapshot: name(&snapshot.place),
-                level: name(&place),
-            });
-        }
-        let instances = Instances::in_snapshot(&level, snapshot);
+        Self::from_snapshot_with_rules(snapshot, level, Arc::new(rules::RuleBook::defaults()))
+    }
+
+    /// [`Self::from_snapshot`] configured with a custom runtime [`rules::RuleBook`].
+    pub fn from_snapshot_with_rules(
+        snapshot: &Snapshot,
+        level: Level,
+        rules: Arc<rules::RuleBook>,
+    ) -> Result<Self, InstallError> {
+        let instances = validate_snapshot(snapshot, &level)?;
         let mut world = World::new();
         world.register_disabling_component::<Away>();
-        world.insert_resource(Clock {
-            tick: snapshot.tick,
-            time_ms: snapshot.time_ms,
-            msec: 0,
-            reason: StepReason::Authority,
-        });
-        world.insert_resource(Streams {
-            shared: snapshot.shared,
-            authority: snapshot.authority,
-        });
-        world.insert_resource(NextId(snapshot.next_id));
-        world.insert_resource(SeatsHeld(snapshot.seats_held));
-        world.insert_resource(super::Rules(snapshot.saber_rules, snapshot.targeted_blocks));
-        world.insert_resource(super::DamageTaken(snapshot.damage_taken));
-        world.init_resource::<Inputs>();
-        world.init_resource::<Bumped>();
-        world.init_resource::<GrenadeHolsterKeys>();
         world.init_resource::<MadeFaces>();
-        world.init_resource::<Driven>();
-        world.init_resource::<scene::Held>();
-        world.init_resource::<TorsoSent>();
-        world.insert_resource(history::History::starting(snapshot, &instances));
-        world.init_resource::<Hits>();
-        world.init_resource::<Heals>();
-        world.init_resource::<sabers::Blades>();
-        let mut scripts = scripts::Scripts::default();
-        scripts
-            .state
-            .take_told(snapshot, level.module().map(|module| &**module));
-        world.insert_resource(scripts);
-        world.init_resource::<scripts::Opened>();
-        world.init_resource::<scripts::Blocked>();
-        world.init_resource::<scripts::Closed>();
-        world.init_resource::<scripts::Clicked>();
-        world.init_resource::<crate::notice::Notices>();
-        world.init_resource::<containers::Containers>();
-        world.init_resource::<locks::Locks>();
-        world.init_resource::<objects::Battering>();
-        world.init_resource::<objects::Battered>();
-        world.init_resource::<minigame::Struck>();
-        world.init_resource::<covert::Presses>();
-        world.init_resource::<scripts::Used>();
-        world.insert_resource(Talking(snapshot.talk.clone()));
-        world.insert_resource(Holding(snapshot.goods.clone()));
-        world.insert_resource(Progressed(snapshot.progress.clone()));
-        world.insert_resource(Personas(snapshot.personas.clone()));
-        world.insert_resource(minigame::Minigame(snapshot.minigame.clone()));
-        world.insert_resource(Tabled(snapshot.pazaak.clone()));
-        world.insert_resource(falls::Lost(snapshot.lost));
-        world.init_resource::<falls::Reviving>();
-        world.insert_resource(InCombat(snapshot.in_combat));
-        world.insert_resource(party::Embattled::default());
-        world.insert_resource(party::PartyState {
-            paused_by: snapshot.paused_by,
-            ready: snapshot.ready.clone(),
-        });
-        world.insert_resource(drivers::Kept(snapshot.kept.clone()));
-        world.init_resource::<drivers::Phantoms>();
-        world.insert_resource(remote::Remotes(snapshot.remotes.clone()));
-        world.init_resource::<remote::Launched>();
-        world.init_resource::<party::Asked>();
-        world.init_resource::<party::Refused>();
-        world.init_resource::<party::Leaving>();
-        world.init_resource::<scripts::SpellsAt>();
-        world.init_resource::<scripts::Casts>();
-        world.init_resource::<scripts::LetGo>();
-        world.init_resource::<scripts::Ordered>();
-        world.init_resource::<scripts::Spent>();
-        world.init_resource::<scripts::ItemTalents>();
-        world.init_resource::<scripts::FeatTalents>();
-        world.init_resource::<scripts::WeaponSwaps>();
-        world.init_resource::<scripts::Rounds>();
-        world.init_resource::<scripts::StatesEnded>();
-        world.insert_resource(Module {
-            place: snapshot.place.clone(),
-            pending: snapshot.transition.clone(),
-            stash: snapshot.stash.clone(),
-            sound: snapshot.area_sound.clone(),
-            fade: snapshot.fade,
-            world_fade_in: snapshot.world_fade_in,
-            video_effect: snapshot.video_effect,
-            instances: instances.clone(),
-            roster: snapshot.roster.clone(),
-            reconciled: None,
-            dropped_code: Vec::new(),
-            stances_gone: Vec::new(),
-            arrival_fallback: None,
-            explored: snapshot.explored.clone(),
-            visuals: snapshot.visuals.clone(),
-        });
-        world.insert_resource(Leaving(snapshot.departing.clone()));
-        for entity in &snapshot.entities {
-            if let Kind::Object(kind, index) = entity.kind
-                && (instances.kind(index) != Some(kind) || level.module.is_none())
-            {
-                return Err(InstallError::UnknownObject { id: entity.id });
-            }
-        }
+        world.insert_resource(super::RuleBookRes(rules));
+        let hooks = match level.mods() {
+            Some(mods) => mods.hooks(),
+            None => crate::hooks::Hooks::default(),
+        };
+        let mut mod_components =
+            crate::components::ModComponentTables::new(hooks.components.clone());
+        mod_components
+            .replace_from_snapshot(&snapshot.mod_components, &snapshot.authority_components);
+        world.insert_resource(hooks);
+        world.insert_resource(mod_components);
+        populate_resources(&mut world, snapshot, &level, &instances);
         world.insert_resource(Static(level));
-        // The seats playing a creature: their own characters are benched
-        // (`switch`).
-        let driving: Vec<Seat> = snapshot
-            .entities
-            .iter()
-            .filter(|entity| matches!(entity.kind, Kind::Object(..)))
-            .filter_map(|entity| entity.fighter?.mind.driver)
-            .collect();
+        let driving = driving_seats(snapshot);
         let game = world.resource::<Static>().0.game();
         let tsl = game == crate::combat::passive::Game::Tsl;
-        let away = switch::leaves_area(game);
+        let away = switch::leaves_area_with_rules(game, &world.resource::<super::RuleBookRes>().0);
         for entity in &snapshot.entities {
             let mut spawned = world.spawn(Id(entity.id));
-            match entity.kind {
-                Kind::Avatar(seat) => {
-                    // Decoding guarantees a player, a fighter and a sheet;
-                    // a hand-made snapshot without them stands at its
-                    // position as the dev soldier.
-                    let player = entity.player.unwrap_or_else(|| {
-                        MotionState::standing(scale(entity.position, 1.0 / UNIT), 0.0)
-                    });
-                    let mut sheet = entity.sheet.unwrap_or_else(Sheet::dev_soldier);
-                    // A player plays by its game's rules (`gear::Caps`), as
-                    // the session marks the sheets it reads.
-                    if tsl {
-                        sheet.flags |= flags::TSL;
-                    }
-                    let fighter = entity.fighter.unwrap_or_else(|| Fighter::of(&sheet));
-                    spawned.insert((Player(player), Fighting(fighter), PlayerSheet(sheet)));
-                    if driving.contains(&seat) {
-                        spawned.insert(Benched(seat));
-                        if away {
-                            spawned.insert(Away);
-                        }
-                    } else {
-                        spawned.insert(Avatar(seat));
-                    }
-                }
-                Kind::Wanderer => {
-                    spawned.insert((
-                        Wanderer {
-                            retarget_ms: entity.retarget_ms,
-                        },
-                        Motion {
-                            position: entity.position,
-                            velocity: entity.velocity,
-                        },
-                    ));
-                }
-                Kind::Missile => {
-                    // Decoding guarantees its flight; a hand-made snapshot
-                    // without one has nothing to fly.
-                    if let Some(missile) = entity.missile {
-                        spawned.insert(Bolt(missile));
-                    }
-                }
-                Kind::Object(kind, index) => {
-                    // What play made stands where it was made (its
-                    // template's facts stand nowhere); a creature's place
-                    // is its body's.
-                    let facts =
-                        instances
-                            .facts(index)
-                            .map(|facts| match instances.made_from(index) {
-                                Some(_) if kind != ObjectKind::Creature => Arc::new(ObjectData {
-                                    position: entity.position,
-                                    ..(**facts).clone()
-                                }),
-                                _ => facts.clone(),
-                            });
-                    spawned.insert((
-                        Object {
-                            kind,
-                            index,
-                            state: entity.object.unwrap_or(ObjectState::default()),
-                            facts,
-                        },
-                        Placed(entity.position),
-                    ));
-                    // A creature is a character: it moves and fights.
-                    if let (Some(player), Some(fighter)) = (entity.player, entity.fighter) {
-                        spawned.insert((Player(player), Fighting(fighter)));
-                        // A companion a guest drives is that seat's body
-                        // too (I30 P2): seat-keyed systems move it.
-                        if let Some(seat) = fighter.mind.driver {
-                            spawned.insert(Avatar(seat));
-                        }
-                    }
-                    if let Some(sheet) = entity.sheet {
-                        spawned.insert(PlayerSheet(sheet));
-                    }
-                }
-            }
-            if let Some(left_ms) = entity.life_ms {
-                spawned.insert(Lifetime {
-                    left_ms,
-                    going: entity.going,
-                });
-            }
+            sync_entity(
+                &mut spawned,
+                entity,
+                &instances,
+                &snapshot.progress.careers,
+                &driving,
+                tsl,
+                away,
+            );
         }
-
-        let mut schedule = Schedule::default();
-        schedule.set_executor(SingleThreadedExecutor::new());
-        // A break first: while one holds, the rest of the step does not run
-        // (`party::running`).
-        schedule.add_systems(
-            (
-                party::breaks,
-                (
-                    drivers::assign.run_if(on_authority),
-                    minigame::steer,
-                    // A droid launches by the hold the step begins under.
-                    (
-                        scene::hold,
-                        remote::launch.run_if(on_authority),
-                        hold_talkers,
-                        restrict_seats,
-                        ready_grenades,
-                    )
-                        .chain(),
-                    (made_faces, minds::think.run_if(on_authority)).chain(),
-                    powers::force,
-                    (
-                        // The seats' stance set picks come before the
-                        // moves, whose saber step applies a queued set.
-                        stances::picks,
-                        move_actors,
-                        remote::flight::fly,
-                        remote::kit::kit.run_if(on_authority),
-                    )
-                        .chain(),
-                    fire,
-                    sabers::sabers,
-                    // A grab reaches after the punches (`grapples`).
-                    (strikes::strikes, grapples::grapples).chain(),
-                    fly,
-                    // The fall reads the fight the hurts left.
-                    (
-                        hurt,
-                        objects::objects,
-                        party::combat,
-                        falls::falls.run_if(on_authority),
-                    )
-                        .chain(),
-                    (interact, party::ready).chain(),
-                    containers::containers,
-                    (
-                        locks::locks.run_if(on_authority),
-                        covert::covert.run_if(on_authority),
-                    )
-                        .chain(),
-                    wander,
-                    spawn_wanderers.run_if(on_authority),
-                    (integrate, charting::explore.run_if(on_authority)).chain(),
-                    expire,
-                    history::remember.run_if(on_authority),
-                    (
-                        (
-                            scripts::scripts,
-                            scene::hold,
-                            scripts::apply,
-                            locks::refused,
-                        )
-                            .chain()
-                            .run_if(on_authority),
-                        // Last, so a sheet any system changed this step has
-                        // its bar settled before the step's snapshot. The
-                        // host alone settles bars, and clients take them
-                        // from its snapshots.
-                        bars::settle.run_if(on_authority),
-                    )
-                        .chain(),
-                )
-                    .chain()
-                    .run_if(party::running),
-            )
-                .chain(),
-        );
+        let schedule = build_schedule();
         let rows = world.query_filtered::<EntityRow, bevy_ecs::query::Allow<Away>>();
         Ok(SimWorld {
             world,
             schedule,
             rows,
         })
+    }
+
+    /// Builder-style setter replacing the world's runtime [`rules::RuleBook`].
+    pub fn with_rules(mut self, rules: Arc<rules::RuleBook>) -> Self {
+        self.set_rules(rules);
+        self
+    }
+
+    /// Replaces the world's runtime [`rules::RuleBook`].
+    pub fn set_rules(&mut self, rules: Arc<rules::RuleBook>) {
+        self.world.insert_resource(super::RuleBookRes(rules));
+    }
+
+    /// Replaces the world's mod hooks (`crate::hooks`), outside any step. A
+    /// world starts with the hooks of its level's mods (`Level::with_mods`),
+    /// or with none. `restore_from` keeps the hooks it has, unless it moves
+    /// the world to a level built with other mods.
+    pub fn set_hooks(&mut self, hooks: crate::hooks::Hooks) {
+        let descriptors = hooks.components.clone();
+        self.world.insert_resource(hooks);
+        self.world
+            .resource_mut::<crate::components::ModComponentTables>()
+            .set_descriptors(descriptors);
+    }
+
+    /// The world's mod component tables (Phase 2B.3).
+    pub fn mod_components(&self) -> &crate::components::ModComponentTables {
+        self.world
+            .resource::<crate::components::ModComponentTables>()
+    }
+
+    /// Mutable access to the world's mod component tables, outside any step.
+    pub fn mod_components_mut(&mut self) -> &mut crate::components::ModComponentTables {
+        self.world
+            .resource_mut::<crate::components::ModComponentTables>()
+            .into_inner()
+    }
+
+    /// The world's mod hooks.
+    pub fn hooks(&self) -> &crate::hooks::Hooks {
+        self.world.resource::<crate::hooks::Hooks>()
+    }
+
+    /// The runtime [`rules::RuleBook`] bound to this world, shared.
+    pub fn rule_book(&self) -> Arc<rules::RuleBook> {
+        Arc::clone(&self.world.resource::<super::RuleBookRes>().0)
+    }
+
+    /// The runtime [`rules::RuleBook`] bound to this world.
+    pub fn rules(&self) -> &rules::RuleBook {
+        &self.world.resource::<super::RuleBookRes>().0
+    }
+
+    /// Rebuilds the world in place from `snapshot` in `level`, reusing the
+    /// allocated ECS `World`, compiled `Schedule`, and query state.
+    ///
+    /// The world's hooks change exactly when the level's mods change. When
+    /// `level` was built with other mods than the world's current level
+    /// (`Level::same_mods`), the world takes the hooks of `level`'s mods, or
+    /// no hooks when `level` has no mods. When both levels have the same
+    /// mods, or both have none, the world keeps the hooks it has, including
+    /// hooks a caller set with `set_hooks`.
+    pub fn restore_from(&mut self, snapshot: &Snapshot, level: &Level) -> Result<(), InstallError> {
+        let instances = validate_snapshot(snapshot, level)?;
+        let current = &self.world.resource::<Static>().0;
+        let same_mods = current.same_mods(level);
+        let same_level =
+            current.id() == level.id() && Arc::ptr_eq(&current.placed, &level.placed) && same_mods;
+        let preserve_faces = same_level
+            && Arc::ptr_eq(
+                self.world.resource::<Module>().instances.made_shared(),
+                &snapshot.spawned,
+            );
+        if !same_level {
+            *self.world.resource_mut::<Static>() = Static(level.clone());
+        }
+        if !same_mods {
+            let hooks = level
+                .mods()
+                .map_or_else(Default::default, |mods| mods.hooks());
+            let descriptors = hooks.components.clone();
+            self.world.insert_resource::<crate::hooks::Hooks>(hooks);
+            self.world
+                .resource_mut::<crate::components::ModComponentTables>()
+                .set_descriptors(descriptors);
+        }
+        self.world
+            .resource_mut::<crate::components::ModComponentTables>()
+            .replace_from_snapshot(&snapshot.mod_components, &snapshot.authority_components);
+        if !preserve_faces {
+            *self.world.resource_mut::<MadeFaces>() = MadeFaces::default();
+        }
+        populate_resources(&mut self.world, snapshot, level, &instances);
+
+        let mut target_ids: Vec<SimId> = snapshot.entities.iter().map(|e| e.id).collect();
+        target_ids.sort_unstable();
+        let mut existing: Vec<(SimId, Entity, u8)> = {
+            let mut q = self.world.query_filtered::<(
+                Entity,
+                &Id,
+                Option<&Object>,
+                Option<&Bolt>,
+                Option<&Wanderer>,
+            ), bevy_ecs::query::Allow<Away>>();
+            q.iter(&self.world)
+                .map(|(ent, id, obj, bolt, wand)| {
+                    let tag = if obj.is_some() {
+                        2
+                    } else if bolt.is_some() {
+                        3
+                    } else if wand.is_some() {
+                        1
+                    } else {
+                        0
+                    };
+                    (id.0, ent, tag)
+                })
+                .collect()
+        };
+        existing.sort_unstable_by_key(|(id, ..)| *id);
+
+        let mut keep = Vec::with_capacity(existing.len());
+        let mut remove = Vec::new();
+        for &(id, ent, tag) in &existing {
+            if target_ids.binary_search(&id).is_ok() {
+                keep.push((id, ent, tag));
+            } else {
+                remove.push(ent);
+            }
+        }
+        for ent in remove {
+            self.world.despawn(ent);
+        }
+
+        let driving = driving_seats(snapshot);
+        let game = self.world.resource::<Static>().0.game();
+        let tsl = game == crate::combat::passive::Game::Tsl;
+        let away = switch::leaves_area_with_rules(game, self.rules());
+        for entity in &snapshot.entities {
+            let new_tag = match entity.kind {
+                Kind::Avatar(_) => 0,
+                Kind::Wanderer => 1,
+                Kind::Object(..) => 2,
+                Kind::Missile => 3,
+            };
+            let matched = keep
+                .binary_search_by_key(&entity.id, |(id, ..)| *id)
+                .ok()
+                .map(|i| keep[i]);
+            let mut em = match matched {
+                Some((_, ent, old_tag)) if old_tag == new_tag => self.world.entity_mut(ent),
+                Some((_, ent, _)) => {
+                    self.world.despawn(ent);
+                    self.world.spawn(Id(entity.id))
+                }
+                None => self.world.spawn(Id(entity.id)),
+            };
+            sync_entity(
+                &mut em,
+                entity,
+                &instances,
+                &snapshot.progress.careers,
+                &driving,
+                tsl,
+                away,
+            );
+        }
+        Ok(())
     }
 
     /// The state as plain values, entities ordered by id.
@@ -527,6 +470,7 @@ impl SimWorld {
         let streams = self.world.resource::<Streams>();
         let (shared, authority) = (streams.shared, streams.authority);
         let next_id = self.world.resource::<NextId>().0;
+        let next_cell = self.world.resource::<NextCell>().0;
         let seats_held = self.world.resource::<SeatsHeld>().0;
         let module = self.world.resource::<Module>();
         let (area_sound, fade, world_fade_in, video_effect) = (
@@ -585,6 +529,16 @@ impl SimWorld {
             .into_iter()
             .map(|row| entity_state(row, time_ms))
             .collect();
+        let (mod_components, authority_components) = {
+            let tables = self
+                .world
+                .resource::<crate::components::ModComponentTables>();
+            if !tables.is_empty() {
+                tables.to_sections()
+            } else {
+                (Vec::new(), Vec::new())
+            }
+        };
         let mut snapshot = Snapshot {
             tick,
             time_ms,
@@ -622,12 +576,427 @@ impl SimWorld {
             saber_rules: self.world.resource::<super::Rules>().0,
             targeted_blocks: self.world.resource::<super::Rules>().1,
             damage_taken: self.world.resource::<super::DamageTaken>().0,
+            cheats: self.world.resource::<super::CheatState>().0,
             shared,
             authority,
             next_id,
+            next_cell,
+            mod_components,
+            authority_components,
             seats_held,
         };
         snapshot.screens.transit.refused = snapshot.transit_refusal(barred);
         snapshot
     }
+
+    /// The cell ID assigned to `module` (active or stashed), matching names
+    /// case-insensitively.
+    pub fn cell_of(&self, module: &str) -> Option<crate::snapshot::CellId> {
+        let state = self.world.resource::<Module>();
+        if let Some(place) = &state.place
+            && place.module.eq_ignore_ascii_case(module)
+        {
+            return Some(place.cell);
+        }
+        state
+            .stash
+            .iter()
+            .find(|stashed| stashed.place.module.eq_ignore_ascii_case(module))
+            .map(|stashed| stashed.place.cell)
+    }
+
+    /// The module name that holds `cell` (active or stashed).
+    pub fn module_of(&self, cell: crate::snapshot::CellId) -> Option<&str> {
+        let state = self.world.resource::<Module>();
+        if let Some(place) = &state.place
+            && place.cell == cell
+        {
+            return Some(place.module.as_str());
+        }
+        state
+            .stash
+            .iter()
+            .find(|stashed| stashed.place.cell == cell)
+            .map(|stashed| stashed.place.module.as_str())
+    }
+}
+
+fn validate_snapshot(snapshot: &Snapshot, level: &Level) -> Result<Instances, InstallError> {
+    let past = (snapshot.seats_held > MAX_SEATS)
+        .then(|| Seat(snapshot.seats_held - 1))
+        .or_else(|| {
+            snapshot
+                .entities
+                .iter()
+                .find_map(|entity| match entity.kind {
+                    Kind::Avatar(seat) if seat.0 >= MAX_SEATS => Some(seat),
+                    _ => entity
+                        .fighter
+                        .and_then(|fighter| fighter.mind.driver)
+                        .filter(|seat| seat.0 >= MAX_SEATS),
+                })
+        });
+    if let Some(seat) = past {
+        return Err(InstallError::Seat(seat));
+    }
+    let place = level.place();
+    let same = match (&snapshot.place, &place) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.same_level(b),
+        _ => false,
+    };
+    if !same {
+        let name = |place: &Option<Place>| {
+            place
+                .as_ref()
+                .map_or_else(String::new, |place| place.module.clone())
+        };
+        return Err(InstallError::WrongLevel {
+            snapshot: name(&snapshot.place),
+            level: name(&place),
+        });
+    }
+    let instances = Instances::in_snapshot(level, snapshot);
+    for entity in &snapshot.entities {
+        if let Kind::Object(kind, index) = entity.kind
+            && (instances.kind(index) != Some(kind) || level.module.is_none())
+        {
+            return Err(InstallError::UnknownObject { id: entity.id });
+        }
+    }
+    Ok(instances)
+}
+
+fn driving_seats(snapshot: &Snapshot) -> Vec<Seat> {
+    snapshot
+        .entities
+        .iter()
+        .filter(|entity| matches!(entity.kind, Kind::Object(..)))
+        .filter_map(|entity| entity.fighter?.mind.driver)
+        .collect()
+}
+
+fn populate_resources(
+    world: &mut World,
+    snapshot: &Snapshot,
+    level: &Level,
+    instances: &Instances,
+) {
+    world.insert_resource(Clock {
+        tick: snapshot.tick,
+        time_ms: snapshot.time_ms,
+        msec: 0,
+        reason: StepReason::Authority,
+    });
+    world.insert_resource(Streams {
+        shared: snapshot.shared,
+        authority: snapshot.authority,
+    });
+    world.insert_resource(NextId(snapshot.next_id));
+    world.insert_resource(NextCell(snapshot.next_cell));
+    world.insert_resource(SeatsHeld(snapshot.seats_held));
+    world.insert_resource(super::Rules(snapshot.saber_rules, snapshot.targeted_blocks));
+    world.insert_resource(super::DamageTaken(snapshot.damage_taken));
+    world.insert_resource(super::CheatState(snapshot.cheats));
+    world.insert_resource(Inputs::default());
+    world.insert_resource(Bumped::default());
+    world.insert_resource(GrenadeHolsterKeys::default());
+    world.insert_resource(Driven::default());
+    world.insert_resource(scene::Held::default());
+    world.insert_resource(TorsoSent::default());
+    world.insert_resource(history::History::starting(snapshot, instances));
+    world.insert_resource(Hits::default());
+    world.insert_resource(Heals::default());
+    world.insert_resource(sabers::Blades::default());
+    let mut scripts = scripts::Scripts::default();
+    scripts
+        .state
+        .take_told(snapshot, level.module().map(|module| &**module));
+    world.insert_resource(scripts);
+    world.insert_resource(scripts::Opened::default());
+    world.insert_resource(scripts::Blocked::default());
+    world.insert_resource(scripts::Closed::default());
+    world.insert_resource(scripts::Clicked::default());
+    world.insert_resource(crate::notice::Notices::default());
+    world.insert_resource(containers::Containers::default());
+    world.insert_resource(locks::Locks::default());
+    world.insert_resource(objects::Battering::default());
+    world.insert_resource(objects::Battered::default());
+    world.insert_resource(traps::Shot::default());
+    world.insert_resource(minigame::Struck::default());
+    world.insert_resource(covert::Presses::default());
+    world.insert_resource(scripts::Used::default());
+    world.insert_resource(Talking(snapshot.talk.clone()));
+    world.insert_resource(Holding(snapshot.goods.clone()));
+    world.insert_resource(Progressed(snapshot.progress.clone()));
+    world.insert_resource(Personas(snapshot.personas.clone()));
+    world.insert_resource(minigame::Minigame(snapshot.minigame.clone()));
+    world.insert_resource(Tabled(snapshot.pazaak.clone()));
+    world.insert_resource(falls::Lost(snapshot.lost));
+    world.insert_resource(falls::Reviving::default());
+    world.insert_resource(InCombat(snapshot.in_combat));
+    world.insert_resource(party::Embattled::default());
+    world.insert_resource(party::PartyState {
+        paused_by: snapshot.paused_by,
+        ready: snapshot.ready.clone(),
+        through: false,
+    });
+    world.insert_resource(drivers::Kept(snapshot.kept.clone()));
+    world.insert_resource(drivers::Phantoms::default());
+    world.insert_resource(remote::Remotes(snapshot.remotes.clone()));
+    world.insert_resource(remote::Launched::default());
+    world.insert_resource(party::Asked::default());
+    world.insert_resource(party::Refused::default());
+    world.insert_resource(party::Leaving::default());
+    world.insert_resource(scripts::SpellsAt::default());
+    world.insert_resource(scripts::Casts::default());
+    world.insert_resource(scripts::ShapedCasts::default());
+    world.insert_resource(scripts::LetGo::default());
+    world.insert_resource(scripts::Ordered::default());
+    world.insert_resource(scripts::Spent::default());
+    world.insert_resource(scripts::ItemTalents::default());
+    world.insert_resource(scripts::FeatTalents::default());
+    world.insert_resource(scripts::WeaponSwaps::default());
+    world.insert_resource(scripts::Rounds::default());
+    world.insert_resource(scripts::StatesEnded::default());
+    world.insert_resource(scripts::MoveMeter::default());
+    world.insert_resource(super::shut_in::DoorShut::default());
+    world.insert_resource(Module {
+        place: snapshot.place.clone(),
+        pending: snapshot.transition.clone(),
+        stash: snapshot.stash.clone(),
+        sound: snapshot.area_sound.clone(),
+        fade: snapshot.fade,
+        world_fade_in: snapshot.world_fade_in,
+        video_effect: snapshot.video_effect,
+        instances: instances.clone(),
+        roster: snapshot.roster.clone(),
+        reconciled: None,
+        dropped_code: Vec::new(),
+        stances_gone: Vec::new(),
+        powers_gone: Vec::new(),
+        feats_gone: Vec::new(),
+        components_gone: Vec::new(),
+        arrival_fallback: None,
+        explored: snapshot.explored.clone(),
+        visuals: snapshot.visuals.clone(),
+    });
+    world.insert_resource(Leaving(snapshot.departing.clone()));
+}
+
+fn sync_entity(
+    em: &mut bevy_ecs::world::EntityWorldMut<'_>,
+    entity: &EntityState,
+    instances: &Instances,
+    careers: &std::collections::BTreeMap<u32, crate::levels::Career>,
+    driving: &[Seat],
+    tsl: bool,
+    away: bool,
+) {
+    match entity.kind {
+        Kind::Avatar(seat) => {
+            let player = entity
+                .player
+                .unwrap_or_else(|| MotionState::standing(scale(entity.position, 1.0 / UNIT), 0.0));
+            let mut sheet = entity.sheet.unwrap_or_else(Sheet::dev_soldier);
+            if tsl {
+                sheet.flags |= flags::TSL;
+            }
+            sheet.mastery |= crate::combat::sheet::mastery::ELIGIBLE;
+            if sheet.mastery & !crate::combat::sheet::mastery::ELIGIBLE == 0
+                && let Some(career) = careers.get(&entity.id.0)
+            {
+                sheet.mastery = crate::combat::sheet::mastery::with_classes(sheet.mastery, career);
+            }
+            let fighter = entity.fighter.unwrap_or_else(|| Fighter::of(&sheet));
+            em.insert((Player(player), Fighting(fighter), PlayerSheet(sheet)));
+            if driving.contains(&seat) {
+                em.remove::<Avatar>();
+                em.insert(Benched(seat));
+                if away {
+                    em.insert(Away);
+                } else {
+                    em.remove::<Away>();
+                }
+            } else {
+                em.remove::<(Benched, Away)>();
+                em.insert(Avatar(seat));
+            }
+        }
+        Kind::Wanderer => {
+            em.insert((
+                Wanderer {
+                    retarget_ms: entity.retarget_ms,
+                },
+                Motion {
+                    position: entity.position,
+                    velocity: entity.velocity,
+                },
+            ));
+        }
+        Kind::Missile => {
+            if let Some(missile) = entity.missile {
+                em.insert(Bolt(missile));
+            } else {
+                em.remove::<Bolt>();
+            }
+        }
+        Kind::Object(kind, index) => {
+            let facts = instances
+                .facts(index)
+                .map(|facts| match instances.made_from(index) {
+                    Some(_) if kind != ObjectKind::Creature => Arc::new(ObjectData {
+                        position: entity.position,
+                        ..(**facts).clone()
+                    }),
+                    _ => facts.clone(),
+                });
+            em.insert((
+                Object {
+                    kind,
+                    index,
+                    state: entity.object.unwrap_or(ObjectState::default()),
+                    facts,
+                },
+                Placed(entity.position),
+            ));
+            if let (Some(player), Some(fighter)) = (entity.player, entity.fighter) {
+                em.insert((Player(player), Fighting(fighter)));
+                if let Some(seat) = fighter.mind.driver {
+                    em.insert(Avatar(seat));
+                } else {
+                    em.remove::<Avatar>();
+                }
+            } else {
+                em.remove::<(Player, Fighting, Avatar)>();
+            }
+            if let Some(mut sheet) = entity.sheet {
+                if kind == ObjectKind::Creature
+                    && entity.fighter.is_some_and(|f| f.mind.leader.is_some())
+                    && tsl
+                {
+                    sheet.mastery |= crate::combat::sheet::mastery::ELIGIBLE;
+                }
+                if sheet.mastery & !crate::combat::sheet::mastery::ELIGIBLE == 0 {
+                    if let Some(career) = careers.get(&entity.id.0) {
+                        sheet.mastery =
+                            crate::combat::sheet::mastery::with_classes(sheet.mastery, career);
+                    } else if let Some(facts) = instances.facts(index) {
+                        sheet.mastery = crate::combat::sheet::mastery::with_classes(
+                            sheet.mastery,
+                            &facts.classes,
+                        );
+                    }
+                }
+                em.insert(PlayerSheet(sheet));
+            } else {
+                em.remove::<PlayerSheet>();
+            }
+        }
+    }
+    if let Some(left_ms) = entity.life_ms {
+        em.insert(Lifetime {
+            left_ms,
+            going: entity.going,
+        });
+    } else {
+        em.remove::<Lifetime>();
+    }
+}
+
+fn tick_opening_doors(clock: Res<Clock>, mut objects: Query<&mut Object>) {
+    let step_ms = u16::try_from(clock.msec).unwrap_or(u16::MAX);
+    if step_ms == 0 {
+        return;
+    }
+    for mut object in &mut objects {
+        if object.state.opening_ms > 0 {
+            object.state.opening_ms = object.state.opening_ms.saturating_sub(step_ms);
+        }
+    }
+}
+
+pub(super) fn build_schedule() -> Schedule {
+    let mut schedule = Schedule::default();
+    schedule.set_executor(SingleThreadedExecutor::new());
+    schedule.add_systems(
+        (
+            staged(party::breaks, Stage::SessionBreaks),
+            (
+                staged(drivers::assign, Stage::InputDrivers),
+                staged(minigame::steer, Stage::InputMinigame),
+                (
+                    staged(scene::hold, Stage::InputSceneHold),
+                    staged(remote::launch, Stage::InputRemoteLaunch),
+                    staged(hold_talkers, Stage::InputHoldTalkers),
+                    staged(restrict_seats, Stage::InputRestrictSeats),
+                    staged(ready_grenades, Stage::InputReadyGrenades),
+                    staged(tick_opening_doors, Stage::InputOpeningDoors),
+                )
+                    .chain(),
+                (
+                    staged(made_faces, Stage::DecideFaces),
+                    staged(minds::think, Stage::DecideMinds),
+                )
+                    .chain(),
+                staged(powers::force, Stage::PreForce),
+                (
+                    staged(stances::picks, Stage::PreStances),
+                    staged(feat_styles::feat_styles, Stage::PreFeatStyles),
+                    staged(move_actors, Stage::MoveActors),
+                    staged(remote::flight::fly, Stage::MoveRemoteFlight),
+                    staged(remote::kit::kit, Stage::MoveRemoteKit),
+                )
+                    .chain(),
+                staged(fire, Stage::CombatFire),
+                staged(sabers::sabers, Stage::CombatSabers),
+                (
+                    staged(strikes::strikes, Stage::CombatStrikes),
+                    staged(grapples::grapples, Stage::CombatGrapples),
+                )
+                    .chain(),
+                staged(fly, Stage::CombatBolts),
+                (
+                    staged(hurt, Stage::HitHurt),
+                    staged(objects::objects, Stage::HitObjects),
+                    staged(party::combat, Stage::HitPartyCombat),
+                    staged(falls::falls, Stage::HitFalls),
+                )
+                    .chain(),
+                (
+                    staged(interact, Stage::WorldInteract),
+                    staged(party::ready, Stage::WorldPartyReady),
+                )
+                    .chain(),
+                staged(containers::containers, Stage::WorldContainers),
+                (
+                    staged(locks::locks, Stage::WorldLocks),
+                    staged(covert::covert, Stage::WorldCovert),
+                )
+                    .chain(),
+                staged(wander, Stage::WorldWander),
+                staged(spawn_wanderers, Stage::WorldSpawnWanderers),
+                (
+                    staged(integrate, Stage::PostIntegrate),
+                    staged(charting::explore, Stage::PostExplore),
+                )
+                    .chain(),
+                staged(expire, Stage::PostExpire),
+                staged(history::remember, Stage::PostHistory),
+                (
+                    staged(scripts::scripts, Stage::StoryScripts),
+                    staged(scene::hold, Stage::StorySceneHold),
+                    staged(scripts::apply, Stage::StoryApply),
+                    staged(locks::refused, Stage::StoryLocksRefused),
+                    staged(super::shut_in::free_shut_in, Stage::StoryFreeShutIn),
+                    staged(bars::settle, Stage::StoryBars),
+                )
+                    .chain(),
+            )
+                .chain()
+                .run_if(party::running),
+        )
+            .chain(),
+    );
+    schedule
 }

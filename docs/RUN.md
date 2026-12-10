@@ -11,14 +11,28 @@ kjk --reset-display                   # opens in a window: the settings' screen 
 KJK_MOVIES=1 kjk play --headless …    # movies played headless too (SOUND.md)
 KJK_AA=taa kjk play --headless …      # anti-aliasing for the run (1, 2, 4, taa, dlaa, dlss_quality, …; `game::temporal`)
 KJK_AA=taa_performance kjk …          # kjk's own upscaler: the scene drawn at a half of the window's side (taa_quality, taa_balanced, taa_ultra_performance; `game::upscale`)
-KJK_SHARPEN=0.5 kjk …                 # the upscaler's sharpening for the run, from 0 (off) to 1 (0.35 by default), for tuning
+KJK_SHARPEN=0.5 kjk …                 # the sharpening after TAA, the upscaler and DLSS for the run, from 0 (off) to 1, over the Sharpening option, for tuning
 KJK_AA=taa KJK_MOTION_DEBUG=1 kjk …   # the motion vectors TAA/DLSS read, drawn over the scene
 KJK_DEPTH_PREPASS=none kjk …          # sets the depth prepass's coverage for the run (none or full) in place of the GPU load check. The old value rooms now gives full. TAA, the upscalers and ambient occlusion still get the full one (`game::prepasses`, docs/PREPASSES.md)
 KJK_SHADOW_TILES=off kjk …            # Shadows at High without shadow tiles: capsules and boxes only
 KJK_CHECKED_SHADERS=1 kjk …           # kjk's own shaders compiled with wgpu's runtime checks: every array index clamped and every loop bounded (`game::shader_checks`); 0 turns them off
+KJK_MERGE_ROOMS=off kjk …             # each room part drawn on its own: a room's still, opaque parts that share a material are otherwise drawn as one mesh (`game::scene`)
+KJK_MERGE_CELL_M=8 kjk …              # a room's merged meshes split into squares of this many metres, for a bench; 0, the default, keeps one mesh per material for the whole room
+KJK_MERGE_PROPS=off kjk …             # each placeable part drawn on its own: a placeable's still, opaque parts that share a material are otherwise drawn as one mesh
+KJK_SHARE_MESHES=off kjk …            # every model gets meshes of its own: identical meshes are otherwise shared, so copies of a placeable or a character draw together
+KJK_PRUNE_ROOM_NODES=off kjk …        # every room node gets an entity: a room with no clips, emitters or skins otherwise hangs its meshes from its root
 KJK_SKIN_ONCE=on kjk …                # a compute pass skins each character with shadow tiles once a frame (`game::skin_once`)
 KJK_EXTRACT_GATES=off kjk …           # every one of Bevy's extract systems runs on every frame, even with nothing to copy (see "Three switches change how kjk runs")
+KJK_DANGLY=off kjk …                  # no danglymesh sways: hair, flaps and hoods stay at rest, to weigh the sway's cost in a bench (`game::dangly`)
+KJK_LOOSE=off kjk …                   # no robe and cape solver: robe skirts and capes play their clips' keys as before, to weigh the solver's cost in a bench (`game::loose_parts`)
+KJK_LOOSE_TUNE=damping=12,cape.bend=5e-4 kjk …  # the robes' and capes' default values changed for the run, for tuning: reach, max_distance, stretch, bend, drive, damping, inertia, radius, hang and link, for robes and capes, or for one kind with robe. or cape. before the name (`asset_ja::loose::physics::tune`)
+KJK_LOOSE_TRACE=t.jsonl kjk play …    # the robe and cape solver writes one JSON line per body per frame, and one per substep from KJK_LOOSE_TRACE_FROM to KJK_LOOSE_TRACE_TO seconds of game time; the log lists each model's points (`game::loose_parts`)
+KJK_LOOSE_RECORD=r.rec kjk play …     # the robe and cape solver writes the animated skeleton it reads, one binary frame per body per frame, for `loose-replay` (`loose_wear::record`)
+KJK_LOOSE_OVERLAY=1 kjk play …        # draws the robe solver's capsules, points, bones and targets over a body in play; KJK_LOOSE_GHOST=0.5 fades that body (`game::loose_view`)
+KJK_CLOTH_AT=3:off,5:high kjk play …  # the Cloth Physics level changes at those seconds of game time, to record a robe blending between its clips and the solver (`game::loose_parts`)
+KJK_SIDE_CAM=90,3.2,1,8,40 kjk play --camera side …  # places the side camera: yaw around the player from the side, distance, height, pitch and field of view, here behind the player
 KJK_STEP_BATCH=off kjk …              # each frame steps all but its last tick on the main thread, as before the step thread took them all (docs/SIM.md, "The step thread")
+KJK_STEP_ASYNC=off kjk …              # each frame waits for the step thread to finish its ticks before it draws, as every frame did before 2026-11-29 (docs/SIM.md, "The step thread")
 KJK_STEALTH_SHELL=1 kjk …             # Stealth Mode drawn with KOTOR's fallback shell instead of its distortion (COMBAT.md)
 KJK_SHADOW_DEBUG=3 kjk …              # rooms show the shadow tiles' atlas: the characters' layer (4: the placeables')
 KJK_RAYS=on KJK_AA=taa kjk …          # Shadows at Ultra for the run, whatever the settings say, on a card with ray queries (`game::ray_structures`)
@@ -29,6 +43,7 @@ KJK_RAYS=on KJK_AA=taa KJK_SHADOW_DEBUG=6 kjk …  # the rooms' meshes show in c
 KJK_ROOM_QUERIES=off kjk …            # the rooms hidden behind walls are drawn too: no occlusion queries, only the VIS and the fog pick the rooms (`game::room_queries`)
 KJK_PROBES=off kjk …                  # Enhanced lighting without the light probes: characters take the area's flat ambient (`game::light_probes`)
 KJK_PROBES=only kjk …                 # characters, placeables and doors show their probe light alone, with no lamps and no texture
+KJK_PARTICLE_LIGHT=off kjk …          # smoke, dust and steam keep the area's flat ambient, as before they took the room's light from the probes (`game::particle_light`)
 KJK_LAMP_SHARE=1 kjk …                # all of each lamp's share is taken out of the probe light (0 to 1; half by default), for tuning
 KJK_AO=on kjk …                       # Ambient Occlusion on for the run, whatever the settings say (`off` turns it off); it still needs Enhanced lighting and TAA, DLSS or the upscaler (`game::ambient_occlusion`)
 KJK_AO=on KJK_AO_DEBUG=1 kjk …        # the surfaces that take ambient occlusion show it alone: white in the open, darker where something stands close
@@ -37,7 +52,12 @@ KJK_AO_LIGHTMAP=0.3 kjk …             # the share of the occlusion a lightmapp
 KJK_AO_CONTACT=0 kjk …                # the share of the contact darkening under bodies kept while ambient occlusion is on (0 to 1; all of it by default), for tuning
 KJK_ROOM_SHADOW=up kjk …              # the room's light that characters and placeables keep off the floor comes from straight above, as it did before step 7b, to compare pictures
 KJK_ROOM_SHADOW=lamps_out kjk …       # that light's direction is found after the listed lamps are taken out of the probe light, to compare pictures (by default it is found before)
-KJK_LINEAR=temporal kjk …             # the linear frame (LIGHTING-PLAN.md step 9), under Enhanced lighting with TAA, the upscaler or DLSS only: the frame decoded to linear light before the temporal pass, and encoded after (`game::linear_frame`)
+KJK_RESHADE_DEPTH=1 kjk …             # the cameras that draw over the world keep its depth in the window's depth texture, as they do when ReShade is loaded, for ReShade's depth effects (`0` turns it off even with ReShade; `game::reshade`)
+KJK_RESHADE_FAKE_OVERLAY=1 kjk …      # the run acts as if ReShade's overlay were open the whole time: the mouse is ignored and the cursor is free, to try this without ReShade
+KJK_HILT_SWAY=off kjk …               # a holstered lightsaber stays at its resting pose on the belt loop and does not swing, to compare the two (`game::hilt_stow`)
+KJK_SABER_BLADE=sprites kjk …         # lightsaber blades are drawn as JA draws them, camera-facing glow sprites and a core quad, instead of two round tubes, to compare (`game::saber_capsule`)
+KJK_HEAD_LOOK=off kjk …               # heads look at no one: no conversation look nor glance, to compare (`KJK_AUDIT_OFF=head_look` too; `game::head_look`)
+KJK_FOOT_PLANT=off kjk …              # a humanoid's feet are not planted on the floor under them, to compare (`collision` plants them on the sim's collision alone, not the rooms' drawn floor; `KJK_AUDIT_OFF=feet` also leaves them out; `game::foot_plant`)
 KJK_REPLAY_STAGE=arena@302nar kjk sim replay run.kjkr   # replays a recording made on an arena stage in the level that stage makes. The module alone does not make the stage's level
 KJK_REPLAY_HOSTILE=GandThug,TranThug kjk sim replay …   # with KJK_REPLAY_STAGE, the creatures that `--hostile` turned against the player when the recording was made, separated by commas
 KJK_REPLAY_TIMES=times.txt kjk sim replay run.kjkr      # also writes each tick's number and the microseconds since the tick before it, one tick a line. A tick after a checkpoint also counts the time to hash the checkpoint
@@ -45,6 +65,15 @@ kjk movie import k1 01a               # a movie made ours by ffmpeg, in the stor
 kjk installs --json                   # one JSON line: each game's folder (found, refused or missing) and whether ffmpeg is there, for the launcher; no window
 kjk installs --json --check k1 <dir>  # the same for one folder a player picked; nothing is written
 kjk view k1 c_bantha --headless --cmds 'screenshot; quit'   # a model
+kjk view k1 n_darthmalak --clip cut013w --clip-from m44aa_c02_char02 --bones --ghost 0.55 --slow 0.4   # one clip of a model in a loop, with its loose bones drawn (docs/RAGDOLLS.md, "Seeing the loose parts")
+kjk rig a --game tsl --body pmbim --head pmha01 --moves acrobatics --capsules --marks --bones --ghost 0.4   # the 14 ragdoll capsules over a robed body doing acrobatics
+kjk rig a --game tsl --body pmbim --head pmha01 --moves acrobatics --sim   # the robe moved by the robe and cape solver (docs/RAGDOLLS.md)
+kjk loose-replay tsl pmbim r.rec --frames f.csv   # the robe solver stepped again on a KJK_LOOSE_RECORD record, the same way every time, with its counts in each frame and the solver's time per step (`loose_wear::replay`)
+KJK_LOOSE_RATE=120 kjk loose-replay tsl pmbim r.rec   # the same, with the solver at 120 substeps a second instead of 240, to test a lower rate against passing through the body (`loose_wear::replay`)
+cargo run --release -p loose_wear --bin loose-replay -- counts set.txt   # the same replay without the game, on every record of a set at once, with the count tables (`loose_wear`)
+cargo run --release -p loose_wear --bin loose-replay -- pictures tsl pmbim r.rec --at 8.2,8.5,8.8 --out p.png   # chosen frames of the replay from the side, drawn without the game, with --against's build in a second row
+cargo run --release -p loose_wear --bin loose-replay -- convert r.jsonl r.rec   # an older record of JSON lines turned into a binary record
+kjk gui catalogue --story main_menu/at-rest --at deck --headless --cmds 'wait views; screenshot; quit'   # a UI story on a virtual screen (UI-CATALOGUE.md, "The catalogue in the game")
 ```
 
 `KJK_HOME` names kjk's folder for its settings, saves and logs. When the
@@ -75,6 +104,7 @@ ends the run with exit code 1; a script that does not parse exits with 2.
 | `clip name 9 [12]` | the game, running on, screenshotted 12 times a second of its time for 9 s (later when capturing falls behind), each frame stamped with the game's time it shows, then `name.mp4` of them with the sound (`SOUND.md`) |
 | `size 1920 1080` | at once: a headless run's frame is resized to that width and height in pixels, as a player resizing the game's window would resize it. A run with a window fails this command. `size 0 0` stands for a minimized window. Every camera drawing the frame is then sized 0 by 0, as Bevy sizes the cameras of a minimized window on Windows, and the frame keeps its image. The next `size` brings the cameras back. |
 | `quit` | always; the run ends with success |
+| any other command, such as `god`, `spawn g_sithtroop01` or `attribute strength 18` | Runs any console command from `CONSOLE.md` (including legacy `arena ...` aliases). Validated before startup (exit code 2 on error). |
 
 Unnamed screenshots and dumps are numbered (`screenshot-1`, `dump-1`, …).
 
@@ -213,9 +243,48 @@ the clock and shows fewer ticks, and its fight is then not the same.
 kjk bench --scenes crowd_brawl,refugee_brawl,anchorhead_brawl,trayus_academy,proving_grounds,upper_cantina
 ```
 
+The scene `robe_acrobatics` also runs only when named. It puts many robes
+under hard moves, to measure what moving loose parts costs
+(https://github.com/kjk-engine/roadmap/issues/5). It is the Trayus Academy
+on Malachor with its 70 Sith. The bench holds the world at tick 125, makes
+the player immortal and calls in 40 robed Sith, so 44 of the 110
+characters have robe bones. The player wears a robe (`pmbim`) and plays
+the same round of moves five times: a run, a forward flip, a cartwheel, a
+back flip, a run into a roll and two turns on the spot. The camera
+follows the player from the side.
+
+```bash
+kjk bench --headless --scenes robe_acrobatics
+```
+
+The scene `robe_solo` is the same scene with 4 robed Sith called in, in
+place of 40. That is about as many robes as a player alone meets at once.
+It also runs only when named.
+
+```bash
+kjk bench --headless --scenes robe_solo
+```
+
 The table's last two columns give the mean time per frame spent posing
 the characters (`game::cast`) and how many were posed per frame. A `kjk`
 whose dumps do not sum them shows `-`.
+
+Each scene's line in the results file also has `dangly`, the danglymesh
+sway (`game::dangly`). `sway_ms` is the sway's mean time per frame on the
+main thread. `stepped` and `stepped_vertices` are the meshes it moved per
+frame and the vertices those meshes hold. Only the meshes a camera saw in
+the frame before are moved. `meshes` and `vertices` count every
+danglymesh in the world at the last dump. A `kjk` from before 2026-11-19
+does not time the sway, and its `dangly` is null.
+
+Each scene's line also has `loose`, the robe and cape solver
+(`game::loose_parts`). `on` says whether the solver ran, which
+`KJK_LOOSE=off` turns off. `solve_ms` is the solver's mean time per frame,
+from the bodies the cast posed to the bone turns written. `bodies`,
+`points` and `substeps` are the bodies it solved per frame, their points
+and the substeps it took for them, summed over the bodies. `resets` is
+the bodies per frame whose points went back to their target pose. A `kjk`
+without the solver has a null `loose`.
 
 The scene `main_menu` is K1's main menu, started with no arguments. Malak
 stands in smoke and mist there, which the menu draws into a 3D view of its
@@ -315,9 +384,10 @@ window's size. `taa-quality`, `taa-balanced`, `taa-performance` and
 `taa-ultra-performance` set kjk's own upscaler at two thirds, 58%, a half
 and a third of the window's side. `dlss-performance` sets DLSS at a half
 of the side, and falls back to `taa-performance` on a card or a build
-without DLSS. Under the upscaler, a line under each scene gives the GPU
-time of its resolve (`taa_upscale`) and of its sharpening
-(`taa_upscale_sharpen`).
+without DLSS. Under a temporal choice, a line under each scene gives the
+GPU time of the upscaler's resolve (`taa_upscale`) and of the sharpening
+(`sharpen`). `taa-sharpen-off` is `taa` with the options' Sharpening off,
+to compare with `taa`, where it is at Medium.
 
 `kjk compare-pictures` tells how far two pictures of one size differ. It
 prints the largest and the mean difference of a colour channel, in steps
@@ -473,7 +543,10 @@ skips dialogue (`Pick::Skip`); `--listen` hears every line out.
 `--stale` starts from a checkpoint made with other level data than this
 build's: its module takes this build's data and the modules it left are
 met anew — a dev aid to go on at the chain's top while the chain is
-remade, not the run the chain would make. `--skill NAME=RANK`,
+remade, not the run the chain would make. `--coop` plays the route in a
+2-seat simulated-network co-op session (`--coop-netem SPEC`, default
+`delay=50ms,jitter=5ms,loss=2%,burst=3`), with Seat 0 (host) and Seat 1
+(guest) taking turns across goals. `--skill NAME=RANK`,
 `--class`, `--global NAME=N`, `--run SCRIPT` and `--follow TAG` as
 `kjk play`'s.
 
@@ -484,7 +557,8 @@ its end, `MINIGAMES.md`; `turrets hold` without firing), `pazaak`, `equip` (`equ
 `put`, `save NAME` (a checkpoint; `@NAME` for the module starts from it), `unlock` (Security, with a spike
 the party carries if named), `bash` (struck with what is in hand until its lock breaks), `disarm X,Y`
 (the mine the party sees nearest there, Demolitions, from where the player stands; `recover X,Y`
-the same, keeping its kit), `cast ROW`
+the same, keeping its kit), `shoot X,Y` (the mine the party sees nearest there shot with a blaster
+from where the player stands, until no mine the party sees is left within 3 m), `cast ROW`
 (that power cast on the player from its power list until its effect lasts), `heal ROW`
 (that healing power cast on the player until its vitality is full), `item TEMPLATE`
 (one of that item the party carries used on the player, once, as the inventory's Use Item button does:
@@ -523,6 +597,7 @@ kjk chain k1                                 # every route of data/routes/k1
 kjk chain k1 manaan                          # Manaan and every route after it
 kjk chain k1 manaan tatooine --alone --jobs 2  # just these two, from their kept checkpoints
 kjk chain k1 --quick                         # every route alone, at once
+kjk chain k1 --coop                          # every route in 2-seat co-op over simulated network conditions
 kjk chain k1 --dry-run                       # each route's command and cached outcome
 ```
 
@@ -553,7 +628,12 @@ stay in the run folder. A route met or blocked is cached
 hash of the binary, the game data's fingerprint, its start checkpoint's
 bytes, its route and its arguments; an identical rerun is taken from
 there, its checkpoints and log with it (`--no-cache`: every route
-played). Each route's line gives how it ended (`met`, `BLOCKED`,
+played). `--coop` (with optional `--coop-netem`, default
+`delay=50ms,jitter=5ms,loss=2%,burst=3`) runs each route in a 2-seat
+co-op session with isolated checkpoints (`kjk-artifacts/checkpoints/GAME-coop/`)
+and cache (`kjk-artifacts/chain-cache/GAME-coop/`), printing a `coop:`
+audit summary (`wrong`, `save copies`, goal and switch counts). Each
+route's line gives how it ended (`met`, `BLOCKED`,
 `FAILED`, `skipped`), its wall time, `(cached)` when taken from the
 cache, and its summary; the run folder has each route's log and
 `facts.json` (each route's command). Exit 0 when every route met all its

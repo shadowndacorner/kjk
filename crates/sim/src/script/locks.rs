@@ -9,7 +9,9 @@ use script_ncs::vm::{ObjectId, Value};
 use super::actions::Action;
 use super::engine::{Bound, Engine, int, object, truth};
 use super::{Change, Hook, Pending, Step, last};
+use crate::inventory::PARTY;
 use crate::module::Lock;
+use crate::world::locks::carried_tagged;
 
 /// The door actions KOTOR's AI asks about, by `DOOR_ACTION_*` (the same
 /// values as `PLACEABLE_ACTION_*`); knocking and ignoring are none here.
@@ -58,7 +60,7 @@ impl Engine<'_> {
             .thing(who)
             .and_then(|thing| thing.character)
             .and_then(|c| crate::world::locks::security(self.library, &c.worn, &c.sheet));
-        let taken = i16::from(rules::interaction::checks::TAKEN);
+        let taken = i16::from(self.book.interaction.checks.taken);
         !lock.key_required
             && reaches.is_some_and(|total| {
                 taken + total >= i16::from(lock.difficulty(self.state.pc_level()))
@@ -134,16 +136,86 @@ impl Engine<'_> {
 }
 
 impl Step<'_> {
-    /// `who`'s use action done: a door opens (as `ActionOpenDoor`'s),
-    /// anything else runs its `OnUsed` with `who` its last user.
+    /// `who`'s opening of `door` done, within reach, as both games'
+    /// `CSWSObject::AIActionOpenDoor` does it (K1's Mac build and TSL's were
+    /// read on 2026-12-08). A caller that is not a creature opens the door
+    /// at once, whether or not it is locked. A door opening itself is such a
+    /// caller (Telos's force field in `a_ffield_baodur`). So are a console
+    /// (Peragus's force fields in `a_shutdownff`) and the Unknown World's
+    /// floor tiles (`k_punk_floor01`).
+    ///
+    /// A creature opens a shut, locked door only with its key
+    /// (`CSWSCreature::EvaluateLock`). The key is an item tagged as the
+    /// lock's key, in the creature's inventory or worn by it. A party member
+    /// may also use one in the party's inventory. The key unlocks the door,
+    /// and it is used up when the lock says so. Without the key the door
+    /// stays shut, and its `OnFailToOpen` runs with the creature as its last
+    /// opener.
+    /// Atton so finds Peragus's hangar door sealed (`a_openhintdoor`), until
+    /// T3-M4 unlocks it from the terminal.
+    pub(super) fn open_door(&mut self, who: ObjectId, door: ObjectId) {
+        let creature = (self.view.thing(who)).is_some_and(|thing| thing.character.is_some());
+        let shut = (self.view.thing(door)).is_some_and(|thing| thing.open == Some(0));
+        let locked = self.out.locked(self.view, door) == Some(true);
+        if creature && shut && locked && !self.unlock_with_key(who, door) {
+            self.state.last.insert((door.0, last::OPENED), who.0);
+            if let Some(script) = self.view.hook(door, Hook::FailToOpen) {
+                self.state.pending.push(Pending::new(&script, door));
+            }
+            return;
+        }
+        self.out.changes.push(Change::Door {
+            door,
+            open: true,
+            by: who,
+        });
+    }
+
+    /// Whether creature `who` has `door`'s key (`open_door`). If it
+    /// does, the door is unlocked, and the key is used up when the lock
+    /// says so.
+    fn unlock_with_key(&mut self, who: ObjectId, door: ObjectId) -> bool {
+        let Some(lock) = (self.view.facts(door)).and_then(|facts| facts.lock.as_ref()) else {
+            return false;
+        };
+        if lock.key.is_empty() {
+            return false;
+        }
+        let party = (self.view.thing(who))
+            .and_then(|thing| thing.character.as_ref())
+            .is_some_and(|character| character.party);
+        let holders = [Some(who.0), party.then_some(PARTY)];
+        let catalog = self.library.items();
+        let Some(key) = (holders.into_iter().flatten())
+            .find_map(|holder| carried_tagged(self.state, catalog, holder, &lock.key))
+        else {
+            return false;
+        };
+        if lock.auto_remove_key {
+            self.state.use_one(key);
+        }
+        self.out.changes.push(Change::Lock {
+            door,
+            locked: false,
+        });
+        true
+    }
+
+    /// `who`'s use action done. A door that is not locked opens. A locked
+    /// door stays shut, and none of its scripts runs. TSL's
+    /// `CSWSObject::AIActionUseObject` acts on placeables and items alone,
+    /// and it leaves a door as it is. Anything else runs its `OnUsed`, with
+    /// `who` as its last user.
     pub(super) fn use_object(&mut self, who: ObjectId, object: ObjectId) {
         let kind = self.view.thing(object).and_then(|thing| thing.kind);
         if kind == Some(crate::module::ObjectKind::Door) {
-            self.out.changes.push(Change::Door {
-                door: object,
-                open: true,
-                by: who,
-            });
+            if self.out.locked(self.view, object) != Some(true) {
+                self.out.changes.push(Change::Door {
+                    door: object,
+                    open: true,
+                    by: who,
+                });
+            }
             return;
         }
         self.state.last.insert((object.0, last::USED), who.0);
@@ -155,21 +227,28 @@ impl Step<'_> {
     /// `who`'s lock action done: `object` unlocked or locked, its hook run
     /// with `who` its last unlocker or locker.
     pub(super) fn lock(&mut self, who: ObjectId, object: ObjectId, locked: bool) {
-        // A lock action fails on a lock that only its key opens
-        // (`KeyRequired`). Any other lock is locked, whether or not its
-        // template lets it be locked again (`Lockable`). Both executables
-        // were read for this on 2026-11-13 (K1's Mac build and TSL's). The
-        // action reads the lock's key and its close lock DC, and never
-        // `Lockable`.
+        // Both lock and unlock actions fail on a lock that only its key
+        // opens (`KeyRequired`). Any other lock is locked or unlocked,
+        // whether or not its template lets it be locked again (`Lockable`).
+        // Both executables were read for `CSWSObject::AIActionLockObject` on
+        // 2026-11-13 (K1's Mac build and TSL's): the action reads the lock's
+        // key-required flag and close lock DC, and never `Lockable`. TSL's
+        // `CSWSObject::AIActionUnlockObject` was directly verified to check
+        // `KeyRequired` unconditionally before self-target or Security checks
+        // and return without clearing `Locked`, identical to `AIActionLockObject`.
         // Davik's hangar door is not lockable and needs no key, so the scene
         // with Davik and Calo locks it behind the party (`k_ptar_expstartd`),
         // and its `OnOpen` cannot start the scene again. Slusk's office door
-        // on Citadel Station needs a key, so `a_luxaslusk` leaves it
-        // unlocked and the party can walk out after the fight with Luxa.
+        // on Citadel Station needs a key, so `k_drd_death` unlocks it via
+        // `SetLocked` and `a_luxaslusk`'s `ActionLockObject` leaves it
+        // unlocked. And on the Prologue Ebon Hawk (`001ebo`), both airlock
+        // doors need a key (`KeyName == ""`), so `seccon`'s `a_open_door` /
+        // `a_lock_door` leave them `Locked` when shut and prevent opening both
+        // manually.
         let key_only = (self.view.facts(object))
             .and_then(|facts| facts.lock.as_ref())
             .is_some_and(|lock| lock.key_required);
-        if locked && key_only {
+        if key_only {
             return;
         }
         self.out.changes.push(Change::Lock {

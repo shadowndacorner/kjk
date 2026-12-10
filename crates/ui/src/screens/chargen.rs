@@ -17,9 +17,7 @@
 //!   portraits), abilities (`abchrgen`, the rulebook's creation points
 //!   and score range, a raise costing the score's modifier within
 //!   `RAISE_COST`, as the host checks them), skills
-//!   (`skchrgen`, (points + INT modifier) / 2, TSL's not halved, at least
-//!   1, times 4; a
-//!   class skill costs 1 a rank up to 4, another 2 up to 2; recommended:
+//!   (`skchrgen`, `rules::skill_points`, class skill costs 1 a rank up to 4, another 2 up to 2; recommended:
 //!   the class's skills in its order, each as high as the points go),
 //!   feats (`ftchrgen`: the class's first level's picks, listed as KOTOR's
 //!   feat chart, a chain a row (`sim::levels::Classes::chart`), each feat
@@ -38,8 +36,7 @@
 //! Level-up (`levelup`, a script's `ShowLevelUpGUI`) is the same screen
 //! on the player's character, titled Level Up: `leveluppnl` over `maincg`,
 //! abilities every fourth level (one point, a point a raise, past
-//! creation's 18), skills ((points + INT
-//! modifier) / 2, at least 1; up to the level and 3 ranks, half for
+//! creation's 18), skills (`rules::skill_points`; up to the level and 3 ranks, half for
 //! another class's), feats and powers (`pwrlvlup`) as the level offers
 //! them (hidden when it offers none), one needing another pick of the
 //! level open once that pick is made; nothing goes below what the
@@ -54,7 +51,7 @@ use rules::progression::creation::{HIGHEST, LOWEST, POINTS, RAISE_COST};
 
 use crate::edit::EditBox;
 use crate::intent::{CharacterDesc, GameAction, Intent, SessionIntent};
-use crate::paint::{Cell, CellLook, ControlState};
+use crate::paint::{Cell, CellLook, ControlState, Look};
 use crate::screen::{Grow, Screen, ScreenId, grown_extent};
 use crate::screens::tab::{enabled, hidden, image, shown, signed, skin_line, text, told};
 use crate::vm::{CharacterView, ClassView, Entry, PicksView, SceneView, ViewModel};
@@ -842,13 +839,19 @@ impl Chargen {
     fn skill_points(&self, vm: &ViewModel) -> (i32, i32) {
         let class = self.class(vm);
         let int = modifier(self.choices.abilities[3]);
-        let first = if self.levelling() { 1 } else { 4 };
         let whole = vm
             .chargen
             .as_ref()
             .is_some_and(|chargen| chargen.whole_skill_points);
-        let points = i32::from(class.skill_points) + int;
-        let mut total = if whole { points } else { points / 2 }.max(1) * first;
+        let mut total = rules::skill_points(
+            class.skill_points,
+            int,
+            whole,
+            !self.levelling(),
+            rules::progression::levels::K1_POINTS_DIVISOR,
+            rules::progression::levels::LEAST_SKILL_POINTS,
+            rules::progression::levels::FIRST_LEVEL_TIMES,
+        );
         if let Some(up) = vm.levelup.as_ref().filter(|_| self.levelling()) {
             total += i32::from(up.unspent);
         }
@@ -1041,13 +1044,6 @@ impl Chargen {
     fn back_out(&mut self, out: &mut Vec<Intent>) {
         match self.step {
             Step::Class => {
-                // The menu reads K1's data again.
-                if self
-                    .campaign
-                    .is_some_and(|campaign| campaign != vfs::Game::Kotor1)
-                {
-                    out.push(Intent::Campaign(vfs::Game::Kotor1));
-                }
                 out.push(Intent::Close);
             }
             Step::QuickOrCustom => self.step = Step::Class,
@@ -1126,7 +1122,10 @@ impl Chargen {
             // KOTOR 2's executable pulses each class button's highlight
             // border, which only the focused button shows.
             tag if tag.starts_with("BTN_SEL") => ControlState {
-                pulsing: self.lit.is_some_and(|at| TILES[at].0 == tag),
+                look: Look {
+                    pulsing: self.lit.is_some_and(|at| TILES[at].0 == tag),
+                    ..Look::default()
+                },
                 ..ControlState::default()
             },
             // Each class button's figure.
@@ -1526,13 +1525,20 @@ impl Screen for Chargen {
         }
     }
 
-    fn pointed(&mut self, list: &str, index: usize, _: &ViewModel) {
+    fn select(&mut self, list: &str, index: usize, _: &ViewModel) {
         if matches!(list, "LB_FEATS" | "LB_POWERS") {
             self.row = Some(index);
         }
     }
 
-    fn cell(&mut self, list: &str, index: usize, cell: usize, _: &ViewModel) {
+    fn select_cell(&mut self, list: &str, index: usize, cell: usize, _: &ViewModel) {
+        if matches!(list, "LB_FEATS" | "LB_POWERS") {
+            self.row = Some(index);
+            self.cell = cell;
+        }
+    }
+
+    fn hover_cell(&mut self, list: &str, index: usize, cell: usize, _: &ViewModel) {
         if matches!(list, "LB_FEATS" | "LB_POWERS") {
             self.row = Some(index);
             self.cell = cell;
@@ -1593,4 +1599,14 @@ impl Screen for Chargen {
             Step::Powers => "ACCEPT_BTN",
         })
     }
+}
+
+/// Character creation's choices, as the game reads them from its tables,
+/// for character creation and level up.
+pub fn stand_in(
+    source: &mut dyn crate::catalogue::Source,
+    vm: &mut crate::vm::ViewModel,
+) -> Result<(), String> {
+    vm.chargen = Some(source.chargen());
+    Ok(())
 }

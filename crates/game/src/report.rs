@@ -5,8 +5,9 @@
 //! went wrong (`ui::screens::report`); the report is a zip in the user's
 //! folder's `reports` holding the note, the screenshot, the machine, the
 //! run's manifest, log, crash and flight recorder, the world now, the
-//! settings and the breadcrumbs. Every text in it is scrubbed of the home
-//! folder, the user's name and the machine's; `host.id` is left out, and
+//! settings, the breadcrumbs, where the camera was, and how fast the frames
+//! were when F12 was pressed (`report_perf`). Every text in it is
+//! scrubbed of the home folder, the user's name and the machine's; `host.id` is left out, and
 //! none of the games' files go in. Nothing is sent by itself: the folder (the
 //! zip selected) and GitHub's new-issue page are opened for the player to drag
 //! it on, the issue's one box filled in with the note (scrubbed) and the
@@ -275,17 +276,38 @@ fn stamped(folder: &Path, prefix: &str, ext: &str) -> PathBuf {
 }
 
 /// `bytes` kept in `reports` as `kjk-report-<UTC time>.zip`, the newest
-/// `KEPT` kept; its path.
+/// `KEPT` kept; its absolute path, which the desktop uses to select it.
 pub fn save(reports: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(reports)?;
-    let path = stamped(reports, "kjk-report", "zip");
+    let reports = std::path::absolute(reports)?;
+    std::fs::create_dir_all(&reports)?;
+    let path = stamped(&reports, "kjk-report", "zip");
     std::fs::write(&path, bytes)?;
     let mut kept: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(reports)?
         .flatten()
-        .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+        .filter_map(|entry| {
+            let old = entry.path();
+            let stem = old.file_stem()?.to_str()?.strip_prefix("kjk-report-")?;
+            let (date, rest) = stem.split_once('-')?;
+            let (time, suffix) = rest
+                .split_once('-')
+                .map_or((rest, None), |(t, n)| (t, Some(n)));
+            let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+            if old == path
+                || old.extension()? != "zip"
+                || date.len() != 8
+                || time.len() != 6
+                || !digits(date)
+                || !digits(time)
+                || suffix.is_some_and(|n| !digits(n))
+                || !entry.file_type().ok()?.is_file()
+            {
+                return None;
+            }
+            Some((entry.metadata().ok()?.modified().ok()?, old))
+        })
         .collect();
     kept.sort();
-    for (_, old) in &kept[..kept.len().saturating_sub(KEPT)] {
+    for (_, old) in &kept[..kept.len().saturating_sub(KEPT - 1)] {
         let _ = std::fs::remove_file(old);
     }
     Ok(path)
@@ -348,10 +370,18 @@ fn tail(bytes: Vec<u8>, most: usize) -> Vec<u8> {
     bytes[start..].to_vec()
 }
 
-/// The report's parts from `run` (the run's folder), with `note`, the world
-/// `now`, the settings' file and the breadcrumbs.
-fn gather(
+/// Gathers report parts for `run`. When `is_crashed` is true (`CrashedRun`):
+/// - `breadcrumbs.txt` is read from `run` on disk rather than the fresh main
+///   menu run's in-memory `CRUMBS` (`tick 0`).
+/// - `screenshot.png` falls back to `current_run` where F12 saved it.
+/// - If `run` itself has no `crash.txt` and no flight segments (e.g. a killed
+///   restart after an earlier freeze), the most recent earlier un-ended player
+///   run's `kjk.log`, `breadcrumbs.txt`, `hang.txt`, and `crash.txt` are also
+///   attached with a `previous-` prefix.
+pub fn gather_for_run(
     run: &Path,
+    current_run: Option<&Path>,
+    is_crashed: bool,
     note: &str,
     now: Option<Vec<u8>>,
     settings: Option<&crate::settings::Settings>,
@@ -365,7 +395,12 @@ fn gather(
         text("note.txt", note.as_bytes().to_vec()),
         text("system.txt", system_text(settings).into_bytes()),
     ];
-    for name in ["manifest.json", "kjk.log", crate::crash::CRASH] {
+    for name in [
+        "manifest.json",
+        "kjk.log",
+        crate::crash::CRASH,
+        crate::crash::HANG,
+    ] {
         if let Ok(bytes) = std::fs::read(run.join(name)) {
             parts.push(text(name, tail(bytes, LOG_KEPT)));
         }
@@ -386,9 +421,17 @@ fn gather(
         })
         .collect();
     segments.sort_by_key(|part| segment(&part.name));
+    let has_segments = !segments.is_empty();
     parts.push(text("data.txt", data_text(&segments).into_bytes()));
     parts.extend(segments);
-    if let Ok(shot) = std::fs::read(run.join(SHOT)) {
+    let shot = std::fs::read(run.join(SHOT)).ok().or_else(|| {
+        is_crashed
+            .then_some(current_run)
+            .flatten()
+            .filter(|cur| *cur != run)
+            .and_then(|cur| std::fs::read(cur.join(SHOT)).ok())
+    });
+    if let Some(shot) = shot {
         parts.push(Part {
             name: "screenshot.png".into(),
             bytes: shot,
@@ -408,8 +451,34 @@ fn gather(
     {
         parts.push(text("settings.json", settings_text(&json).into_bytes()));
     }
-    let crumbs = crate::crash::crumbs().map_or_else(String::new, |crumbs| crumbs.to_string());
+    let crumbs = if is_crashed {
+        std::fs::read_to_string(run.join(crate::crash::BREADCRUMBS))
+            .unwrap_or_else(|_| "(no persisted breadcrumbs from crashed run)\n".into())
+    } else {
+        crate::crash::crumbs()
+            .map(|crumbs| crumbs.to_string())
+            .or_else(|| std::fs::read_to_string(run.join(crate::crash::BREADCRUMBS)).ok())
+            .unwrap_or_else(String::new)
+    };
     parts.push(text("breadcrumbs.txt", crumbs.into_bytes()));
+    if is_crashed
+        && !has_segments
+        && !run.join(crate::crash::CRASH).exists()
+        && let Some(earlier) = run
+            .parent()
+            .and_then(|runs| crate::crash::earlier_unexpected_end(runs, run))
+    {
+        for (src, dst) in [
+            ("kjk.log", "previous-kjk.log"),
+            (crate::crash::BREADCRUMBS, "previous-breadcrumbs.txt"),
+            (crate::crash::HANG, "previous-hang.txt"),
+            (crate::crash::CRASH, "previous-crash.txt"),
+        ] {
+            if let Ok(bytes) = std::fs::read(earlier.join(src)) {
+                parts.push(text(dst, tail(bytes, LOG_KEPT)));
+            }
+        }
+    }
     parts
 }
 
@@ -428,14 +497,43 @@ pub struct ReportPlugin;
 
 impl Plugin for ReportPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Shots>().add_systems(
-            Update,
-            (ask, make, shoot, tell)
-                .chain()
-                .after(crate::ui_view::Stepped)
-                .run_if(resource_exists::<Ui>),
-        );
+        app.init_resource::<Shots>()
+            .init_resource::<ScriptedReport>()
+            .add_systems(
+                Update,
+                (ask, make, shoot, tell)
+                    .chain()
+                    .after(crate::ui_view::Stepped)
+                    .before(crate::photo_mode::PhotoKeys)
+                    .run_if(resource_exists::<Ui>),
+            );
     }
+}
+
+/// Where the camera was when F12 was pressed, as the console's `camera`
+/// command that puts it back there (`camera_line`).
+#[derive(Resource)]
+struct ShotCamera(String);
+
+/// `performance.txt` as it was when F12 was pressed (`report_perf`).
+#[derive(Resource)]
+struct ShotPerformance(String);
+
+/// A script asked for a report as F12 does (the console's `ui report`).
+#[derive(Resource, Default)]
+pub struct ScriptedReport(pub bool);
+
+/// The scene camera's place as the console's `camera` command takes it:
+/// position in metres, yaw and pitch in degrees, then the vertical field of
+/// view in degrees.
+fn camera_line(transform: &Transform, projection: &Projection) -> String {
+    let pose = crate::walk::pose(transform);
+    let ([x, y, z], yaw, pitch) = (pose.position, pose.yaw, pose.pitch);
+    let fov = match projection {
+        Projection::Perspective(perspective) => perspective.fov.to_degrees(),
+        _ => crate::viewer::DEFAULT_VIEW_ANGLE,
+    };
+    format!("camera {x:.2} {y:.2} {z:.2} {yaw:.1} {pitch:.1} {fov:.0}\n")
 }
 
 /// How many frames after F12 the report box opens. The screenshot is of the
@@ -443,16 +541,18 @@ impl Plugin for ReportPlugin {
 /// target block and the target's name out of it.
 const BOX_AFTER_FRAMES: u8 = 2;
 
-/// F12: the frame as it is into the run's folder, then the box, a few
-/// frames later (`BOX_AFTER_FRAMES`), so the picture shows the game as the
-/// player saw it.
+/// F12, or a script's `ui report`: the frame as it is into the run's folder,
+/// then the box, a few frames later (`BOX_AFTER_FRAMES`), so the picture
+/// shows the game as the player saw it. It keeps where the camera is and how
+/// fast the frames were too.
 fn ask(
     mut commands: Commands,
     mut ui: ResMut<Ui>,
-    actions: Option<Res<crate::pad::Actions>>,
+    (actions, mut scripted): (Option<Res<crate::pad::Actions>>, ResMut<ScriptedReport>),
     folder: Res<console::RunFolder>,
     windows: Query<(), With<bevy::window::PrimaryWindow>>,
     mut waiting: Local<Option<u8>>,
+    cameras: Query<(&Transform, &Projection), crate::lifecycle_view::SceneCamera>,
 ) {
     if let Some(frames) = *waiting {
         *waiting = frames.checked_sub(1);
@@ -462,12 +562,19 @@ fn ask(
         }
         return;
     }
-    let Some(actions) = actions else {
-        return;
-    };
-    if !actions.pressed(Action::Report) || ui.stack.has("report") {
+    let pressed = actions.is_some_and(|actions| actions.pressed(Action::Report));
+    if !(std::mem::take(&mut scripted.0) || pressed) || ui.stack.has("report") {
         return;
     }
+    if let Some((transform, projection)) = cameras.iter().next() {
+        commands.insert_resource(ShotCamera(camera_line(transform, projection)));
+    }
+    // The frames before the report box opens. The box is a screen, and while
+    // a screen is open the pacer lets the game draw at most 60 frames a second.
+    commands.queue(|world: &mut World| {
+        let facts = crate::report_perf::gather(world, true);
+        world.insert_resource(ShotPerformance(crate::report_perf::text(&facts)));
+    });
     if !windows.is_empty() {
         let path = folder.0.join(SHOT);
         commands
@@ -536,8 +643,20 @@ fn shoot(
     mut down: Local<bool>,
     shots: Res<Shots>,
     windows: Query<(), With<bevy::window::PrimaryWindow>>,
+    mut photo: Option<ResMut<crate::photo_mode::PhotoMode>>,
+    (mut added, mut now): (
+        Option<ResMut<crate::sound::Added>>,
+        Option<ResMut<crate::sound::Now>>,
+    ),
+    mut shutter: Local<Option<Option<audio::Clip>>>,
 ) {
     let typed = typed.read().map(|input| (input.key_code, input.state));
+    // Photo mode keeps the frame's actions while play has none.
+    let actions = photo
+        .as_deref()
+        .and_then(crate::photo_mode::PhotoMode::keys)
+        .copied()
+        .or(actions.as_deref().copied());
     let asked = shot_asked(
         actions.is_some_and(|actions| actions.pressed(Action::Screenshot)),
         map.and_then(|map| map.binding(Action::Screenshot)),
@@ -545,8 +664,25 @@ fn shoot(
         typed,
         &mut down,
     );
+    // Photo mode takes the picture a frame later, its corner line hidden.
+    let asked = photo
+        .as_deref_mut()
+        .map_or(asked, |photo| photo.shoots(asked));
     if !asked || windows.is_empty() {
         return;
+    }
+    // A picture taken in photo mode sounds a camera's shutter. The clip goes
+    // to the bank with each picture, because a new session makes a new bank.
+    if photo
+        .as_deref()
+        .is_some_and(crate::photo_mode::PhotoMode::is_on)
+        && let (Some(added), Some(now)) = (added.as_deref_mut(), now.as_deref_mut())
+        && let Some(clip) = shutter.get_or_insert_with(crate::photo_mode::shutter)
+    {
+        added
+            .0
+            .push((crate::photo_mode::SHUTTER.into(), clip.clone()));
+        now.0.push(crate::photo_mode::SHUTTER.into());
     }
     let folder = screenshots();
     if let Err(error) = std::fs::create_dir_all(&folder) {
@@ -589,10 +725,10 @@ fn make(world: &mut World) {
         return;
     };
     let crashed = world.remove_resource::<CrashedRun>();
-    let run = crashed.as_ref().map_or_else(
-        || world.resource::<console::RunFolder>().0.clone(),
-        |crashed| crashed.0.clone(),
-    );
+    let current_run = world.resource::<console::RunFolder>().0.clone();
+    let run = crashed
+        .as_ref()
+        .map_or_else(|| current_run.clone(), |crashed| crashed.0.clone());
     // The world now, unless the report is of a run that crashed.
     let now = crashed
         .is_none()
@@ -600,7 +736,70 @@ fn make(world: &mut World) {
         .flatten();
     let settings = world.get_resource::<crate::settings::Settings>().cloned();
     let me = Identity::here();
-    let (zipped, dropped) = zip(gather(&run, &note, now, settings.as_ref()), &me, LIMIT);
+    let mut parts = gather_for_run(
+        &run,
+        Some(&current_run),
+        crashed.is_some(),
+        &note,
+        now,
+        settings.as_ref(),
+    );
+    if crashed.is_none()
+        && !parts.iter().any(|part| part.name == "net.json")
+        && let Some(report) = crate::sim_host::live_net_json(world)
+        && let Ok(bytes) = serde_json::to_vec_pretty(&report)
+    {
+        parts.push(Part {
+            name: "net.json".to_string(),
+            bytes,
+            text: true,
+        });
+    }
+    // Where the camera was at F12, else where it is now (a report made
+    // without F12, by the console's `ui` commands).
+    let camera = world
+        .remove_resource::<ShotCamera>()
+        .map(|shot| shot.0)
+        .or_else(|| {
+            let mut cameras = world
+                .query_filtered::<(&Transform, &Projection), crate::lifecycle_view::SceneCamera>();
+            let (transform, projection) = cameras.iter(world).next()?;
+            Some(camera_line(transform, projection))
+        });
+    if let Some(camera) = camera {
+        parts.push(Part {
+            name: "camera.txt".into(),
+            bytes: camera.into_bytes(),
+            text: true,
+        });
+    }
+    // How fast the frames were at F12, else now. A report of a run that
+    // crashed has none, since this run's frames are not that run's.
+    let performance = world
+        .remove_resource::<ShotPerformance>()
+        .map(|shot| shot.0);
+    if crashed.is_none() {
+        let performance = performance
+            .unwrap_or_else(|| crate::report_perf::text(&crate::report_perf::gather(world, false)));
+        parts.push(Part {
+            name: "performance.txt".into(),
+            bytes: performance.into_bytes(),
+            text: true,
+        });
+    }
+    // Whether a console command changed the game shown, and the console's
+    // log: a report of a state normal play cannot reach says so.
+    let cheated = world
+        .get_resource::<crate::sim_host::PresentedSnapshot>()
+        .map(|presented| presented.0.current().cheats.used);
+    if let Some(log) = world.get_resource::<crate::console_view::ConsoleLog>() {
+        parts.push(Part {
+            name: "console.txt".into(),
+            bytes: crate::console_view::report_text(cheated, log).into_bytes(),
+            text: true,
+        });
+    }
+    let (zipped, dropped) = zip(parts, &me, LIMIT);
     if !dropped.is_empty() {
         warn!(target: "report", ?dropped, "left out of the report to fit");
     }

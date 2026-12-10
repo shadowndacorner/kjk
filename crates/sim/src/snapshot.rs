@@ -6,10 +6,12 @@
 //! It is complete: `SimWorld::from_snapshot` rebuilds a world that steps
 //! exactly as the original would have.
 
+use std::cell::RefCell;
 use std::fmt;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use script_ncs::vm::ObjectId;
+pub use sim_core::{CellId, SimId, SnapshotHash};
 
 use crate::combat::fighter::Life;
 use crate::combat::{Fighter, Missile, Sheet};
@@ -404,7 +406,112 @@ const MAGIC: &[u8; 4] = b"KJKS";
 /// 118: a fighter keeps when its last stun baton swing began
 /// (`Fighter::swung_at`). Old saves: old saves read `swung_at = 0`: a baton
 /// swing under way when the game was saved deals no blow after loading.
-pub const VERSION: u32 = 118 + crate::pending::SNAPSHOT;
+/// 119: an action bar slot can hold a device, an item the party carries that
+/// its user uses on itself, such as the Sonic Emitter (`bar::Content::Device`),
+/// and the bar keeps the devices its fill has already put on it
+/// (`bar::Contents::devices`). Old saves: an older save's bar has seen no
+/// device, so the next step puts each device the party carries in the first
+/// empty slot of each member's bar.
+/// 120: a conversation keeps the reply shown before it runs
+/// (`Conversation::chosen`). Old saves: an older snapshot reads no reply shown:
+/// no conversation in it was showing one.
+/// 121: a character's effects keep the hit points and bar points they added to
+/// its most at the last step (`Effects::added`). Old saves: an older snapshot
+/// reads nothing added: older builds never raised the current points, so the
+/// first step after the load raises them by what the effects and worn items
+/// add.
+/// 122: omit actor position/velocity duplicated by MotionState, reorder entity
+/// sheet and cold tail blobs for Arc memoization. Old saves: old snapshots
+/// encode explicit actor position/velocity, sheet before missile, and
+/// interleaved tail fields.
+/// 123: the world keeps the session's cheat rule and whether a cheat was ever
+/// carried out outside an arena level (`Snapshot::cheats`). Old saves: old
+/// saves read the cheat rule Off and no cheat used: the host's game sends its
+/// rule when the session starts.
+/// 124: keep EnableRendering visibility across snapshots, a creature's on its
+/// fighter (`Fighter::hidden`) and a door's or placeable's on its object state
+/// (`ObjectState::hidden`). Old saves: old snapshots read hidden = false for
+/// all creatures and objects.
+/// 125: a sheet carries its Jedi Weapon Master class level
+/// (`Sheet::weapon_master_level`), progress carries live companion party
+/// numbers (`Progress::companions`), a fighter tracks armed Shield Breaker
+/// (`Fighter::shield_breaker`), and the action bar holds Shield Breaker
+/// (`FeatLine::ShieldBreaker`). Old saves: old saves read `weapon_master_level
+/// = 0`, an empty companion map, and `shield_breaker = false` without Shield
+/// Breaker on the action bar.
+/// 126: a walker keeps its avoided blockers, route-remaining progress, reroute
+/// count, pass-through stage, and lookahead next corner (`Walker`), and a mind
+/// keeps its wandering and door-wait flags and smooth bystander yield step
+/// (`Mind`). Old saves: old saves read empty avoided blockers, fresh
+/// route-progress baselines, stage 0, and no lookahead corner on walkers, and
+/// clear wandering/door-wait flags and no active bystander yield step on minds.
+/// 127: a mind keeps intense fight timing, side waits, feat change timing, and
+/// escape/drift/special state (`Mind::intense_until`, `Mind::used_at`,
+/// `Mind::feat_at`, `Pace::escape`, `Pace::escape_after`, `Pace::drift`,
+/// `Pace::special_began`), and `Picks::player` marks lines the player picked.
+/// Old saves: old saves read `intense_until = 0`, `used_at` all zero, `feat_at
+/// = 0`, no player feat marks, no escape under way, `escape_after = 0`, zero
+/// drift, and `special_began = 0`.
+/// 128: a saber's duel state drops the retired Force refill timers
+/// (`Duel::force_at`, `Duel::tick_at`). Old saves: old saves read and drop
+/// `force_at` and `tick_at`.
+/// 129: a character's Force keeps until when its regeneration stops after a
+/// power it paid for (`ForceState::cast_pause_until`). Old saves: old saves
+/// read `cast_pause_until = 0`: no character in an old save is in the pause
+/// after a power.
+/// 130: a door keeps whether a player closed it (`ObjectState::player_closed`).
+/// Old saves: old saves read `player_closed = false`: no door in an old save
+/// was closed by a player.
+/// 131: a placed object keeps a script-assigned faction override
+/// (`ObjectState::faction`). Old saves: old saves read `faction = None`: the
+/// object uses its template faction (and any script faction override is
+/// restored from script state on load).
+/// 132: a fighter sheet carries its alignment mastery mask (`Sheet::mastery`),
+/// `Picks::item` carries a fifth Wrist Launcher slot, `Bar` encodes
+/// `Shelf::Launcher`, and `Progress::unjoined_switch` marks an unjoined
+/// switched NPC. Old saves: old snapshots read `mastery = 0` (recomputed from
+/// live careers and templates when the world steps), the fifth `Picks::item`
+/// slot as `None`, and `unjoined_switch = false`..
+/// 133: an object keeps how much of a door's opening animation remains
+/// (`ObjectState::opening_ms`), dialogue snapshots carry the last picked reply
+/// (`Told::picked`), and party goods track previously carried datapad templates
+/// (`Goods::seen_templates`). Old saves: old saves read `opening_ms = 0`,
+/// `Told::picked = None`, and empty `Goods::seen_templates`.
+/// 134: a swoop race's follower carries its own accel pad reach
+/// (`Mover::reach`). Old saves: old saves read `reach = 0`: a race saved before
+/// this change keeps the two spheres alone until it starts again.
+/// 135: a fighter's Force state carries the strikes still being dealt out to it
+/// (`ForceState::streams`). Old saves: old saves read no streams: a strike
+/// saved mid-way was already dealt whole.
+/// 136: a channelled power keeps the `spells.2da` row it started with
+/// (`Channel::row`). Old saves: an old snapshot's channel reads the row it ran
+/// as then: the lowest row of its power and level that the caster knows, else
+/// the caster's best row of the power (`Channel::with_row_before`)..
+/// 137: Phase 2B: module cell IDs (`Place::cell`, `Snapshot::next_cell`), mod
+/// input bits (`Command::extra`), and synced mod components. Old saves: old
+/// saves assign cell IDs in stashed module order then active module, read
+/// `Command::extra = 0`, and read empty mod components.
+/// 138: a fighter carries its unarmed kick and grab state (`Fighter::unarmed`:
+/// `kick_held` and the kick's direction (`kick_dir`) in one byte,
+/// `kick_guard_until`, `stagger_guard_until`, `grab_guard_until`,
+/// `kick_charge_ms`, `kick_power_ms`). The byte of `Fighter::fists` also
+/// carries the punch chain: which of its style's three finishers the punch
+/// under way is, if it is one, the style it is thrown in, and how many plain
+/// punches came before it. A grapple's flags carry whether its blows deal the
+/// full finisher damage (`Grapple::finisher_cap`). The saber duel's old kick
+/// flag and kick guard time are retired. Their slots stay in the snapshot and
+/// are written blank. Old saves: an old snapshot has no unarmed kick/grab
+/// state, so `Fighter::unarmed` defaults to zeroed guards and uncharged kicks.
+/// Its `Fighter::fists` byte reads as a plain punch in the fast style with no
+/// punches before it. Its grapples use the clinch damage. Its saber duel's kick
+/// flag and kick guard time are read and dropped..
+/// 139: a fighter stores the conversation gesture it plays and what the gesture
+/// went over (`Fighter::gesture`: the conversation, the gesture's animation and
+/// start, the lying or sitting gesture it covers and the script's loop
+/// beneath). Old saves: an old snapshot has no gesture on any fighter
+/// (`Fighter::gesture` is `None`), so a body gesturing in a conversation saved
+/// mid-line keeps what it plays until something else plays on it, as before..
+pub const VERSION: u32 = 139 + crate::pending::SNAPSHOT;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 
@@ -449,11 +556,6 @@ pub(crate) const PRERELEASES: &[crate::wire::Prerelease] = &[
         early: &[crate::wire::Early::FirstPacing],
     },
 ];
-
-/// An entity's identity in the sim, stable across save, load and replay.
-/// Handed out in order and never reused, so ordering by it is canonical.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SimId(pub u32);
 
 /// What an entity is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -506,6 +608,20 @@ pub struct ObjectState {
     /// A trap's state the views need (`trap::DISABLED`,
     /// `trap::PARTY_SEES`); 0 for the rest.
     pub trap: u8,
+    /// Hidden by `EnableRendering(oObject, FALSE)`: not drawn or targeted.
+    pub hidden: bool,
+    /// A door a player closed (`world::uses`). When a player or a companion
+    /// in the party opens it again, its `OnOpen` does not run. Anything else
+    /// that opens it clears this: a script, a character outside the party, a
+    /// key or a blow.
+    pub player_closed: bool,
+    /// A door's or placeable's faction a script set
+    /// (`ChangeToStandardFaction`), so views on snapshots see it without
+    /// reading script state; `None` keeps its template's `faction`.
+    pub faction: Option<u8>,
+    /// Remaining duration (ms) of a door's opening animation after
+    /// transitioning from closed to open; counts down to 0 each running step.
+    pub opening_ms: u16,
 }
 
 /// `ObjectState::trap`'s bits.
@@ -540,7 +656,57 @@ impl ObjectState {
         lock: 0,
         damage: 0,
         trap: 0,
+        hidden: false,
+        player_closed: false,
+        faction: None,
+        opening_ms: 0,
     };
+
+    fn start_opening(&mut self, open_ms: u16) {
+        // Only hold opening collision/visibility for doors that actually have an
+        // `opening1` clip duration (`open_ms > 0`); doors with `open_ms == 0`
+        // have no opening clip and open immediately.
+        self.opening_ms = open_ms;
+    }
+
+    /// Whether an opening door still blocks collision and visibility until
+    /// `DOOR_CLEAR_FRACTION` of its opening duration has elapsed.
+    pub fn blocking_opening(&self, open_ms: u16) -> bool {
+        if self.state == 0 || self.opening_ms == 0 || open_ms == 0 {
+            return false;
+        }
+        let clear_remaining = ((1.0 - rules::interaction::using::DOOR_CLEAR_FRACTION)
+            * f32::from(open_ms))
+        .round() as u16;
+        self.opening_ms > clear_remaining
+    }
+
+    /// A door opened to `state` by anything but a player's use. The door
+    /// forgets that a player closed it.
+    pub fn open_by_other(&mut self, state: u8, open_ms: u16) {
+        if self.state == 0 && state != 0 {
+            self.start_opening(open_ms);
+        }
+        self.state = state;
+        self.player_closed = false;
+    }
+
+    /// A door a player closes.
+    pub(crate) fn close_by_player(&mut self) {
+        self.state = 0;
+        self.opening_ms = 0;
+        self.player_closed = true;
+    }
+
+    /// A door a player opens: whether it opens quietly, which it does when
+    /// a player closed it last.
+    pub(crate) fn reopen_by_player(&mut self, state: u8, open_ms: u16) -> bool {
+        if self.state == 0 && state != 0 {
+            self.start_opening(open_ms);
+        }
+        self.state = state;
+        std::mem::take(&mut self.player_closed)
+    }
 
     /// Whether the door or placeable is locked: as it was last locked or
     /// unlocked, else as placed.
@@ -927,6 +1093,18 @@ impl Fade {
         }
     }
 
+    /// Opacity threshold at which a fade holds the screen completely black.
+    const FULL_BLACK: f32 = 0.99;
+
+    /// Whether this fade currently holds the screen black (actively fading
+    /// out, or paused before fading in from full black).
+    pub fn holds_black(&self, now_ms: u64) -> bool {
+        self.out
+            || (self.wait_ms > 0
+                && now_ms < self.start_ms + u64::from(self.wait_ms)
+                && self.from >= Self::FULL_BLACK)
+    }
+
     /// Whether the screen is clear at `now_ms` and stays so: a fade in run
     /// out. A covering one never is, waiting or done (the screen dark
     /// until a script lifts it).
@@ -1011,6 +1189,22 @@ pub struct Place {
     /// P21). Coming back to it, or loading a save made in it, plans it for
     /// as many again, so its digest and its creatures stay what they were.
     pub players: u8,
+    /// The module's cell ID, assigned the first time the party enters it and
+    /// kept across stash, save and load (Phase 2B.1). Never takes part in
+    /// level matching (`Place::same_level`).
+    pub cell: CellId,
+}
+
+impl Place {
+    /// Whether `self` and `other` name the same planned level (game, module,
+    /// digest and player count), ignoring `cell` so saves converted from
+    /// older versions match regardless of cell numbering.
+    pub fn same_level(&self, other: &Place) -> bool {
+        self.game == other.game
+            && self.module == other.module
+            && self.digest == other.digest
+            && self.players == other.players
+    }
 }
 
 /// A module change a player asked for by walking into (or using) a door or
@@ -1099,15 +1293,23 @@ pub struct Stashed {
     /// Its placements as first installed (`Snapshot::roster`); none in a
     /// save from before they were kept.
     pub roster: Option<Vec<Origin>>,
+    /// Stashed `all_peers` mod component sections for this module (Phase 2B.3).
+    pub mod_components: Vec<crate::components::ComponentSection>,
+    /// Stashed `authority_only` mod component sections for this module (Phase 2B.3).
+    pub authority_components: Vec<crate::components::ComponentSection>,
 }
 
 /// The modules left, by name, shared: they change only at an install, so a
 /// snapshot's copy is a pointer, and their encoding and its BLAKE3 are made
 /// once, when they are, not each tick. Equal when their encodings are. One
 /// copy a process: a stash made or read that is one held already (a solo
-/// player's client rebuilds its own host's) is that one (`LIVE`).
+/// player's client rebuilds its own host's) is that one (`LIVE`). Over the
+/// network a client holds only the digest and max stashed entity id (`DigestOnly`).
 #[derive(Clone)]
-pub struct Stash(Arc<Left>);
+pub enum Stash {
+    Full(Arc<Left>),
+    DigestOnly { digest: [u8; 32], ids_end: u32 },
+}
 
 /// The stashes this process holds, by their digest.
 static LIVE: Mutex<Vec<Weak<Left>>> = Mutex::new(Vec::new());
@@ -1119,10 +1321,11 @@ fn live(digest: &[u8; 32]) -> Option<Stash> {
     live.iter()
         .filter_map(Weak::upgrade)
         .find(|left| left.digest == *digest)
-        .map(Stash)
+        .map(Stash::Full)
 }
 
-struct Left {
+#[doc(hidden)]
+pub struct Left {
     modules: Vec<Stashed>,
     /// Their encoding: what a snapshot's encoding ends with.
     bytes: Vec<u8>,
@@ -1141,6 +1344,8 @@ impl Stash {
             encode_entities(&stashed.entities, &mut out);
             encode_spawned(&stashed.spawned, &mut out);
             crate::reconcile::encode(stashed.roster.as_deref(), &mut out);
+            crate::components::encode_sections(&stashed.mod_components, &mut out);
+            crate::components::encode_sections(&stashed.authority_components, &mut out);
         }
         let ids_end = modules
             .iter()
@@ -1161,18 +1366,72 @@ impl Stash {
         LIVE.lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .push(Arc::downgrade(&left));
-        Stash(left)
+        Stash::Full(left)
+    }
+
+    /// Digest of an empty `Stash` (`0` modules).
+    pub fn empty_digest() -> [u8; 32] {
+        static EMPTY: OnceLock<[u8; 32]> = OnceLock::new();
+        *EMPTY.get_or_init(|| *blake3::hash(&0u32.to_le_bytes()).as_bytes())
+    }
+
+    /// A digest-only placeholder received over the network (`Full([])` if empty).
+    pub fn digest_only(digest: [u8; 32], ids_end: u32) -> Stash {
+        if digest == Self::empty_digest() && ids_end == 0 {
+            return Stash::default();
+        }
+        Stash::DigestOnly { digest, ids_end }
+    }
+
+    pub fn is_digest_only(&self) -> bool {
+        matches!(self, Stash::DigestOnly { .. })
+    }
+
+    pub fn ids_end(&self) -> u32 {
+        match self {
+            Stash::Full(left) => left.ids_end,
+            Stash::DigestOnly { ids_end, .. } => *ids_end,
+        }
     }
 
     /// The BLAKE3 of their encoding: what a snapshot's tail and hash carry
     /// for them.
     pub fn digest(&self) -> [u8; 32] {
-        self.0.digest
+        match self {
+            Stash::Full(left) => left.digest,
+            Stash::DigestOnly { digest, .. } => *digest,
+        }
     }
 
-    /// Their encoding (`Snapshot::encode`'s last bytes).
+    /// The BLAKE3 of their encoding with Phase 2B's added fields left out
+    /// (`Snapshot::first_party_hash`). Used only by the converted replay
+    /// check, never on the hot tick path.
+    pub fn first_party_digest(&self) -> [u8; 32] {
+        match self {
+            Stash::Full(left) => {
+                if left.modules.is_empty() {
+                    return Self::empty_digest();
+                }
+                let mut out = Writer::default();
+                out.u32(u32::try_from(left.modules.len()).expect("fewer than 2^32 modules"));
+                for stashed in &left.modules {
+                    encode_place_first_party(Some(&stashed.place), &mut out);
+                    encode_entities_first_party(&stashed.entities, &mut out);
+                    encode_spawned(&stashed.spawned, &mut out);
+                    crate::reconcile::encode(stashed.roster.as_deref(), &mut out);
+                }
+                *blake3::hash(&out.0).as_bytes()
+            }
+            Stash::DigestOnly { digest, .. } => *digest,
+        }
+    }
+
+    /// Their encoding (`Snapshot::encode`'s last bytes); empty for `DigestOnly`.
     pub fn bytes(&self) -> &[u8] {
-        &self.0.bytes
+        match self {
+            Stash::Full(left) => &left.bytes,
+            Stash::DigestOnly { .. } => &[],
+        }
     }
 
     /// The modules left that `bytes` encode (`bytes`), in name order: the
@@ -1206,11 +1465,22 @@ impl Stash {
             } else {
                 None
             };
+            let (mod_components, authority_components) =
+                if input.since(crate::since::snapshot::FEAT_MODDING_PHASE_2B) {
+                    (
+                        crate::components::decode_sections(input)?,
+                        crate::components::decode_sections(input)?,
+                    )
+                } else {
+                    (Vec::new(), Vec::new())
+                };
             modules.push(Stashed {
                 place,
                 entities,
                 spawned,
                 roster,
+                mod_components,
+                authority_components,
             });
         }
         Ok(Stash::new(modules))
@@ -1233,13 +1503,19 @@ impl std::ops::Deref for Stash {
     type Target = [Stashed];
 
     fn deref(&self) -> &[Stashed] {
-        &self.0.modules
+        match self {
+            Stash::Full(left) => &left.modules,
+            Stash::DigestOnly { .. } => &[],
+        }
     }
 }
 
 impl PartialEq for Stash {
     fn eq(&self, other: &Stash) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) || self.0.digest == other.0.digest
+        match (self, other) {
+            (Stash::Full(a), Stash::Full(b)) => Arc::ptr_eq(a, b) || a.digest == b.digest,
+            _ => self.digest() == other.digest() && self.ids_end() == other.ids_end(),
+        }
     }
 }
 
@@ -1460,16 +1736,16 @@ pub struct Snapshot {
     /// Conversations under way, barks, custom tokens.
     pub talk: Told,
     /// The party's gold and items, the trades under way and their stock.
-    pub goods: Goods,
+    pub goods: Arc<Goods>,
     pub spawned: Arc<Vec<Spawned>>,
     /// The module's placements as first installed, which a changed module
     /// is matched against (`crate::reconcile`); none for a module whose
     /// save did not keep them.
-    pub roster: Option<Vec<Origin>>,
+    pub roster: Option<Arc<Vec<Origin>>>,
     /// The journal and the party's XP.
-    pub progress: Progress,
+    pub progress: Arc<Progress>,
     /// Who each seat's player is, by seat (`persona`).
-    pub personas: Vec<crate::persona::Persona>,
+    pub personas: Arc<Vec<crate::persona::Persona>>,
     /// The seats the session holds (`WorldConfig::seats`): its players and
     /// its guests, a body or not (I30 P1).
     pub seats_held: u8,
@@ -1501,7 +1777,7 @@ pub struct Snapshot {
     pub pazaak: Vec<crate::pazaak::Match>,
     /// What the party explored of each area's map, by module, here and in
     /// the modules left (`fog`).
-    pub explored: Vec<crate::fog::Explored>,
+    pub explored: Arc<Vec<crate::fog::Explored>>,
     /// The scripts' visual effects on the module's doors and placeables,
     /// until they end (`visuals`).
     pub visuals: Vec<crate::visuals::OnObject>,
@@ -1518,7 +1794,7 @@ pub struct Snapshot {
     /// reads a creature's hostility by (`standings`), on a host and a guest
     /// alike. The scripts' state is the save's truth; this is made again
     /// each step.
-    pub standing: crate::module::Adjustments,
+    pub standing: Arc<crate::module::Adjustments>,
     /// TSL's puppets in the party (`script::party::Party::puppet_creatures`:
     /// Bao-Dur's remote), by body: they follow the first seat but are no
     /// party member it lists or leads (`follows`). Made each step from the
@@ -1538,9 +1814,21 @@ pub struct Snapshot {
     /// The share of the normal damage the party and the enemies take, the
     /// session's (`combat::damage::Taken`).
     pub damage_taken: crate::combat::damage::Taken,
+    /// The session's cheat rule, and whether a cheat was ever carried out
+    /// outside an arena level (`world::cheats`).
+    pub cheats: crate::cheats::Cheats,
     pub(crate) shared: SimRng,
     pub(crate) authority: SimRng,
     pub(crate) next_id: u32,
+    /// The next `CellId` to hand out when the party enters an unvisited
+    /// module (Phase 2B.1).
+    pub next_cell: u32,
+    /// The active cell's `all_peers` mod component sections (Phase 2B.3).
+    pub mod_components: Vec<crate::components::ComponentSection>,
+    /// The active cell's `authority_only` mod component sections (Phase 2B.3).
+    /// Saved and replayed on the host; never sent to clients and omitted from
+    /// `Snapshot::hash`.
+    pub authority_components: Vec<crate::components::ComponentSection>,
 }
 
 /// A companion kept for the seat that drove it (I31): its `NPC_*` number
@@ -1554,35 +1842,72 @@ pub struct Kept {
     pub at_ms: u64,
 }
 
-/// BLAKE3 of a snapshot's encoding but the stash's bytes, which the
-/// stash's digest in its tail stands for: equal hashes mean equal states.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SnapshotHash(pub [u8; 32]);
-
-impl SnapshotHash {
-    /// The first 8 bytes in hex, enough to tell runs apart in a report.
-    pub fn short(&self) -> String {
-        self.0[..8]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
-    }
-}
-
-impl fmt::Display for SnapshotHash {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for byte in self.0 {
-            write!(f, "{byte:02x}")?;
-        }
-        Ok(())
-    }
-}
-
 impl Snapshot {
     /// BLAKE3 of the encoding up to the stash's bytes (their digest is in
     /// the tail), so it costs the live state, however many modules are left.
     pub fn hash(&self) -> SnapshotHash {
         SnapshotHash(*blake3::hash(&self.encode_state()).as_bytes())
+    }
+
+    /// BLAKE3 of the first-party state, leaving out the snapshot format
+    /// version and the fields Phase 2B adds so the converted replay check
+    /// can compare a branch against a corpus recorded on its base
+    /// (`docs/EQUIVALENCE.md`).
+    ///
+    /// Fields left out of this hash:
+    /// - Head `VERSION`: format bumps always move the version number (2B.0).
+    /// - Head `next_cell` and `Place::cell` (active and stashed): cell IDs
+    ///   are additive metadata and converted pre-2B snapshots number stashed
+    ///   modules in stored order rather than visit order (2B.1).
+    /// - `Fighter::last_command.extra`: mod input bits (2B.2).
+    /// - `mod_components`, `authority_components`, and stashed mod component
+    ///   sections (2B.3).
+    pub fn first_party_hash(&self) -> SnapshotHash {
+        SnapshotHash(*blake3::hash(&self.encode_first_party_state()).as_bytes())
+    }
+
+    /// The cell ID assigned to `module` (active or stashed), matching names
+    /// case-insensitively.
+    pub fn cell_of(&self, module: &str) -> Option<CellId> {
+        if let Some(place) = &self.place
+            && place.module.eq_ignore_ascii_case(module)
+        {
+            return Some(place.cell);
+        }
+        self.stash
+            .iter()
+            .find(|stashed| stashed.place.module.eq_ignore_ascii_case(module))
+            .map(|stashed| stashed.place.cell)
+    }
+
+    /// The module name that holds `cell` (active or stashed).
+    pub fn module_of(&self, cell: CellId) -> Option<&str> {
+        if let Some(place) = &self.place
+            && place.cell == cell
+        {
+            return Some(place.module.as_str());
+        }
+        self.stash
+            .iter()
+            .find(|stashed| stashed.place.cell == cell)
+            .map(|stashed| stashed.place.module.as_str())
+    }
+
+    /// The screen as a loaded game shows it: a covering fade lifts over
+    /// `LIFT_MS`, as it does when a module has loaded, and no fade in waits
+    /// for a conversation any more. The games keep neither in a save. The
+    /// fade lives in the game's screen, and when a save has loaded, the
+    /// game fades the area in unless a conversation holds the fade.
+    /// `HoldWorldFadeInForDialog`'s hold is the screen's too, so a save
+    /// made on a black screen loads showing the area (issue 645). A fade
+    /// that a script locked (`SetFadeUntilScript`) stays, and a
+    /// conversation under way keeps the fades its lines set.
+    pub fn fade_in_as_loaded(&mut self) {
+        if !self.talk.conversations.is_empty() {
+            return;
+        }
+        self.fade = self.fade.map(|fade| fade.lifted(self.time_ms));
+        self.world_fade_in = WorldFadeIn::Done;
     }
 
     /// Fits a snapshot made with the sets `was` to the sets `now`. A
@@ -1648,6 +1973,30 @@ impl Snapshot {
             self.stash = Stash::new(stashed);
         }
         gone
+    }
+
+    /// Remaps every [`EntityState`] stored in this snapshot
+    /// (live entities, departing entities, and stashed visited modules).
+    /// The callback returns whether the entity was modified.
+    pub(crate) fn remap_entities(&mut self, mut remap: impl FnMut(&mut EntityState) -> bool) {
+        for entity in &mut self.entities {
+            remap(entity);
+        }
+        for going in &mut self.departing {
+            remap(&mut going.entity);
+        }
+        if let Stash::Full(left) = &self.stash {
+            let mut stashed = left.modules.to_vec();
+            let mut changed = false;
+            for entry in &mut stashed {
+                for entity in &mut entry.entities {
+                    changed |= remap(entity);
+                }
+            }
+            if changed {
+                self.stash = Stash::new(stashed);
+            }
+        }
     }
 
     pub fn get(&self, id: SimId) -> Option<&EntityState> {
@@ -1825,6 +2174,49 @@ impl Snapshot {
             || crate::module::relation(standing, from, to) == Relation::Hostile
     }
 
+    /// The mines in this snapshot that a player's shot stops on
+    /// (`traps::shootable`), as floor-snapped `shot_box` bodies without
+    /// `BODY` set so a view's predicted bolt or aim line stops on them as on
+    /// the level rather than foretelling a creature hit.
+    pub fn shootable_mines(
+        &self,
+        level_and_instances: (&crate::Level, &crate::Instances),
+    ) -> Vec<collision::Body> {
+        self.shootable_mines_with_rules(level_and_instances, &rules::DEFAULTS)
+    }
+
+    /// [`shootable_mines`] reading a live [`rules::RuleBook`].
+    pub fn shootable_mines_with_rules(
+        &self,
+        (level, instances): (&crate::Level, &crate::Instances),
+        book: &rules::RuleBook,
+    ) -> Vec<collision::Body> {
+        use crate::module::ObjectKind;
+        use crate::script::{Holder, Hook};
+        let table = level.module().map_or(&[][..], |module| &module.traps[..]);
+        self.entities
+            .iter()
+            .filter(|entity| matches!(entity.kind, Kind::Object(ObjectKind::Trigger, _)))
+            .filter_map(|entity| {
+                let state = entity.object?;
+                let facts = instances.of_entity(entity)?;
+                let found = facts.trap.as_ref()?;
+                let own =
+                    Hook::TrapTriggered.in_scripts(Holder::Object(facts.kind), &facts.scripts);
+                let row = table.get(usize::from(found.row));
+                crate::traps::shootable(state.trap, false, own, row).then_some(())?;
+                let middle = crate::traps::floor_middle(level, &facts.geometry, entity.position);
+                let (min, max) = crate::traps::shot_box_with_rules(middle, book);
+                Some(collision::Body {
+                    entity: entity.id.0,
+                    min,
+                    max,
+                    contents: collision::Contents::BODY,
+                })
+            })
+            .collect()
+    }
+
     /// Why the map page's return to the Ebon Hawk is refused now, as K1's
     /// executable checks it each time the page shows (`Transit::refused`):
     /// the area keeps the party from leaving (`barred`: its transit
@@ -1904,21 +2296,26 @@ impl Snapshot {
     /// none while one seat alone plays a body (one player plays as before:
     /// the sim's `together`), watching, or in a party conversation it is not
     /// the listener of (only its listener leaves one); else whether it is
-    /// unlocked. The host's own character stands for its seat too while a
-    /// companion it leads acts for it (an accepted request's listener).
+    /// unlocked, or it joined a player's own (issue 636: a joined player
+    /// steps out of a locked one too). The host's own character stands for
+    /// its seat too while a companion it leads acts for it (an accepted
+    /// request's listener).
     pub fn may_leave(&self, seat: Seat, talk: &Conversation) -> Option<bool> {
         let own = (seat == crate::world::LEADER_SEAT)
             .then(|| self.own(seat))
             .flatten();
-        let stands = [self.body(seat), own].into_iter().flatten().any(|body| {
-            let body = ObjectId(body.id.0);
-            if talk.party {
-                talk.listener == body
-            } else {
-                talk.holds(body)
-            }
+        let bodies = || {
+            [self.body(seat), own]
+                .into_iter()
+                .flatten()
+                .map(|body| ObjectId(body.id.0))
+        };
+        let stands = bodies().any(|body| match talk.party {
+            true => talk.listener == body,
+            false => talk.holds(body),
         });
-        (self.together() && stands).then_some(!talk.locked)
+        let joined = !talk.party && bodies().any(|body| talk.joined.contains(&body));
+        (self.together() && stands).then_some(!talk.locked || joined)
     }
 
     /// More than one seat plays a body, as the sim's `View::together` has
@@ -2078,6 +2475,14 @@ impl Snapshot {
         u8::try_from(avatars).unwrap_or(u8::MAX)
     }
 
+    /// Whether the party has been in `module`. That is true when it is in
+    /// the module now, and when it left the module and the stash keeps it.
+    pub fn visited(&self, module: &str) -> bool {
+        let named = |place: &Place| place.module.eq_ignore_ascii_case(module);
+        self.place.as_ref().is_some_and(named)
+            || self.stash.iter().any(|stashed| named(&stashed.place))
+    }
+
     /// The seats the session holds (`seats_held`): how many the server
     /// admits and an install makes room for.
     pub fn seats(&self) -> u8 {
@@ -2150,19 +2555,34 @@ impl Snapshot {
         census
     }
 
-    /// The whole state: what `hash` covers, then the stash's bytes.
+    /// The whole state: what `hash` covers, then the host-only component
+    /// sections and the stash's bytes.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = self.encode_state();
+        let mut authority = Writer::default();
+        crate::components::encode_sections(&self.authority_components, &mut authority);
+        out.extend_from_slice(&authority.0);
         out.extend_from_slice(self.stash.bytes());
         out
     }
 
-    /// The encoding up to the stash's bytes.
+    /// The encoding up to the authority-only component sections and the stash's bytes.
     fn encode_state(&self) -> Vec<u8> {
         let mut out = Writer::default();
         self.encode_head(&mut out);
         encode_entities(&self.entities, &mut out);
         self.encode_tail(&mut out);
+        crate::components::encode_sections(&self.mod_components, &mut out);
+        out.0
+    }
+
+    /// The encoding up to the stash's bytes for `first_party_hash`: omits the
+    /// head version and every field listed on `Snapshot::first_party_hash`.
+    fn encode_first_party_state(&self) -> Vec<u8> {
+        let mut out = Writer::default();
+        self.encode_head_first_party(&mut out);
+        encode_entities_first_party(&self.entities, &mut out);
+        self.encode_tail_first_party(&mut out);
         out.0
     }
 
@@ -2172,45 +2592,81 @@ impl Snapshot {
         let mut head = Writer::default();
         self.encode_head(&mut head);
         let mut tail = Writer::default();
-        self.encode_tail(&mut tail);
+        self.encode_tail_hot(&mut tail);
         Parts {
             head: head.0,
-            entities: self
-                .entities
-                .iter()
-                .map(|entity| (entity.id, Snapshot::record(entity)))
-                .collect(),
+            entities: self.entities.iter().map(Snapshot::record_parts).collect(),
             tail: tail.0,
+            tail_cold: self.encode_tail_cold_parts(),
+            mod_components: crate::components::encode_sections_arc(&self.mod_components),
+            authority_components: crate::components::encode_sections_arc(
+                &self.authority_components,
+            ),
             stash: self.stash.clone(),
         }
     }
 
-    /// One entity's record, as `split` cuts it.
+    /// One entity's whole record (`hot` then `cold`).
     pub fn record(entity: &EntityState) -> Vec<u8> {
         let mut record = Writer::default();
         encode_entity(entity, &mut record);
         record.0
     }
 
+    /// One entity's record split into per-tick hot bytes and memoized cold sheet bytes.
+    pub fn record_parts(entity: &EntityState) -> EntityPart {
+        let mut hot = Writer::default();
+        encode_entity_hot(entity, &mut hot);
+        let cold = match &entity.sheet {
+            None => absent_cold_byte(),
+            Some(sheet) => intern_sheet_bytes(sheet),
+        };
+        EntityPart {
+            id: entity.id,
+            hot: Arc::from(hot.0),
+            cold,
+        }
+    }
+
     /// The snapshot `parts` cut from: their bytes joined and decoded, so a
     /// snapshot built from parts passes every check a decoded one does. The
     /// stash is the parts' own, shared, not decoded again.
     pub fn join(parts: &Parts) -> Result<Snapshot, DecodeError> {
-        Snapshot::read(&parts.state(), Some(&parts.stash), VERSION, &mut {
-            Versions::THIS_BUILD
-        })
+        Snapshot::read(
+            &parts.state(),
+            Some(&parts.stash),
+            Some(&parts.authority_components),
+            VERSION,
+            &mut { Versions::THIS_BUILD },
+        )
     }
 
     fn encode_head(&self, out: &mut Writer) {
         out.bytes(MAGIC);
         out.u32(VERSION);
+        self.encode_head_body(false, out);
+    }
+
+    fn encode_head_first_party(&self, out: &mut Writer) {
+        out.bytes(MAGIC);
+        self.encode_head_body(true, out);
+    }
+
+    fn encode_head_body(&self, first_party: bool, out: &mut Writer) {
         out.u64(self.tick);
         out.u64(self.time_ms);
         self.shared.encode(out);
         self.authority.encode(out);
         out.u32(self.next_id);
+        if !first_party {
+            out.u32(self.next_cell);
+        }
         out.u8(self.seats_held);
-        encode_place(self.place.as_ref(), out);
+        if first_party {
+            encode_place_first_party(self.place.as_ref(), out);
+        } else {
+            encode_place(self.place.as_ref(), out);
+        }
         self.area_sound.encode(out);
         write_fixed(out, self.fade.as_ref(), &Fade::BLANK, Fade::encode);
         out.u8(self.world_fade_in as u8);
@@ -2220,6 +2676,24 @@ impl Snapshot {
     }
 
     fn encode_tail(&self, out: &mut Writer) {
+        self.encode_tail_hot(out);
+        for cold in self.encode_tail_cold_parts() {
+            out.bytes(&cold);
+        }
+    }
+
+    fn encode_tail_first_party(&self, out: &mut Writer) {
+        self.encode_tail_hot_inner(&self.stash.first_party_digest(), true, out);
+        for cold in self.encode_tail_cold_parts() {
+            out.bytes(&cold);
+        }
+    }
+
+    fn encode_tail_hot(&self, out: &mut Writer) {
+        self.encode_tail_hot_inner(&self.stash.digest(), false, out);
+    }
+
+    fn encode_tail_hot_inner(&self, stash_digest: &[u8; 32], first_party: bool, out: &mut Writer) {
         match &self.transition {
             Some(transition) => {
                 out.u8(1);
@@ -2230,12 +2704,8 @@ impl Snapshot {
             }
             None => out.u8(0),
         }
-        out.bytes(&self.stash.digest());
+        out.bytes(stash_digest);
         self.talk.encode(out);
-        encode_spawned(&self.spawned, out);
-        self.goods.encode(out);
-        self.progress.encode(out);
-        crate::persona::encode(&self.personas, out);
         write_fixed(out, self.lost.as_ref(), &0, |ms, out| out.u64(*ms));
         out.u8(u8::from(self.in_combat));
         match self.paused_by {
@@ -2270,23 +2740,19 @@ impl Snapshot {
             None => out.u8(0),
         }
         crate::pazaak::encode_tables(&self.pazaak, out);
-        crate::fog::encode(&self.explored, out);
         crate::visuals::encode(&self.visuals, out);
         out.u32(u32::try_from(self.departing.len()).expect("fewer than 2^32 departing"));
         for going in &self.departing {
-            encode_entity(&going.entity, out);
+            if first_party {
+                encode_entity_first_party(&going.entity, out);
+            } else {
+                encode_entity(&going.entity, out);
+            }
             out.u32(going.left_ms);
             out.u32(going.fade_ms);
         }
         self.screens.encode(out);
         crate::remote::encode(&self.remotes, out);
-        crate::reconcile::encode(self.roster.as_deref(), out);
-        out.u32(u32::try_from(self.standing.len()).expect("fewer than 2^32 standings"));
-        for (&(a, b), &by) in &self.standing {
-            out.u8(a);
-            out.u8(b);
-            out.u16(by as u16);
-        }
         out.u8(u8::try_from(self.puppets.len()).expect("fewer than 256 puppets"));
         for puppet in &self.puppets {
             out.u32(puppet.0);
@@ -2299,10 +2765,33 @@ impl Snapshot {
         }
         out.u16(self.damage_taken.party());
         out.u16(self.damage_taken.enemies());
+        self.cheats.encode(out);
+    }
+
+    fn encode_tail_cold_parts(&self) -> [Arc<[u8]>; 7] {
+        [
+            memo_spawned(&self.spawned),
+            memo_goods(&self.goods),
+            memo_progress(&self.progress),
+            memo_personas(&self.personas),
+            memo_explored(&self.explored),
+            match &self.roster {
+                Some(roster) => memo_roster(roster),
+                None => absent_cold_byte(),
+            },
+            memo_standing(&self.standing),
+        ]
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
-        Snapshot::read(bytes, None, VERSION, &mut { Versions::THIS_BUILD })
+        Snapshot::read(bytes, None, None, VERSION, &mut { Versions::THIS_BUILD })
+    }
+
+    /// Decodes a snapshot of any version from `OLDEST` to `VERSION`, for the
+    /// converted replay check (`Recording::decode_converting` and
+    /// `kjk sim replay --converted`).
+    pub fn decode_any(bytes: &[u8]) -> Result<Self, DecodeError> {
+        Snapshot::read(bytes, None, None, OLDEST, &mut { Versions::THIS_BUILD })
     }
 
     /// Decodes a save's snapshot, which may be of any version from
@@ -2311,17 +2800,18 @@ impl Snapshot {
         bytes: &[u8],
         versions: &mut Versions,
     ) -> Result<Self, DecodeError> {
-        Snapshot::read(bytes, None, OLDEST, versions)
+        Snapshot::read(bytes, None, None, OLDEST, versions)
     }
 
     /// Decodes `bytes`, of a version from `oldest` on, the other stored
     /// formats in it of `versions` (its own then set in them): a whole
-    /// encoding, or with `stash` given, the encoding up to the stash's
-    /// bytes (`Parts::state`), whose digest must be the one the tail
-    /// carries.
+    /// encoding, or with `stash` given, the encoding up to the authority
+    /// component sections and the stash's bytes (`Parts::state`), whose digest
+    /// must be the one the tail carries.
     fn read(
         bytes: &[u8],
         stash: Option<&Stash>,
+        authority_override: Option<&[u8]>,
         oldest: u32,
         versions: &mut Versions,
     ) -> Result<Self, DecodeError> {
@@ -2333,162 +2823,220 @@ impl Snapshot {
         let shared = SimRng::decode(&mut input)?;
         let authority = SimRng::decode(&mut input)?;
         let next_id = input.u32()?;
+        let has_cells = input.since(crate::since::snapshot::FEAT_MODDING_PHASE_2B);
+        let mut next_cell = if has_cells { input.u32()? } else { 0 };
         let at = input.at();
         let seats_held = input.u8()?;
         if seats_held > crate::MAX_SEATS {
             return Err(input.invalid("seats held", at));
         }
-        let place = decode_place(&mut input)?;
+        let mut place = decode_place(&mut input)?;
         let area_sound = AreaSound::decode(&mut input)?;
         let fade = read_fixed(&mut input, &Fade::BLANK, Fade::decode, "fade flag")?;
         let world_fade_in = WorldFadeIn::decode(&mut input)?;
         let video_effect = read_fixed(&mut input, &0, |input| input.u16(), "video effect flag")?;
         let entities = decode_entities(&mut input, next_id)?;
-        let at = input.at();
-        let transition = match input.u8()? {
-            0 => None,
-            1 => Some(Transition {
-                seat: Seat(input.u8()?),
-                via: SimId(input.u32()?),
-                module: input.string()?,
-                tag: input.string()?,
-            }),
-            _ => return Err(input.invalid("transition flag", at)),
-        };
+        let current = input.since(crate::since::snapshot::FEAT_COOP_NET_OVERHAUL);
+        let transition = decode_transition(&mut input)?;
         let digest_at = input.at();
         let digest: [u8; 32] = input.array()?;
         let talk = Told::decode(&mut input)?;
-        let spawned = Arc::new(decode_spawned(&mut input)?);
-        let goods = Goods::decode(&mut input)?;
-        let progress = Progress::decode(&mut input)?;
-        let personas = crate::persona::decode(&mut input)?;
-        let lost = read_fixed(&mut input, &0, |input| input.u64(), "lost flag")?;
-        let at = input.at();
-        let in_combat = match input.u8()? {
-            0 => false,
-            1 => true,
-            _ => return Err(input.invalid("in combat flag", at)),
+        let (
+            spawned,
+            goods,
+            progress,
+            personas,
+            lost,
+            in_combat,
+            paused_by,
+            ready,
+            kept,
+            leading,
+            solo,
+            minigame,
+            pazaak,
+            explored,
+            visuals,
+            departing,
+            screens,
+            remotes,
+            roster,
+            standing,
+            puppets,
+            saber_rules,
+            targeted_blocks,
+            waiting,
+            damage_taken,
+            cheats,
+        ) = if current {
+            let lost = read_fixed(&mut input, &0, |input| input.u64(), "lost flag")?;
+            let in_combat = decode_bool(&mut input, "in combat flag")?;
+            let paused_by = decode_paused_by(&mut input)?;
+            let ready = decode_ready(&mut input)?;
+            let kept = decode_kept(&mut input)?;
+            let leading = read_fixed(
+                &mut input,
+                &SimId(0),
+                |input| Ok(SimId(input.u32()?)),
+                "leading flag",
+            )?;
+            let solo = decode_bool(&mut input, "solo flag")?;
+            let minigame = decode_minigame(&mut input)?;
+            let pazaak = crate::pazaak::decode_tables(&mut input)?;
+            let visuals = crate::visuals::decode(&mut input)?;
+            let departing = decode_departing(&mut input, next_id)?;
+            let screens = Screens::decode(&mut input)?;
+            let remotes = crate::remote::decode(&mut input)?;
+            let puppets = decode_sim_id_list_u8(&mut input)?;
+            let saber_rules = crate::combat::saber::SaberRules::decode(&mut input)?;
+            let targeted_blocks = decode_targeted(&mut input)?;
+            let waiting = decode_sim_id_list_u8(&mut input)?;
+            let damage_taken = crate::combat::damage::Taken::new(input.u16()?, input.u16()?);
+            // Older snapshots carried none: the rule is Off until the host's
+            // game sends it, and no cheat was used.
+            let cheats = if input.since(crate::since::snapshot::CONSOLE) {
+                crate::cheats::Cheats::decode(&mut input)?
+            } else {
+                Default::default()
+            };
+            let spawned = Arc::new(decode_spawned(&mut input)?);
+            let goods = Arc::new(Goods::decode(&mut input)?);
+            let progress = Arc::new(Progress::decode(&mut input)?);
+            let personas = Arc::new(crate::persona::decode(&mut input)?);
+            let explored = Arc::new(crate::fog::decode(&mut input)?);
+            let roster = crate::reconcile::decode(&mut input)?.map(Arc::new);
+            let standing = Arc::new(decode_standing(&mut input, true)?);
+            (
+                spawned,
+                goods,
+                progress,
+                personas,
+                lost,
+                in_combat,
+                paused_by,
+                ready,
+                kept,
+                leading,
+                solo,
+                minigame,
+                pazaak,
+                explored,
+                visuals,
+                departing,
+                screens,
+                remotes,
+                roster,
+                standing,
+                puppets,
+                saber_rules,
+                targeted_blocks,
+                waiting,
+                damage_taken,
+                cheats,
+            )
+        } else {
+            let spawned = Arc::new(decode_spawned(&mut input)?);
+            let goods = Arc::new(Goods::decode(&mut input)?);
+            let progress = Arc::new(Progress::decode(&mut input)?);
+            let personas = Arc::new(crate::persona::decode(&mut input)?);
+            let lost = read_fixed(&mut input, &0, |input| input.u64(), "lost flag")?;
+            let in_combat = decode_bool(&mut input, "in combat flag")?;
+            let paused_by = decode_paused_by(&mut input)?;
+            let ready = decode_ready(&mut input)?;
+            let kept = decode_kept(&mut input)?;
+            let leading = read_fixed(
+                &mut input,
+                &SimId(0),
+                |input| Ok(SimId(input.u32()?)),
+                "leading flag",
+            )?;
+            let solo = if input.since(crate::since::snapshot::CLAUDE_BR_TSL_STORY) {
+                decode_bool(&mut input, "solo flag")?
+            } else {
+                false
+            };
+            let minigame = decode_minigame(&mut input)?;
+            let pazaak = crate::pazaak::decode_tables(&mut input)?;
+            let explored = Arc::new(crate::fog::decode(&mut input)?);
+            let visuals = crate::visuals::decode(&mut input)?;
+            let departing = decode_departing(&mut input, next_id)?;
+            let screens = Screens::decode(&mut input)?;
+            let remotes = if input.since(crate::since::snapshot::REMOTE_DROID) {
+                crate::remote::decode(&mut input)?
+            } else {
+                Vec::new()
+            };
+            let roster = if input.since(crate::since::snapshot::CLAUDE_SAVE_RECONCILE) {
+                crate::reconcile::decode(&mut input)?.map(Arc::new)
+            } else {
+                None
+            };
+            let standing = {
+                let present = input.since(crate::since::snapshot::TUSKEN_STANDING);
+                Arc::new(decode_standing(&mut input, present)?)
+            };
+            let puppets = if input.since(crate::since::snapshot::BR9_PARTY) {
+                decode_sim_id_list_u8(&mut input)?
+            } else {
+                Vec::new()
+            };
+            let saber_rules = if input.since(crate::since::snapshot::SABER_MODES) {
+                crate::combat::saber::SaberRules::decode(&mut input)?
+            } else {
+                crate::combat::saber::SaberRules::Ja
+            };
+            let targeted_blocks = decode_targeted(&mut input)?;
+            let waiting = if input.since(crate::since::snapshot::FIX_BUG_REPORTS_2026_11_17) {
+                decode_sim_id_list_u8(&mut input)?
+            } else {
+                Vec::new()
+            };
+            let damage_taken = if input.since(crate::since::snapshot::FEAT_DAMAGE_MULTIPLIERS) {
+                crate::combat::damage::Taken::new(input.u16()?, input.u16()?)
+            } else {
+                Default::default()
+            };
+            let cheats = Default::default();
+            (
+                spawned,
+                goods,
+                progress,
+                personas,
+                lost,
+                in_combat,
+                paused_by,
+                ready,
+                kept,
+                leading,
+                solo,
+                minigame,
+                pazaak,
+                explored,
+                visuals,
+                departing,
+                screens,
+                remotes,
+                roster,
+                standing,
+                puppets,
+                saber_rules,
+                targeted_blocks,
+                waiting,
+                damage_taken,
+                cheats,
+            )
         };
-        let at = input.at();
-        let paused_by = match input.u8()? {
-            0 => None,
-            1 => Some(Seat(input.u8()?)),
-            _ => return Err(input.invalid("break flag", at)),
-        };
-        let at = input.at();
-        let ready = match input.u8()? {
-            0 => None,
-            1 => Some(ReadyCheck::decode(&mut input)?),
-            _ => return Err(input.invalid("ready check flag", at)),
-        };
-        // By seat, one each, below `MAX_SEATS`: one state, one encoding.
-        let mut kept: Vec<Kept> = Vec::new();
-        for _ in 0..input.u8()? {
-            let at = input.at();
-            let seat = Seat(input.u8()?);
-            if seat.0 >= crate::MAX_SEATS || kept.last().is_some_and(|last| last.seat >= seat) {
-                return Err(input.invalid("kept seat", at));
-            }
-            kept.push(Kept {
-                seat,
-                npc: input.u8()?,
-                at_ms: input.u64()?,
-            });
-        }
-        let leading = read_fixed(
-            &mut input,
-            &SimId(0),
-            |input| Ok(SimId(input.u32()?)),
-            "leading flag",
-        )?;
-        let at = input.at();
-        let solo = match input.since(crate::since::snapshot::CLAUDE_BR_TSL_STORY) {
-            false => false,
-            true => match input.u8()? {
-                0 => false,
-                1 => true,
-                _ => return Err(input.invalid("solo flag", at)),
-            },
-        };
-        let at = input.at();
-        let minigame = match input.u8()? {
-            0 => None,
-            1 => Some(crate::minigame::Course::decode(&mut input)?),
-            _ => return Err(input.invalid("minigame flag", at)),
-        };
-        let pazaak = crate::pazaak::decode_tables(&mut input)?;
-        let explored = crate::fog::decode(&mut input)?;
-        let visuals = crate::visuals::decode(&mut input)?;
-        let mut departing: Vec<Departing> = Vec::new();
-        for _ in 0..input.u32()? {
-            let at = input.at();
-            let entity = decode_entity(&mut input, departing.last().map(|d| &d.entity), next_id)?;
-            let (left_ms, fade_ms) = (input.u32()?, input.u32()?);
-            if left_ms == 0 || entity.life_ms.is_some() {
-                return Err(input.invalid("departing", at));
-            }
-            departing.push(Departing {
-                entity,
-                left_ms,
-                fade_ms,
-            });
-        }
-        let screens = Screens::decode(&mut input)?;
-        let remotes = if input.since(crate::since::snapshot::REMOTE_DROID) {
-            crate::remote::decode(&mut input)?
+        let mod_components = if has_cells {
+            crate::components::decode_sections(&mut input)?
         } else {
             Vec::new()
         };
-        let roster = if input.since(crate::since::snapshot::CLAUDE_SAVE_RECONCILE) {
-            crate::reconcile::decode(&mut input)?
-        } else {
-            None
+        let authority_components = match authority_override {
+            Some(bytes) => crate::components::decode_sections_blob(bytes)?,
+            None if has_cells => crate::components::decode_sections(&mut input)?,
+            None => Vec::new(),
         };
-        // Older snapshots carried none: the next step makes it again from
-        // the scripts' state.
-        let mut standing = crate::module::Adjustments::new();
-        if input.since(crate::since::snapshot::TUSKEN_STANDING) {
-            for _ in 0..input.u32()? {
-                let at = input.at();
-                let (a, b, by) = (input.u8()?, input.u8()?, input.u16()? as i16);
-                if standing
-                    .last_key_value()
-                    .is_some_and(|(last, _)| *last >= (a, b))
-                {
-                    return Err(input.invalid("standing order", at));
-                }
-                standing.insert((a, b), by);
-            }
-        }
-        // Older snapshots carried none: the next step makes them again from
-        // the scripts' party table.
-        let mut puppets: Vec<SimId> = Vec::new();
-        if input.since(crate::since::snapshot::BR9_PARTY) {
-            for _ in 0..input.u8()? {
-                puppets.push(SimId(input.u32()?));
-            }
-        }
-        let saber_rules = if input.since(crate::since::snapshot::SABER_MODES) {
-            crate::combat::saber::SaberRules::decode(&mut input)?
-        } else {
-            crate::combat::saber::SaberRules::Ja
-        };
-        let targeted_blocks = decode_targeted(&mut input)?;
-        // Older snapshots carried none: the next step makes them again from
-        // the scripts' party table.
-        let mut waiting: Vec<SimId> = Vec::new();
-        if input.since(crate::since::snapshot::FIX_BUG_REPORTS_2026_11_17) {
-            for _ in 0..input.u8()? {
-                waiting.push(SimId(input.u32()?));
-            }
-        }
-        // Older snapshots carried none: both sides take the normal damage.
-        let damage_taken = if input.since(crate::since::snapshot::FEAT_DAMAGE_MULTIPLIERS) {
-            crate::combat::damage::Taken::new(input.u16()?, input.u16()?)
-        } else {
-            Default::default()
-        };
-        let stash = match stash {
+        let mut stash = match stash {
             Some(stash) => stash.clone(),
             None => Stash::read(&mut input)?,
         };
@@ -2497,8 +3045,22 @@ impl Snapshot {
         if stash.digest() != digest && version == VERSION {
             return Err(input.invalid("stash digest", digest_at));
         }
-        if stash.0.ids_end > next_id {
+        if stash.ids_end() > next_id {
             return Err(input.invalid("stashed entity id", digest_at));
+        }
+        if !has_cells {
+            let mut modules = stash.to_vec();
+            for (index, stashed) in modules.iter_mut().enumerate() {
+                stashed.place.cell = CellId(index as u32);
+            }
+            next_cell = modules.len() as u32;
+            if let Some(active) = place.as_mut() {
+                active.cell = CellId(next_cell);
+                next_cell += 1;
+            }
+            if !modules.is_empty() {
+                stash = Stash::new(modules);
+            }
         }
         input.finish()?;
         Ok(Snapshot {
@@ -2538,9 +3100,13 @@ impl Snapshot {
             targeted_blocks,
             waiting,
             damage_taken,
+            cheats,
             shared,
             authority,
             next_id,
+            next_cell,
+            mod_components,
+            authority_components,
             seats_held,
         })
     }
@@ -2583,6 +3149,14 @@ pub struct Progress {
     /// The feedback floating over objects (`DisplayFeedBackText`) in the
     /// last `Feedback::SHOWN_MS`, oldest first.
     pub feedback: Vec<Feedback>,
+    /// Live companion party numbers (`NPC_*`) by creature id
+    /// (`State::party.available`), so the character and level-up screens know
+    /// which companion column applies without tag matching.
+    pub companions: std::collections::BTreeMap<u32, u8>,
+    /// Whether the first seat is switched to an unjoined object-added NPC
+    /// (`State::is_object_switch`, e.g. TSL's B-4D4 or Remote, excluding
+    /// template switches such as T3-M4 in TSL's prologue).
+    pub unjoined_switch: bool,
 }
 
 /// A line of feedback floating over an object (`DisplayFeedBackText`: a
@@ -2850,6 +3424,12 @@ impl Progress {
             out.u32(feedback.strref);
             out.u64(feedback.at_ms);
         }
+        out.u32(self.companions.len() as u32);
+        for (id, npc) in &self.companions {
+            out.u32(*id);
+            out.u8(*npc);
+        }
+        out.u8(u8::from(self.unjoined_switch));
     }
 
     fn decode(input: &mut Reader) -> Result<Progress, DecodeError> {
@@ -2906,6 +3486,23 @@ impl Progress {
                 })
             })
             .collect::<Result<_, DecodeError>>()?;
+        let mut companions = std::collections::BTreeMap::new();
+        if input.since(crate::since::snapshot::FEAT_MISSING_FEATS) {
+            for _ in 0..input.u32()? {
+                let at = input.at();
+                let id = input.u32()?;
+                if companions
+                    .last_key_value()
+                    .is_some_and(|(last, _)| *last >= id)
+                {
+                    return Err(input.invalid("companion id", at));
+                }
+                companions.insert(id, input.u8()?);
+            }
+        }
+        let unjoined_switch = input
+            .since(crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05)
+            && input.u8()? != 0;
         Ok(Progress {
             journal,
             xp,
@@ -2914,61 +3511,357 @@ impl Progress {
             kills,
             statuses,
             feedback,
+            companions,
+            unjoined_switch,
         })
     }
 }
 
-/// A snapshot's encoding in four cuts: the head (signature, tick, time,
-/// random streams, next id, module), each live entity's record by id (in
-/// id order), the tail (the transition asked for, the modules left's
-/// digest, what the party shares), and the modules left, shared with the
-/// snapshot (`Stash`). Every record of a kind has one length, so two
-/// snapshots' records line up byte for byte: what the network's deltas XOR.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// One entity's split network record: per-tick hot state + `Arc`-memoized cold sheet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntityPart {
+    pub id: SimId,
+    pub hot: Arc<[u8]>,
+    pub cold: Arc<[u8]>,
+}
+
+/// A snapshot's encoding split for delta compression (`head`, entity hot/cold parts,
+/// `tail`, `tail_cold` [spawned, goods, progress, personas, explored, roster, standing],
+/// `mod_components`, `authority_components`, and `stash`). Concatenated in canonical
+/// order, `state()` matches `Snapshot::encode_state()` byte for byte so `Parts::hash()`
+/// equals `Snapshot::hash()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parts {
     pub head: Vec<u8>,
-    pub entities: Vec<(SimId, Vec<u8>)>,
+    pub entities: Vec<EntityPart>,
     pub tail: Vec<u8>,
+    pub tail_cold: [Arc<[u8]>; 7],
+    /// The active cell's `all_peers` mod component sections (Phase 2B.3).
+    pub mod_components: Arc<[u8]>,
+    /// The active cell's `authority_only` mod component sections (Phase 2B.3).
+    /// Saved and replayed on the host; never sent to clients and omitted from `Parts::hash`.
+    pub authority_components: Arc<[u8]>,
     pub stash: Stash,
+}
+
+impl Default for Parts {
+    fn default() -> Self {
+        Parts {
+            head: Vec::new(),
+            entities: Vec::new(),
+            tail: Vec::new(),
+            tail_cold: std::array::from_fn(|_| empty_bytes()),
+            mod_components: crate::components::empty_sections_bytes(),
+            authority_components: crate::components::empty_sections_bytes(),
+            stash: Stash::default(),
+        }
+    }
 }
 
 impl Parts {
     /// The whole encoding (`Snapshot::encode`'s bytes).
     pub fn bytes(&self) -> Vec<u8> {
         let mut out = self.state();
+        out.extend_from_slice(&self.authority_components);
         out.extend_from_slice(self.stash.bytes());
         out
     }
 
-    /// The snapshot's hash (`Snapshot::hash`): of the head, the records
-    /// and the tail, not the stash's bytes.
+    /// The snapshot's hash (`Snapshot::hash`): of the head, the records,
+    /// the tail (hot + cold), and `mod_components`, not `authority_components`
+    /// or the stash's bytes.
     pub fn hash(&self) -> SnapshotHash {
         let mut hasher = blake3::Hasher::new();
         hasher.update(&self.head);
         hasher.update(&self.count().to_le_bytes());
-        for (_, record) in &self.entities {
-            hasher.update(record);
+        for entity in &self.entities {
+            hasher.update(&entity.hot);
+            hasher.update(&entity.cold);
         }
         hasher.update(&self.tail);
+        for cold in &self.tail_cold {
+            hasher.update(cold);
+        }
+        hasher.update(&self.mod_components);
         SnapshotHash(*hasher.finalize().as_bytes())
     }
 
-    /// The encoding up to the stash's bytes.
+    /// The encoding up to `authority_components` and the stash's bytes.
     fn state(&self) -> Vec<u8> {
-        let records: usize = self.entities.iter().map(|(_, record)| record.len()).sum();
-        let mut out = Vec::with_capacity(self.head.len() + 4 + records + self.tail.len());
+        let records: usize = self
+            .entities
+            .iter()
+            .map(|entity| entity.hot.len() + entity.cold.len())
+            .sum();
+        let cold: usize = self.tail_cold.iter().map(|blob| blob.len()).sum();
+        let mut out = Vec::with_capacity(
+            self.head.len() + 4 + records + self.tail.len() + cold + self.mod_components.len(),
+        );
         out.extend_from_slice(&self.head);
         out.extend_from_slice(&self.count().to_le_bytes());
-        for (_, record) in &self.entities {
-            out.extend_from_slice(record);
+        for entity in &self.entities {
+            out.extend_from_slice(&entity.hot);
+            out.extend_from_slice(&entity.cold);
         }
         out.extend_from_slice(&self.tail);
+        for blob in &self.tail_cold {
+            out.extend_from_slice(blob);
+        }
+        out.extend_from_slice(&self.mod_components);
         out
     }
 
     fn count(&self) -> u32 {
         u32::try_from(self.entities.len()).expect("fewer than 2^32 entities")
     }
+}
+
+fn empty_bytes() -> Arc<[u8]> {
+    static EMPTY: OnceLock<Arc<[u8]>> = OnceLock::new();
+    EMPTY.get_or_init(|| Arc::from(&[][..])).clone()
+}
+
+fn absent_cold_byte() -> Arc<[u8]> {
+    static ZERO: OnceLock<Arc<[u8]>> = OnceLock::new();
+    ZERO.get_or_init(|| Arc::from(&[0u8][..])).clone()
+}
+
+fn encode_standing(standing: &crate::module::Adjustments, out: &mut Writer) {
+    out.u32(u32::try_from(standing.len()).expect("fewer than 2^32 standings"));
+    for (&(a, b), &by) in standing {
+        out.u8(a);
+        out.u8(b);
+        out.u16(by as u16);
+    }
+}
+
+fn decode_standing(
+    input: &mut Reader,
+    present: bool,
+) -> Result<crate::module::Adjustments, DecodeError> {
+    let mut standing = crate::module::Adjustments::new();
+    if !present {
+        return Ok(standing);
+    }
+    for _ in 0..input.u32()? {
+        let at = input.at();
+        let (a, b, by) = (input.u8()?, input.u8()?, input.u16()? as i16);
+        if standing
+            .last_key_value()
+            .is_some_and(|(last, _)| *last >= (a, b))
+        {
+            return Err(input.invalid("standing order", at));
+        }
+        standing.insert((a, b), by);
+    }
+    Ok(standing)
+}
+
+fn decode_bool(input: &mut Reader, what: &'static str) -> Result<bool, DecodeError> {
+    let at = input.at();
+    match input.u8()? {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(input.invalid(what, at)),
+    }
+}
+
+fn decode_transition(input: &mut Reader) -> Result<Option<Transition>, DecodeError> {
+    let at = input.at();
+    match input.u8()? {
+        0 => Ok(None),
+        1 => Ok(Some(Transition {
+            seat: Seat(input.u8()?),
+            via: SimId(input.u32()?),
+            module: input.string()?,
+            tag: input.string()?,
+        })),
+        _ => Err(input.invalid("transition flag", at)),
+    }
+}
+
+fn decode_paused_by(input: &mut Reader) -> Result<Option<Seat>, DecodeError> {
+    let at = input.at();
+    match input.u8()? {
+        0 => Ok(None),
+        1 => Ok(Some(Seat(input.u8()?))),
+        _ => Err(input.invalid("break flag", at)),
+    }
+}
+
+fn decode_ready(input: &mut Reader) -> Result<Option<ReadyCheck>, DecodeError> {
+    let at = input.at();
+    match input.u8()? {
+        0 => Ok(None),
+        1 => Ok(Some(ReadyCheck::decode(input)?)),
+        _ => Err(input.invalid("ready check flag", at)),
+    }
+}
+
+fn decode_kept(input: &mut Reader) -> Result<Vec<Kept>, DecodeError> {
+    let mut kept: Vec<Kept> = Vec::new();
+    for _ in 0..input.u8()? {
+        let at = input.at();
+        let seat = Seat(input.u8()?);
+        if seat.0 >= crate::MAX_SEATS || kept.last().is_some_and(|last| last.seat >= seat) {
+            return Err(input.invalid("kept seat", at));
+        }
+        kept.push(Kept {
+            seat,
+            npc: input.u8()?,
+            at_ms: input.u64()?,
+        });
+    }
+    Ok(kept)
+}
+
+fn decode_minigame(input: &mut Reader) -> Result<Option<crate::minigame::Course>, DecodeError> {
+    let at = input.at();
+    match input.u8()? {
+        0 => Ok(None),
+        1 => Ok(Some(crate::minigame::Course::decode(input)?)),
+        _ => Err(input.invalid("minigame flag", at)),
+    }
+}
+
+fn decode_departing(input: &mut Reader, next_id: u32) -> Result<Vec<Departing>, DecodeError> {
+    let mut departing: Vec<Departing> = Vec::new();
+    for _ in 0..input.u32()? {
+        let at = input.at();
+        let entity = decode_entity(input, departing.last().map(|d| &d.entity), next_id)?;
+        let (left_ms, fade_ms) = (input.u32()?, input.u32()?);
+        if left_ms == 0 || entity.life_ms.is_some() {
+            return Err(input.invalid("departing", at));
+        }
+        departing.push(Departing {
+            entity,
+            left_ms,
+            fade_ms,
+        });
+    }
+    Ok(departing)
+}
+
+fn decode_sim_id_list_u8(input: &mut Reader) -> Result<Vec<SimId>, DecodeError> {
+    let count = usize::from(input.u8()?);
+    let mut ids = Vec::with_capacity(count);
+    for _ in 0..count {
+        ids.push(SimId(input.u32()?));
+    }
+    Ok(ids)
+}
+
+type MemoCache<T> = RefCell<[Option<(Weak<T>, Arc<[u8]>)>; 2]>;
+type SheetTable = RefCell<Vec<Option<(u64, Weak<[u8]>)>>>;
+
+fn memo_arc<T>(
+    cache: &MemoCache<T>,
+    value: &Arc<T>,
+    encode: impl FnOnce(&T, &mut Writer),
+) -> Arc<[u8]> {
+    let mut cache = cache.borrow_mut();
+    for slot in 0..2 {
+        if let Some((weak, bytes)) = &cache[slot]
+            && weak
+                .upgrade()
+                .is_some_and(|alive| Arc::ptr_eq(&alive, value))
+        {
+            return bytes.clone();
+        }
+    }
+    let mut writer = Writer::default();
+    encode(value, &mut writer);
+    let bytes: Arc<[u8]> = Arc::from(writer.0.as_slice());
+    cache[1] = cache[0].take();
+    cache[0] = Some((Arc::downgrade(value), bytes.clone()));
+    bytes
+}
+
+fn memo_spawned(value: &Arc<Vec<Spawned>>) -> Arc<[u8]> {
+    thread_local! {
+        static CACHE: MemoCache<Vec<Spawned>> = const { RefCell::new([None, None]) };
+    }
+    CACHE.with(|cache| memo_arc(cache, value, |v, out| encode_spawned(v, out)))
+}
+
+fn memo_goods(value: &Arc<Goods>) -> Arc<[u8]> {
+    thread_local! {
+        static CACHE: MemoCache<Goods> = const { RefCell::new([None, None]) };
+    }
+    CACHE.with(|cache| memo_arc(cache, value, Goods::encode))
+}
+
+fn memo_progress(value: &Arc<Progress>) -> Arc<[u8]> {
+    thread_local! {
+        static CACHE: MemoCache<Progress> = const { RefCell::new([None, None]) };
+    }
+    CACHE.with(|cache| memo_arc(cache, value, Progress::encode))
+}
+
+fn memo_personas(value: &Arc<Vec<crate::persona::Persona>>) -> Arc<[u8]> {
+    thread_local! {
+        static CACHE: MemoCache<Vec<crate::persona::Persona>> = const { RefCell::new([None, None]) };
+    }
+    CACHE.with(|cache| memo_arc(cache, value, |v, out| crate::persona::encode(v, out)))
+}
+
+fn memo_explored(value: &Arc<Vec<crate::fog::Explored>>) -> Arc<[u8]> {
+    thread_local! {
+        static CACHE: MemoCache<Vec<crate::fog::Explored>> = const { RefCell::new([None, None]) };
+    }
+    CACHE.with(|cache| memo_arc(cache, value, |v, out| crate::fog::encode(v, out)))
+}
+
+fn memo_roster(value: &Arc<Vec<Origin>>) -> Arc<[u8]> {
+    thread_local! {
+        static CACHE: MemoCache<Vec<Origin>> = const { RefCell::new([None, None]) };
+    }
+    CACHE.with(|cache| {
+        memo_arc(cache, value, |v, out| {
+            crate::reconcile::encode(Some(v), out)
+        })
+    })
+}
+
+fn memo_standing(value: &Arc<crate::module::Adjustments>) -> Arc<[u8]> {
+    thread_local! {
+        static CACHE: MemoCache<crate::module::Adjustments> = const { RefCell::new([None, None]) };
+    }
+    CACHE.with(|cache| memo_arc(cache, value, encode_standing))
+}
+
+fn intern_sheet_bytes(sheet: &Sheet) -> Arc<[u8]> {
+    thread_local! {
+        static SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+        static TABLE: SheetTable = RefCell::new(vec![None; 128]);
+    }
+    SCRATCH.with(|scratch| {
+        let mut scratch = scratch.borrow_mut();
+        scratch.clear();
+        let mut writer = Writer(std::mem::take(&mut *scratch));
+        writer.u8(1);
+        encode_sheet(sheet, &mut writer);
+        *scratch = writer.0;
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for &byte in scratch.iter() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        TABLE.with(|table| {
+            let mut table = table.borrow_mut();
+            let idx = (hash as usize) & (table.len() - 1);
+            if let Some((slot_hash, weak)) = &table[idx]
+                && *slot_hash == hash
+                && let Some(alive) = weak.upgrade()
+                && alive.as_ref() == scratch.as_slice()
+            {
+                return alive;
+            }
+            let arc: Arc<[u8]> = Arc::from(scratch.as_slice());
+            table[idx] = Some((hash, Arc::downgrade(&arc)));
+            arc
+        })
+    })
 }
 
 /// Entity counts: live by kind, and per module left.
@@ -2998,6 +3891,20 @@ fn kind_name(kind: Kind) -> &'static str {
 }
 
 fn encode_place(place: Option<&Place>, out: &mut Writer) {
+    match place {
+        Some(place) => {
+            out.u8(1);
+            out.string(&place.game);
+            out.string(&place.module);
+            out.bytes(&place.digest);
+            out.u8(place.players);
+            out.u32(place.cell.0);
+        }
+        None => out.u8(0),
+    }
+}
+
+fn encode_place_first_party(place: Option<&Place>, out: &mut Writer) {
     match place {
         Some(place) => {
             out.u8(1);
@@ -3036,11 +3943,17 @@ fn decode_place(input: &mut Reader) -> Result<Option<Place>, DecodeError> {
             if players == 0 {
                 return Err(input.invalid("players", at));
             }
+            let cell = if input.since(crate::since::snapshot::FEAT_MODDING_PHASE_2B) {
+                CellId(input.u32()?)
+            } else {
+                CellId(0)
+            };
             Some(Place {
                 game,
                 module,
                 digest,
                 players,
+                cell,
             })
         }
         _ => return Err(input.invalid("module flag", at)),
@@ -3054,7 +3967,27 @@ fn encode_entities(entities: &[EntityState], out: &mut Writer) {
     }
 }
 
+fn encode_entities_first_party(entities: &[EntityState], out: &mut Writer) {
+    out.u32(u32::try_from(entities.len()).expect("fewer than 2^32 entities"));
+    for entity in entities {
+        encode_entity_first_party(entity, out);
+    }
+}
+
 fn encode_entity(entity: &EntityState, out: &mut Writer) {
+    encode_entity_hot(entity, out);
+    encode_entity_cold(entity, out);
+}
+
+fn encode_entity_first_party(entity: &EntityState, out: &mut Writer) {
+    let mut clean = *entity;
+    if let Some(fighter) = clean.fighter.as_mut() {
+        fighter.last_command.extra = 0;
+    }
+    encode_entity(&clean, out);
+}
+
+fn encode_entity_hot(entity: &EntityState, out: &mut Writer) {
     out.u32(entity.id.0);
     match entity.kind {
         Kind::Avatar(seat) => {
@@ -3075,8 +4008,10 @@ fn encode_entity(entity: &EntityState, out: &mut Writer) {
             out.u32(index);
         }
     }
-    for value in entity.position.iter().chain(&entity.velocity) {
-        out.f32(*value);
+    if !is_actor(entity.kind) {
+        for value in entity.position.iter().chain(&entity.velocity) {
+            out.f32(*value);
+        }
     }
     out.u32(entity.retarget_ms);
     match &entity.player {
@@ -3109,6 +4044,16 @@ fn encode_entity(entity: &EntityState, out: &mut Writer) {
             out.u8(object.lock);
             out.u16(object.damage);
             out.u8(object.trap);
+            out.u8(u8::from(object.hidden));
+            out.u8(u8::from(object.player_closed));
+            match object.faction {
+                Some(faction) => {
+                    out.u8(1);
+                    out.u8(faction);
+                }
+                None => out.u8(0),
+            }
+            out.u16(object.opening_ms);
         }
         None => out.u8(0),
     }
@@ -3119,17 +4064,20 @@ fn encode_entity(entity: &EntityState, out: &mut Writer) {
         }
         None => out.u8(0),
     }
-    match &entity.sheet {
-        Some(sheet) => {
-            out.u8(1);
-            encode_sheet(sheet, out);
-        }
-        None => out.u8(0),
-    }
     match &entity.missile {
         Some(missile) => {
             out.u8(1);
             missile.encode(out);
+        }
+        None => out.u8(0),
+    }
+}
+
+fn encode_entity_cold(entity: &EntityState, out: &mut Writer) {
+    match &entity.sheet {
+        Some(sheet) => {
+            out.u8(1);
+            encode_sheet(sheet, out);
         }
         None => out.u8(0),
     }
@@ -3145,27 +4093,52 @@ fn decode_entities(input: &mut Reader, next_id: u32) -> Result<Vec<EntityState>,
     Ok(entities)
 }
 
-/// An entity's sheet, then its picks and its action bar.
+/// An entity's sheet, then its picks, action bar, and Weapon Master level.
 pub(crate) fn encode_sheet(sheet: &Sheet, out: &mut Writer) {
-    sheet.encode(out);
-    sheet.picks.encode(out);
-    sheet.bar.encode(out);
+    encode_sheet_as(sheet, out, crate::wire::Versions::THIS_BUILD);
+}
+
+/// `encode_sheet` as `versions` of the stored formats wrote it.
+pub(crate) fn encode_sheet_as(sheet: &Sheet, out: &mut Writer, versions: crate::wire::Versions) {
+    sheet.encode_as(out, versions);
+    let player = versions.snapshot >= crate::since::snapshot::AI_CHOICES.1;
+    let launcher =
+        versions.snapshot >= crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05.1;
+    sheet.picks.encode_as(out, player, launcher);
+    if versions.snapshot >= crate::since::snapshot::FEAT_ACTION_BAR.1 {
+        sheet.bar.encode_as(out, versions);
+    }
+    if versions.snapshot >= crate::since::snapshot::FEAT_MISSING_FEATS.1 {
+        out.u8(sheet.weapon_master_level);
+    }
+    if launcher {
+        out.u8(sheet.mastery);
+    }
 }
 
 /// Reads what `encode_sheet` wrote. A snapshot older than a part reads
 /// that part as empty.
 pub(crate) fn decode_sheet(input: &mut Reader) -> Result<Sheet, DecodeError> {
     let mut sheet = Sheet::decode(input)?;
+    let with_launcher = input.since(crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05);
     if input.since(crate::since::snapshot::FEAT_CYCLE) {
         let items = input.since(crate::since::snapshot::ITEM_CYCLE);
         sheet.picks = crate::combat::picks::Picks::decode(
             input,
             items,
             input.since(crate::since::snapshot::FIX_FORCE_CYCLE),
+            input.since(crate::since::snapshot::AI_CHOICES),
+            with_launcher,
         )?;
     }
     if input.since(crate::since::snapshot::FEAT_ACTION_BAR) {
         sheet.bar = crate::combat::bar::Bar::decode(input)?;
+    }
+    if input.since(crate::since::snapshot::FEAT_MISSING_FEATS) {
+        sheet.weapon_master_level = input.u8()?;
+    }
+    if with_launcher {
+        sheet.mastery = input.u8()?;
     }
     Ok(sheet)
 }
@@ -3192,9 +4165,13 @@ fn decode_entity(
         ),
         _ => return Err(input.invalid("entity kind", at)),
     };
+    let current = input.since(crate::since::snapshot::FEAT_COOP_NET_OVERHAUL);
+    let actor = is_actor(kind);
     let mut values = [0.0; 6];
-    for value in &mut values {
-        *value = input.f32()?;
+    if !current || !actor {
+        for value in &mut values {
+            *value = input.f32()?;
+        }
     }
     let retarget_ms = input.u32()?;
     let at = input.at();
@@ -3203,9 +4180,20 @@ fn decode_entity(
         1 => Some(decode_player(input)?),
         _ => return Err(input.invalid("player flag", at)),
     };
-    if player.is_some() != is_actor(kind) {
+    if player.is_some() != actor {
         return Err(input.invalid("player state", at));
     }
+    let [position, velocity] = if let Some(player) = player.as_ref().filter(|_| current) {
+        [
+            crate::math::scale(player.origin, collision::UNIT),
+            crate::math::scale(player.velocity, collision::UNIT),
+        ]
+    } else {
+        [
+            [values[0], values[1], values[2]],
+            [values[3], values[4], values[5]],
+        ]
+    };
     let at = input.at();
     let (life_ms, going) = match (input.u8()?, input.u32()?) {
         (1, life) => (Some(life), Going::decode(input)?),
@@ -3242,6 +4230,31 @@ fn decode_entity(
                     _ => return Err(input.invalid("trap", at)),
                 }
             },
+            hidden: if input.since(crate::since::snapshot::MOD_COMPAT_2026_11_28) {
+                input.u8()? != 0
+            } else {
+                false
+            },
+            player_closed: if input.since(crate::since::snapshot::DOOR_REOPEN_QUIET) {
+                input.u8()? != 0
+            } else {
+                false
+            },
+            faction: if input.since(crate::since::snapshot::CUTSCENE_FIXES) {
+                let at = input.at();
+                match input.u8()? {
+                    0 => None,
+                    1 => Some(input.u8()?),
+                    _ => return Err(input.invalid("object faction flag", at)),
+                }
+            } else {
+                None
+            },
+            opening_ms: if input.since(crate::since::snapshot::PERAGUS_TELOS_2026_12_04) {
+                input.u16()?
+            } else {
+                0
+            },
         }),
         _ => return Err(input.invalid("object flag", at)),
     };
@@ -3254,9 +4267,42 @@ fn decode_entity(
         1 => Some(Fighter::decode(input)?),
         _ => return Err(input.invalid("fighter flag", at)),
     };
-    if fighter.is_some() != is_actor(kind) {
+    if fighter.is_some() != actor {
         return Err(input.invalid("fighter", at));
     }
+    let (sheet, missile) = if current {
+        let missile = decode_entity_missile(input, kind)?;
+        let sheet = decode_entity_sheet(input, kind)?;
+        (sheet, missile)
+    } else {
+        let sheet = decode_entity_sheet(input, kind)?;
+        let missile = decode_entity_missile(input, kind)?;
+        (sheet, missile)
+    };
+    let mut fighter = fighter;
+    if !input.since(crate::since::snapshot::POWER_REGISTRY_CHANNEL_ROW)
+        && let (Some(fighter), Some(sheet)) = (fighter.as_mut(), sheet.as_ref())
+        && let Some(channel) = fighter.force.channel.as_mut()
+    {
+        *channel = channel.with_row_before(&crate::combat::force::known_powers(sheet));
+    }
+    Ok(EntityState {
+        id,
+        kind,
+        position,
+        velocity,
+        player,
+        retarget_ms,
+        life_ms,
+        going,
+        object,
+        fighter,
+        sheet,
+        missile,
+    })
+}
+
+fn decode_entity_sheet(input: &mut Reader, kind: Kind) -> Result<Option<Sheet>, DecodeError> {
     let at = input.at();
     let sheet = match input.u8()? {
         0 => None,
@@ -3269,6 +4315,10 @@ fn decode_entity(
     if (required && sheet.is_none()) || (sheet.is_some() && !is_actor(kind)) {
         return Err(input.invalid("sheet", at));
     }
+    Ok(sheet)
+}
+
+fn decode_entity_missile(input: &mut Reader, kind: Kind) -> Result<Option<Missile>, DecodeError> {
     let at = input.at();
     let missile = match input.u8()? {
         0 => None,
@@ -3278,20 +4328,7 @@ fn decode_entity(
     if missile.is_some() != (kind == Kind::Missile) {
         return Err(input.invalid("missile", at));
     }
-    Ok(EntityState {
-        id,
-        kind,
-        position: [values[0], values[1], values[2]],
-        velocity: [values[3], values[4], values[5]],
-        player,
-        retarget_ms,
-        life_ms,
-        going,
-        object,
-        fighter,
-        sheet,
-        missile,
-    })
+    Ok(missile)
 }
 
 fn encode_part(part: &Part, out: &mut Writer) {
@@ -3473,6 +4510,15 @@ impl Presented {
             previous: first.clone(),
             current: first,
             alpha: 1.0,
+        }
+    }
+
+    /// Two snapshots to blend between (`previous` at `alpha = 0`, `current` at `alpha = 1`).
+    pub fn between(previous: Arc<Snapshot>, current: Arc<Snapshot>, alpha: f32) -> Self {
+        Presented {
+            previous,
+            current,
+            alpha: alpha.clamp(0.0, 1.0),
         }
     }
 

@@ -329,9 +329,15 @@ the games' own compiled scripts; nothing of them is in the repo.
   (`snapshot::WorldFadeIn`; `end_m01aa`'s own fade in, a 3 s hold, stands;
   `tar_m03af`'s `k_ptar_postswoop` cut to black after a race is lifted);
   `HoldWorldFadeInForDialog` there defers it to a conversation's start
-  (`ebo_m41aa`: black until Carth speaks); a conversation starting (not
-  a bark or a one-liner) lifts one too (`k_ptar_postrace`'s fade to
-  black before Brejik's scene). TSL's `SetFadeUntilScript` locks the
+  (`ebo_m41aa`: black until Carth speaks). Any conversation started lets
+  go of that hold, even a bark, a one-liner or one with no entry to start
+  from. The Ebon Hawk's vision talk after the last Star Map
+  (`ebo_bast_vision`) has no line left to say, and the area fades in all
+  the same (issue 645). A conversation starting (not a bark or a
+  one-liner) lifts any covering fade too (`k_ptar_postrace`'s fade to
+  black before Brejik's scene). A loaded game's area fades in, its hold
+  gone, as the games keep neither the fade nor the hold in a save
+  (`Snapshot::fade_in_as_loaded`). TSL's `SetFadeUntilScript` locks the
   fade standing: only `SetGlobalFadeIn` lifts it. [verify in the game]
   the moments: after the arrival's scripts, at a conversation's start.
   DLG nodes' own fades (`FadeType`): `DIALOGUE.md`, "Fades"; scripts and
@@ -430,8 +436,8 @@ the games' own compiled scripts; nothing of them is in the repo.
   TSL's tutorials pick their mouse-and-keyboard lines by it), the rumble
   routines do nothing, `SetForceAlwaysUpdate` and the AI levels change
   nothing (every object and mind is stepped every tick here),
-  `EnableRendering` on changes nothing (off is still a gap: no body is
-  hidden yet), `RemoveEffectByID` takes off the lasting visuals of that
+  `EnableRendering` hides or shows a creature, door or placeable (and
+  `WillNotRender` on a creature template starts it hidden), `RemoveEffectByID` takes off the lasting visuals of that
   `visualeffects.2da` row (`k_fab_fade_sp`'s fade-in shimmer; [verify]
   other effects' IDs), `EffectDisguise` lasts as a `Modifies::Disguise`
   (drawn as that appearance, read by `GetAppearanceType`),
@@ -468,7 +474,8 @@ the games' own compiled scripts; nothing of them is in the repo.
   the out-of-combat or in-combat base, the Constitution and Treat Injury
   (a droid's Repair) bonuses, more with the Regenerate feat);
   `SetOrientOnClick` false keeps a creature from turning to whoever talks
-  to it; `IsMeditating` is false (only the meditative stance, which no
+  to it, and true lets it turn again, even one whose creature file says
+  `NotReorienting`; `IsMeditating` is false (only the meditative stance, which no
   action here takes, sets it).
 - TSL's `ActionSwitchWeapons` (the party AI's `GN_CheckRangedPreferred`
   in `k_inc_generic`, compiled into 63 scripts: in Ranged Support it
@@ -721,15 +728,15 @@ first such call of each routine prints one warning on the standard error,
 naming the routine and the script that called it (`script::unbound`).
 
 What is left, read off each game's `nwscript.nss` and `sim::script::bound`,
-are mostly NWN's leftovers. K1's 131, grouped; TSL leaves the same 131 and
+are mostly NWN's leftovers. K1's 128, grouped; TSL leaves the same 128 and
 4 of its own:
 
 - Debug and logging (6): `PrintFloat`, `PrintInteger`, `PrintObject`, `PrintVector`, `WriteTimestampedLogEntry`, `ExportAllCharacters`.
 - NWN's clock and units (7): `SetTime`, `GetIsDay`, `GetIsNight`, `GetIsDawn`, `GetIsDusk`, `FeetToMeters`, `YardsToMeters`.
-- NWN's effects (8): `EffectForceJump`, `EffectAreaOfEffect`, `EffectAssuredDeflection`, `EffectHitPointChangeWhenDying`, `EffectDispelMagicAll`, `EffectDispelMagicBest`, `EffectTimeStop`, `EffectSpellLevelAbsorption`. A script gets an effect from each, and the effect does nothing.
+- NWN's effects (6): `EffectAreaOfEffect`, `EffectHitPointChangeWhenDying`, `EffectDispelMagicAll`, `EffectDispelMagicBest`, `EffectTimeStop`, `EffectSpellLevelAbsorption`. A script gets an effect from each, and the effect does nothing.
 - Combat (10): `GetGoingToBeAttackedBy`, `GetLastAttackType`, `GetLastAttackMode`, `GetIsWeaponEffective`, `GetWeaponRanged`, `GetItemACValue`, `GetMovementRate`, `GetDifficultyModifier`, `GetFirstAttacker`, `GetNextAttacker`.
 - Faction statistics (11): `GetFactionWeakestMember`, `GetFactionStrongestMember`, `GetFactionMostDamagedMember`, `GetFactionLeastDamagedMember`, `GetFactionGold`, `GetFactionAverageGoodEvilAlignment`, `GetFactionAverageLevel`, `GetFactionAverageXP`, `GetFactionMostFrequentClass`, `GetFactionWorstAC`, `GetFactionBestAC`.
-- Strings, maths and places (9): `TestStringAgainstPattern`, `GetMatchedSubstring`, `GetMatchedSubstringsCount`, `VectorToAngle`, `RandomName`, `GetDistanceBetweenLocations2D`, `GetNearestCreatureToLocation`, `GetNearestObjectToLocation`, `GetStartingLocation`.
+- Strings, maths and places (8): `TestStringAgainstPattern`, `GetMatchedSubstring`, `GetMatchedSubstringsCount`, `RandomName`, `GetDistanceBetweenLocations2D`, `GetNearestCreatureToLocation`, `GetNearestObjectToLocation`, `GetStartingLocation`.
 - Objects and items (14): `GetLastItemEquipped`, `GetTransitionTarget`, `SetAreaTransitionBMP`, `GetModuleItemAcquiredFrom`, `GetModuleItemLostBy`, `GetIsPlayableRacialType`, `GetLockKeyTag`, `EventActivateItem`, `GetItemActivatedTargetLocation`, `GetItemActivatedTarget`, `GetPlaceableIllumination`, `SetPlaceableIllumination`, `GetIsPlaceableObjectActionPossible`, `DoPlaceableObjectAction`.
 - NWN's players and associates (6): `GetLastAssociateCommand`, `SetAssociateListenPatterns`, `GetLastPlayerDying`, `GetLastRespawnButtonPresser`, `GetPCLevellingUp`, `SetFormation`.
 - Actions and conversations (6): `ActionSpeakStringByStrRef`, `ActionMoveAwayFromLocation`, `EventConversation`, `CutsceneMove`, `GetLastConversation`, `GetStrRefSoundDuration`.

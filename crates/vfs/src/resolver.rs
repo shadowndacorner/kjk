@@ -45,15 +45,15 @@
 //! layers below resolve it, with its cells changed, so every reader of a
 //! 2DA reads the game's tables as the rulebook has them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use fmt_odyssey::ResType;
 use fmt_odyssey::texture::{Texture, texture_txi};
-use fmt_odyssey::tlk::{LENT_FLAG, Tlk};
+use fmt_odyssey::tlk::{LENT_FLAG, Tlk, TlkEntry};
 use fmt_odyssey::twoda::TwoDa;
 use fmt_odyssey::txi::Txi;
 
@@ -61,7 +61,7 @@ use crate::archive::Archive;
 use crate::chitin::Chitin;
 use crate::lent::{LENT, LENT_FILES, Lent};
 use crate::rows::ROWS;
-use crate::{DirIndex, Game};
+use crate::{DirIndex, FileCopy, Game};
 use rules::rows::RowMaps;
 
 const GLOBAL_RIMS: &[&str] = &[
@@ -177,6 +177,50 @@ pub struct Location {
     pub held: Option<Arc<[u8]>>,
 }
 
+const ARCHIVE_FILES_KEPT: usize = 64;
+
+static ARCHIVE_FILES: Mutex<Vec<(PathBuf, Arc<File>, u64)>> = Mutex::new(Vec::new());
+
+fn is_archive_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("bif")
+                || ext.eq_ignore_ascii_case("erf")
+                || ext.eq_ignore_ascii_case("rim")
+                || ext.eq_ignore_ascii_case("mod")
+                || ext.eq_ignore_ascii_case("sav")
+        })
+}
+
+fn open_archive(path: &Path) -> io::Result<(Arc<File>, u64)> {
+    if let Ok(mut files) = ARCHIVE_FILES.lock()
+        && let Some(pos) = files.iter().position(|(p, ..)| p == path)
+    {
+        let last = files.len() - 1;
+        if pos != last {
+            let entry = files.remove(pos);
+            files.push(entry);
+        }
+        let (_, file, len) = &files[last];
+        return Ok((file.clone(), *len));
+    }
+    let file = File::open(path)?;
+    let len = file.metadata()?.len();
+    let file = Arc::new(file);
+    if let Ok(mut files) = ARCHIVE_FILES.lock() {
+        if let Some(pos) = files.iter().position(|(p, ..)| p == path) {
+            let (_, existing, existing_len) = &files[pos];
+            return Ok((existing.clone(), *existing_len));
+        }
+        if files.len() >= ARCHIVE_FILES_KEPT {
+            files.remove(0);
+        }
+        files.push((path.to_path_buf(), file.clone(), len));
+    }
+    Ok((file, len))
+}
+
 impl Location {
     /// A span of a file on disk.
     pub fn on_disk(path: PathBuf, offset: u64, size: u64) -> Location {
@@ -188,10 +232,52 @@ impl Location {
         }
     }
 
+    /// Physical `(path, offset, size)` key when backed by disk, or `None` when
+    /// backed by an in-memory buffer (`held`).
+    pub fn cache_key(&self) -> Option<(&Path, u64, u64)> {
+        self.held
+            .is_none()
+            .then_some((self.path.as_path(), self.offset, self.size))
+    }
+
     /// Fails without reading when the span runs past the file's end.
     pub fn read(&self) -> io::Result<Vec<u8>> {
         if let Some(held) = &self.held {
             return Ok(held.to_vec());
+        }
+        if (self.offset > 0 || is_archive_path(&self.path)) && cfg!(any(unix, windows)) {
+            let (file, len) = open_archive(&self.path)?;
+            if self.offset.saturating_add(self.size) > len {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    format!(
+                        "{}+{} runs past the {len}-byte file",
+                        self.offset, self.size
+                    ),
+                ));
+            }
+            let mut bytes = vec![0; self.size as usize];
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::FileExt;
+                file.read_exact_at(&mut bytes, self.offset)?;
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::FileExt;
+                let mut filled = 0usize;
+                while filled < bytes.len() {
+                    let read = file.seek_read(&mut bytes[filled..], self.offset + filled as u64)?;
+                    if read == 0 {
+                        return Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "unexpected end of file",
+                        ));
+                    }
+                    filled += read;
+                }
+            }
+            return Ok(bytes);
         }
         let mut file = File::open(&self.path)?;
         let len = file.metadata()?.len();
@@ -219,6 +305,8 @@ pub struct Layer {
     pub name: String,
     pub rank: Rank,
     pub resources: BTreeMap<ResKey, Location>,
+    /// Resource keys tombstoned by this layer, hiding any copies in lower layers.
+    pub hidden: BTreeSet<ResKey>,
 }
 
 /// The kinds of source a lookup searches, lowest first: a higher rank
@@ -249,6 +337,26 @@ pub enum Rank {
     Rows,
 }
 
+impl Rank {
+    /// How the games weigh a source when a texture is held as both a TPC
+    /// and a TGA (`Resolver::find_any`), highest best. Both games' executables
+    /// sort the sources into four kinds here. A folder (`override/`, its
+    /// subfolders, a Workshop item's `override/`) comes first, then a RIM,
+    /// then an ERF (`patch.erf`, a texture pack, lips, a module's `.mod`),
+    /// then a BIF. Unlike a lookup of one type, `patch.erf` ranks with the
+    /// other ERFs here, below the RIMs. kjk's own layers rank above them all.
+    fn format_kind(self) -> u8 {
+        match self {
+            Rank::LentFiles => 0,
+            Rank::Key => 1,
+            Rank::Erf2 | Rank::Erf1 => 2,
+            Rank::Rim => 3,
+            Rank::Directory => 4,
+            Rank::Rulebook | Rank::Lent | Rank::Rows => 5,
+        }
+    }
+}
+
 /// A source that exists but could not be read, or a loose file whose
 /// extension is not a resource type. The layer is kept without it.
 #[derive(Debug, Clone)]
@@ -273,6 +381,24 @@ pub struct Resolver {
     /// The rows-by-label maps its tables are served by (`rows`); the
     /// identity without a mod's rows.
     pub rows: Arc<RowMaps>,
+    /// Virtual overlay directories (staged `ModFolder`s and materialized
+    /// `TslPatch` outputs) kept so [`Self::with_module`] can resolve virtual
+    /// `.mod` / `.rim` / lip archives too.
+    pub overlay_dirs: Vec<(String, Arc<DirIndex>)>,
+    /// The power shapes the profile's mods declare (`powers/*.toml`), in
+    /// load order; none without a mod that declares any.
+    pub power_shapes: Arc<[crate::profile::PowerShape]>,
+    /// The lightsaber styles the profile's mods declare (`styles/*.toml`),
+    /// in load order; none without a mod that declares any.
+    pub saber_styles: Arc<[crate::profile::SaberStyle]>,
+}
+
+struct ModuleSources<'a> {
+    module: String,
+    rims: Vec<FileCopy<'a>>,
+    mods: Vec<FileCopy<'a>>,
+    overlay_mods: Vec<(String, &'a Path)>,
+    overlay_rims: Vec<(String, &'a Path)>,
 }
 
 /// `dialog.tlk`: where it is, and once read, its strings (`None` when it
@@ -284,9 +410,47 @@ pub struct TalkTable {
     /// Another game's talk table and the strrefs of the lines it lends
     /// this one (`Tlk::lent`).
     lent: Option<Arc<(TalkTable, Vec<u32>)>>,
+    /// The lines the profile's mods add, appended in this order after the
+    /// file's own lines (`Tlk::append`).
+    added: Option<Arc<[TlkEntry]>>,
 }
 
 impl TalkTable {
+    /// A talk table backed by `path` on disk.
+    pub fn at(path: PathBuf) -> TalkTable {
+        TalkTable {
+            path: Some(path),
+            read: Arc::default(),
+            lent: None,
+            added: None,
+        }
+    }
+
+    /// This talk table with `lines` appended after the file's own lines.
+    /// The first of them gets the strref that is the file's line count.
+    /// When this table already read the file and has no lines added or
+    /// lent, the new table starts from a copy of what it read, so the file
+    /// is not read and parsed a second time. Otherwise it is read anew.
+    pub fn adding(&self, lines: Arc<[TlkEntry]>) -> TalkTable {
+        let read: Arc<OnceLock<Option<Arc<Tlk>>>> = Arc::default();
+        if self.lent.is_none()
+            && self.added.is_none()
+            && let Some(Some(tlk)) = self.read.get()
+        {
+            let mut tlk = Tlk::clone(tlk);
+            for line in lines.iter() {
+                tlk.append(line.clone());
+            }
+            let _ = read.set(Some(Arc::new(tlk)));
+        }
+        TalkTable {
+            path: self.path.clone(),
+            read,
+            lent: self.lent.clone(),
+            added: Some(lines),
+        }
+    }
+
     /// The file it is read from.
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
@@ -297,6 +461,9 @@ impl TalkTable {
             .get_or_init(|| {
                 let bytes = std::fs::read(self.path.as_ref()?).ok()?;
                 let mut tlk = Tlk::parse(&bytes).ok()?;
+                for line in self.added.iter().flat_map(|added| added.iter()) {
+                    tlk.append(line.clone());
+                }
                 if let Some((from, strrefs)) = self.lent.as_deref()
                     && let Some(from) = from.get()
                 {
@@ -318,6 +485,7 @@ impl TalkTable {
             path: self.path.clone(),
             read: Arc::default(),
             lent: Some(Arc::new((from, strrefs))),
+            added: self.added.clone(),
         }
     }
 }
@@ -327,6 +495,7 @@ pub enum ResolveError {
     NotOdyssey(Game),
     Chitin(String),
     NoSuchModule(String),
+    Profile(String),
 }
 
 impl std::fmt::Display for ResolveError {
@@ -337,6 +506,7 @@ impl std::fmt::Display for ResolveError {
             ResolveError::NoSuchModule(module) => {
                 write!(f, "no module {module}: no modules/{module}.rim or .mod")
             }
+            ResolveError::Profile(error) => write!(f, "profile: {error}"),
         }
     }
 }
@@ -509,6 +679,23 @@ impl Resolver {
         }
     }
 
+    /// The install's layers staged with a scoped [`crate::profile::ProfileMount`],
+    /// layering enabled virtual `ModFolder` layers in profile order over
+    /// `override/` and Workshop without writing to the game install.
+    pub fn open_with_profile(
+        game: Game,
+        index: &DirIndex,
+        module: Option<&str>,
+        quality: TextureQuality,
+        mount: &crate::profile::ProfileMount,
+    ) -> Result<Resolver, ResolveError> {
+        let base = Resolver::base_with_profile(game, index, quality, mount)?;
+        match module {
+            Some(module) => base.with_module(index, module),
+            None => Ok(base),
+        }
+    }
+
     /// The layers every module shares (1 to 7 above) and the stream
     /// folders.
     pub fn base(
@@ -516,24 +703,84 @@ impl Resolver {
         index: &DirIndex,
         quality: TextureQuality,
     ) -> Result<Resolver, ResolveError> {
+        Self::base_with_options(game, index, quality, true, true, &[])
+    }
+
+    /// Like [`Resolver::base`], configured from a read-only [`crate::profile::ProfileMount`].
+    pub fn base_with_profile(
+        game: Game,
+        index: &DirIndex,
+        quality: TextureQuality,
+        mount: &crate::profile::ProfileMount,
+    ) -> Result<Resolver, ResolveError> {
+        if mount.profile.game != game {
+            return Err(ResolveError::Profile(format!(
+                "profile {:?} targets {}, expected {}",
+                mount.profile.name,
+                mount.profile.game.key(),
+                game.key()
+            )));
+        }
+        let mod_folders: Vec<(&str, &Path)> = mount.overlay_dirs().collect();
+        Self::base_with_options(
+            game,
+            index,
+            quality,
+            mount.profile.uses_override(),
+            mount.profile.uses_workshop(),
+            &mod_folders,
+        )
+    }
+
+    fn base_with_options(
+        game: Game,
+        index: &DirIndex,
+        quality: TextureQuality,
+        include_override: bool,
+        include_workshop: bool,
+        mod_folders: &[(&str, &Path)],
+    ) -> Result<Resolver, ResolveError> {
         if game == Game::JediAcademy {
             return Err(ResolveError::NotOdyssey(game));
         }
+        let mut overlay_indices = Vec::with_capacity(mod_folders.len());
+        let mut virtual_talk: Option<PathBuf> = None;
+        for &(mod_name, mod_path) in mod_folders {
+            let mod_index = DirIndex::build(mod_path).map_err(|err| {
+                ResolveError::Profile(format!(
+                    "failed indexing virtual mod folder {mod_name:?} ({}): {err}",
+                    mod_path.display()
+                ))
+            })?;
+            if let Some(tlk_path) = mod_index.get("dialog.tlk") {
+                virtual_talk = Some(tlk_path.to_path_buf());
+            }
+            overlay_indices.push((mod_name.to_string(), Arc::new(mod_index)));
+        }
+
+        let talk_path = virtual_talk.or_else(|| {
+            index
+                .copies("dialog.tlk")
+                .last()
+                .map(|copy| copy.path.to_path_buf())
+        });
+
         let mut resolver = Resolver {
             game,
             layers: Vec::new(),
             streams: Vec::new(),
             problems: Vec::new(),
             talk: TalkTable {
-                path: index
-                    .copies("dialog.tlk")
-                    .last()
-                    .map(|copy| copy.path.to_path_buf()),
+                path: talk_path,
                 read: Arc::default(),
                 lent: None,
+                added: None,
             },
             lent: None,
             rows: Arc::default(),
+            overlay_dirs: overlay_indices.clone(),
+            power_shapes: Arc::default(),
+            saber_styles: Arc::default(),
         };
 
         let chitin =
@@ -559,6 +806,7 @@ impl Resolver {
             name: "chitin.key".into(),
             rank: Rank::Key,
             resources,
+            hidden: BTreeSet::new(),
         });
 
         for rim in GLOBAL_RIMS {
@@ -582,6 +830,11 @@ impl Resolver {
                         .workshop()
                         .iter()
                         .map(|item| (format!("{}/", item.label()), &item.files)),
+                )
+                .chain(
+                    overlay_indices
+                        .iter()
+                        .map(|(mod_name, ov)| (format!("mod/{mod_name}/"), ov.as_ref())),
                 )
                 .filter_map(|(label, files)| resolver.folder(files, &label, folder, Depth::All));
             // Per file, the last item's copy, the game folder's lowest; a
@@ -608,7 +861,13 @@ impl Resolver {
             Rank::Erf2,
         );
         for lips in GLOBAL_LIPS {
-            resolver.archive(index, &format!("lips/{lips}"), Rank::Erf2);
+            let rel = format!("lips/{lips}");
+            resolver.archive(index, &rel, Rank::Erf2);
+            for (mod_name, ov) in &overlay_indices {
+                if let Some(path) = ov.get(&rel) {
+                    resolver.open_archive(format!("mod/{mod_name}/{rel}"), path, Rank::Erf2);
+                }
+            }
         }
         resolver.archive(index, "patch.erf", Rank::Erf1);
         // TSL reads `override/`'s subfolders one level down; K1 its top
@@ -618,12 +877,23 @@ impl Resolver {
         } else {
             Depth::Top
         };
-        if let Some(layer) = resolver.folder(index, "", "override", depth) {
+        if include_override && let Some(layer) = resolver.folder(index, "", "override", depth) {
             resolver.push(layer);
         }
-        for item in index.workshop() {
-            let label = format!("{}/", item.label());
-            if let Some(layer) = resolver.folder(&item.files, &label, "override", Depth::Top) {
+        if include_workshop {
+            for item in index.workshop() {
+                let label = format!("{}/", item.label());
+                if let Some(layer) = resolver.folder(&item.files, &label, "override", Depth::Top) {
+                    resolver.push(layer);
+                }
+            }
+        }
+        for (mod_name, mod_index) in &overlay_indices {
+            let label = format!("mod/{mod_name}/");
+            if let Some(layer) = resolver.folder(mod_index, &label, "override", depth) {
+                resolver.push(layer);
+            }
+            if let Some(layer) = resolver.mod_root_folder(mod_index, &label) {
                 resolver.push(layer);
             }
         }
@@ -632,20 +902,66 @@ impl Resolver {
         Ok(resolver)
     }
 
+    fn module_sources<'a>(
+        &'a self,
+        index: &'a DirIndex,
+        module: &str,
+    ) -> Result<ModuleSources<'a>, ResolveError> {
+        let module = module.to_ascii_lowercase();
+        let rim_rel = format!("modules/{module}.rim");
+        let mod_rel = format!("modules/{module}.mod");
+        let rims = index.copies(&rim_rel);
+        let mods = index.copies(&mod_rel);
+        let overlay_mods: Vec<(String, &Path)> = self
+            .overlay_dirs
+            .iter()
+            .filter_map(|(name, ov)| {
+                ov.get(&mod_rel)
+                    .map(|p| (format!("mod/{name}/{mod_rel}"), p))
+            })
+            .collect();
+        let overlay_rims: Vec<(String, &Path)> = self
+            .overlay_dirs
+            .iter()
+            .filter_map(|(name, ov)| {
+                ov.get(&rim_rel)
+                    .map(|p| (format!("mod/{name}/{rim_rel}"), p))
+            })
+            .collect();
+        if rims.is_empty() && mods.is_empty() && overlay_rims.is_empty() && overlay_mods.is_empty()
+        {
+            return Err(ResolveError::NoSuchModule(module));
+        }
+        Ok(ModuleSources {
+            module,
+            rims,
+            mods,
+            overlay_mods,
+            overlay_rims,
+        })
+    }
+
+    /// Returns whether `module` exists in the base install or any active virtual overlay.
+    pub fn has_module(&self, index: &DirIndex, module: &str) -> bool {
+        self.module_sources(index, module).is_ok()
+    }
+
     /// This resolver with `module`'s archives ranked among its layers (below
     /// `override/` and `patch.erf`); its own layers are shared, not read
     /// again. Meant for a `base`: on another module's resolver, both
     /// modules' archives are in the stack.
     pub fn with_module(&self, index: &DirIndex, module: &str) -> Result<Resolver, ResolveError> {
-        let module = module.to_ascii_lowercase();
-        let rims = index.copies(&format!("modules/{module}.rim"));
-        let mods = index.copies(&format!("modules/{module}.mod"));
-        if rims.is_empty() && mods.is_empty() {
-            return Err(ResolveError::NoSuchModule(module));
-        }
+        let ModuleSources {
+            module,
+            rims,
+            mods,
+            overlay_mods,
+            overlay_rims,
+        } = self.module_sources(index, module)?;
         let mut resolver = self.clone();
         // The game folder's lips, then each item's, its module's and its
-        // `localization.mod` (`CSWSModule::AddModuleResources`).
+        // `localization.mod` (`CSWSModule::AddModuleResources`), followed by
+        // any virtual overlays.
         let loc = format!("lips/{module}_loc.mod");
         resolver.archive(index, &loc, Rank::Erf2);
         for item in index.workshop() {
@@ -656,25 +972,52 @@ impl Resolver {
                 }
             }
         }
+        for (mod_name, ov) in &self.overlay_dirs {
+            for lips in [loc.as_str(), "lips/localization.mod"] {
+                if let Some(path) = ov.get(lips) {
+                    resolver.open_archive(format!("mod/{mod_name}/{lips}"), path, Rank::Erf2);
+                }
+            }
+        }
         // A `.mod` is the whole module: the games then read none of its
         // RIMs or its `_dlg.erf` (`CExoResMan::AsyncLoad`).
-        if !mods.is_empty() {
+        if !mods.is_empty() || !overlay_mods.is_empty() {
             for copy in mods {
                 resolver.open_archive(copy.name, copy.path, Rank::Erf2);
             }
+            for (name, path) in overlay_mods {
+                resolver.open_archive(name, path, Rank::Erf2);
+            }
         } else {
-            for copy in index.copies(&format!("modules/{module}_dlg.erf")) {
+            let dlg_rel = format!("modules/{module}_dlg.erf");
+            for copy in index.copies(&dlg_rel) {
                 resolver.open_archive(copy.name, copy.path, Rank::Erf2);
             }
-            // `AsyncLoad` searches the items from the first, then the game
-            // folder.
-            let s_rims = index.copies(&format!("modules/{module}_s.rim"));
-            let s_rim = s_rims.iter().find(|copy| copy.item.is_some());
-            if let Some(copy) = s_rim.or(s_rims.first()) {
-                resolver.open_archive(copy.name.clone(), copy.path, Rank::Rim);
+            for (mod_name, ov) in &self.overlay_dirs {
+                if let Some(path) = ov.get(&dlg_rel) {
+                    resolver.open_archive(format!("mod/{mod_name}/{dlg_rel}"), path, Rank::Erf2);
+                }
             }
-            // `CServerExoAppInternal::LoadModule` searches from the last item.
-            if let Some(copy) = rims.into_iter().last() {
+            // `AsyncLoad` searches the items from the first, then the game
+            // folder (virtual overlays sit above them if they ship `_s.rim`).
+            let s_rel = format!("modules/{module}_s.rim");
+            if let Some((name, path)) = self.overlay_dirs.iter().rev().find_map(|(mod_name, ov)| {
+                ov.get(&s_rel)
+                    .map(|p| (format!("mod/{mod_name}/{s_rel}"), p))
+            }) {
+                resolver.open_archive(name, path, Rank::Rim);
+            } else {
+                let s_rims = index.copies(&s_rel);
+                let s_rim = s_rims.iter().find(|copy| copy.item.is_some());
+                if let Some(copy) = s_rim.or(s_rims.first()) {
+                    resolver.open_archive(copy.name.clone(), copy.path, Rank::Rim);
+                }
+            }
+            // `CServerExoAppInternal::LoadModule` searches from the last item;
+            // virtual overlay RIMs override base/workshop RIMs.
+            if let Some((name, path)) = overlay_rims.into_iter().last() {
+                resolver.open_archive(name, path, Rank::Rim);
+            } else if let Some(copy) = rims.into_iter().last() {
                 resolver.open_archive(copy.name, copy.path, Rank::Rim);
             }
         }
@@ -730,6 +1073,30 @@ impl Resolver {
         hasher.update(b"rows by label\n");
         hasher.update(&self.rows.bytes());
         Some(*hasher.finalize().as_bytes())
+    }
+
+    /// The power shapes its mods declare (`power_shapes`), each as a
+    /// `spells.2da` row's label, the shape's name and the level.
+    pub fn power_shape_rows(&self) -> Vec<(String, String, u8)> {
+        let shapes = self.power_shapes.iter();
+        shapes
+            .map(|shape| (shape.row.clone(), shape.shape.clone(), shape.level))
+            .collect()
+    }
+
+    /// The lightsaber styles its mods declare (`saber_styles`), each as a
+    /// row (`SaberStyle::row`).
+    pub fn saber_style_rows(&self) -> Vec<crate::profile::StyleRow> {
+        self.saber_styles.iter().map(|style| style.row()).collect()
+    }
+
+    /// Canonical-to-install `effecticon.2da` row remapping for lent KOTOR 2
+    /// scripts when a KOTOR 1 mod already occupies row 76+.
+    pub fn lent_icon_map(&self) -> BTreeMap<u16, u16> {
+        self.lent
+            .as_ref()
+            .map(|lent| lent.icon_map())
+            .unwrap_or_else(BTreeMap::new)
     }
 
     /// Takes off the lent layers and the rows layer above them.
@@ -813,6 +1180,7 @@ impl Resolver {
                 name: RULEBOOK.into(),
                 rank: Rank::Rulebook,
                 resources,
+                hidden: BTreeSet::new(),
             });
         }
     }
@@ -866,6 +1234,7 @@ impl Resolver {
                     name: relative,
                     rank,
                     resources,
+                    hidden: BTreeSet::new(),
                 });
             }
             Err(error) => self.problem(&relative, error),
@@ -887,23 +1256,23 @@ impl Resolver {
     ) -> Option<Layer> {
         let prefix = format!("{relative}/");
         let shown = format!("{label}{prefix}");
-        let mut files: Vec<(&str, &Path)> = index
-            .iter()
-            .filter_map(|(key, path)| Some((key.strip_prefix(&prefix)?, path)))
-            .filter(|(rest, _)| match depth {
+        let mut files: Vec<(&str, &Path, u64)> = index
+            .iter_with_size()
+            .filter_map(|(key, path, size)| Some((key.strip_prefix(&prefix)?, path, size)))
+            .filter(|(rest, _, _)| match depth {
                 Depth::Top => !rest.contains('/'),
                 Depth::OneLevel => rest.matches('/').count() <= 1,
                 Depth::All => true,
             })
             .collect();
         if depth == Depth::OneLevel {
-            files.sort_by_key(|(rest, _)| rest.contains('/'));
+            files.sort_by_key(|(rest, _, _)| rest.contains('/'));
         }
         if files.is_empty() {
             return None;
         }
         let mut resources = BTreeMap::new();
-        for (rest, path) in files {
+        for (rest, path, size) in files {
             let name = rest.rsplit('/').next().unwrap_or(rest);
             if crate::system_file(name) {
                 continue;
@@ -922,7 +1291,6 @@ impl Resolver {
             if relative == "override" && !read_from_override(self.game, rest) {
                 continue;
             }
-            let size = std::fs::metadata(path).map_or(0, |meta| meta.len());
             let key = (resref.to_string(), restype);
             if let Some(kept) = resources.get(&key) {
                 let kept: &Location = kept;
@@ -938,6 +1306,46 @@ impl Resolver {
             name: format!("{label}{relative}"),
             rank: Rank::Directory,
             resources,
+            hidden: BTreeSet::new(),
+        })
+    }
+
+    /// Top-level resource files in a virtual `ModFolder` (outside `override/`),
+    /// layered at `Rank::Directory` without mutating the base install.
+    fn mod_root_folder(&mut self, index: &DirIndex, label: &str) -> Option<Layer> {
+        let mut resources = BTreeMap::new();
+        for (rel, path, size) in index.iter_with_size() {
+            if rel.contains('/') || rel == "dialog.tlk" {
+                continue;
+            }
+            if !resource_file(rel) {
+                continue;
+            }
+            let Some((resref, extension)) = rel.rsplit_once('.') else {
+                continue;
+            };
+            let Some(restype) = ResType::from_extension(extension) else {
+                continue;
+            };
+            let key = (resref.to_string(), restype);
+            if let Some(kept) = resources.get(&key) {
+                let kept: &Location = kept;
+                self.problem(
+                    &format!("{label}{rel}"),
+                    format!("same name as {}, which is kept", kept.path.display()),
+                );
+                continue;
+            }
+            resources.insert(key, Location::on_disk(path.to_path_buf(), 0, size));
+        }
+        if resources.is_empty() {
+            return None;
+        }
+        Some(Layer {
+            name: label.trim_end_matches('/').to_string(),
+            rank: Rank::Directory,
+            resources,
+            hidden: BTreeSet::new(),
         })
     }
 
@@ -1016,19 +1424,45 @@ impl Resolver {
         })
     }
 
-    /// A sound by resref as the games look one up: a WAV of the layers,
-    /// else of any stream folder (music, sounds, voices), there a WAV or an
-    /// MP3 (`stream`; a mod's new tracks are MP3s, TSLRCM's
-    /// `mus_a_arriv.mp3`).
+    /// A sound by resref as the games look one up: `override/` (and mod
+    /// overlays, WAV or MP3) first, then `streamsounds/` (WAV or MP3,
+    /// where both games stream `c_`/`p_`/`n_` one-shots and creature sound
+    /// sets), then the lower archive layers (`patch.erf`, RIMs, ERFs,
+    /// `chitin.key`), and finally any other stream folder (`streammusic`,
+    /// `streamwaves`/`streamvoice`). Keeping `streammusic` below the
+    /// archives preserves TSL's `mus_s_lightshort` and `mus_s_darkshort`
+    /// archive jingles (`music`).
     pub fn sound(&self, resref: &str) -> Option<&Location> {
         let wav = ResType::WAV;
-        self.find(resref, wav)
-            .map(|found| found.location)
-            .or_else(|| {
-                self.streams
-                    .iter()
-                    .find_map(|layer| self.stream(&layer.name, resref, wav))
-            })
+        let found = self.find_any(resref, &SOUNDS).map(|(_, found)| found);
+        if let Some(ref found) = found
+            && found.layer.rank >= Rank::Directory
+        {
+            return Some(found.location);
+        }
+        if let Some(streamed) = self.stream("streamsounds", resref, wav) {
+            return Some(streamed);
+        }
+        if let Some(found) = found {
+            return Some(found.location);
+        }
+        self.streams
+            .iter()
+            .filter(|layer| !layer.name.eq_ignore_ascii_case("streamsounds"))
+            .find_map(|layer| self.stream(&layer.name, resref, wav))
+    }
+
+    /// A music track by resref as the games stream one: from `streammusic`
+    /// first (the area's music, the battle music, its stingers, the
+    /// ambience and a conversation's track all play from there), else as
+    /// any sound. Only two names differ between the two places, both in
+    /// TSL. Its `mus_s_lightshort` and `mus_s_darkshort` in the archives
+    /// are the jingles of an alignment shift, and in `streammusic` they
+    /// are other pieces that conversations play (the prologue's
+    /// `treatinj.dlg`).
+    pub fn music(&self, resref: &str) -> Option<&Location> {
+        self.stream("streammusic", resref, ResType::WAV)
+            .or_else(|| self.sound(resref))
     }
 
     /// A voiced line's WAV: K1's `streamwaves`, TSL's `streamvoice`.
@@ -1049,50 +1483,90 @@ impl Resolver {
 
     fn find_exact(&self, resref: &str, restype: ResType) -> Option<Resolved<'_>> {
         let key = (resref.to_string(), restype);
-        let mut holders = self
-            .layers
-            .iter()
-            .rev()
-            .filter_map(|layer| Some((&**layer, layer.resources.get(&key)?)));
-        let (layer, location) = holders.next()?;
+        let mut winner: Option<(&Layer, &Location)> = None;
+        let mut shadowed = Vec::new();
+        for layer in self.layers.iter().rev() {
+            if let Some(location) = layer.resources.get(&key) {
+                if winner.is_none() {
+                    winner = Some((&**layer, location));
+                } else {
+                    shadowed.push((&**layer, location));
+                }
+            } else if layer.hidden.contains(&key) {
+                break;
+            }
+        }
+        let (layer, location) = winner?;
         Some(Resolved {
             layer,
             location,
-            shadowed: holders.collect(),
+            shadowed,
         })
     }
 
-    /// The first of `restypes` the highest layer holding any of them has,
-    /// with its type: a texture is a TPC or a TGA, and a TGA in `override/`
-    /// replaces the texture pack's TPC, as the games load mods. A long name
-    /// as `find` looks it up.
+    /// The copy of a texture the games load when it is held in more than one
+    /// of `restypes` (a TPC and a TGA, in that order), with its type. Both
+    /// games' executables first find the copy of each type that a lookup of
+    /// that type alone finds. They then take the type whose copy comes from
+    /// the best kind of source (`Rank::format_kind`). When two copies come
+    /// from sources of one kind, the type listed first wins, so a TPC beats
+    /// a TGA. A TGA in `override/` therefore replaces a texture pack's TPC,
+    /// but a TPC and a TGA both in `override/` load the TPC. A TGA in a
+    /// Workshop item's `override/` also loses to a TPC in the game's own
+    /// `override/`. A long name is looked up as `find` looks it up.
     pub fn find_any(&self, resref: &str, restypes: &[ResType]) -> Option<(ResType, Resolved<'_>)> {
         resrefs(resref).find_map(|resref| {
-            let restype = self.layers.iter().rev().find_map(|layer| {
-                restypes
-                    .iter()
-                    .copied()
-                    .find(|&restype| layer.resources.contains_key(&(resref.clone(), restype)))
-            })?;
-            Some((restype, self.find_exact(&resref, restype)?))
+            restypes
+                .iter()
+                .filter_map(|&restype| Some((restype, self.find_exact(&resref, restype)?)))
+                .reduce(|best, next| {
+                    let kind = |found: &(ResType, Resolved)| found.1.layer.rank.format_kind();
+                    if kind(&next) > kind(&best) {
+                        next
+                    } else {
+                        best
+                    }
+                })
         })
     }
 
-    /// The texture the games would pick for a name, parsed: the highest
-    /// layer's TPC or TGA (`find_any`). `None` when there is neither, the
-    /// reason when the one there does not read. A TGA's TXI is its loose
+    /// The texture the games would pick for a name, parsed: its TPC or its
+    /// TGA, as `find_any` chooses between them. `None` when there is neither, the
+    /// reason when the one there does not read. A TPC's frames are laid out
+    /// by its own TXI, else by a loose TXI from its layer or above it
+    /// (`txi_beside`). A TGA's TXI is its loose
     /// one, else the one in the TPC it replaces (`texture_txi`). A TGA whose
     /// TXI says `cube`
     /// holds a cube map's six faces, stacked. One whose TXI makes it a
     /// flip-book (`proceduretype cycle`) holds a sheet of its frames
     /// (`Texture::parse_tga_frames`); a sheet that does not divide into
     /// them is read as the one image it is.
+    /// Cache key for the winning image (`TPC`/`TGA`) and optional `TXI` file of
+    /// `name`, or `None` when missing or backed by an in-memory buffer.
+    #[allow(clippy::type_complexity)]
+    pub fn texture_cache_key(
+        &self,
+        name: &str,
+    ) -> Option<((PathBuf, u64, u64), Option<(PathBuf, u64, u64)>)> {
+        let (_, found) = self.find_any(name, &[ResType::TPC, ResType::TGA])?;
+        let (path, offset, size) = found.location.cache_key()?;
+        let txi = match self.find(name, ResType::TXI) {
+            Some(txi) => {
+                let (p, o, s) = txi.location.cache_key()?;
+                Some((p.to_path_buf(), o, s))
+            }
+            None => None,
+        };
+        Some(((path.to_path_buf(), offset, size), txi))
+    }
+
     pub fn read_texture(&self, name: &str) -> Option<Result<Texture, String>> {
         let (restype, found) = self.find_any(name, &[ResType::TPC, ResType::TGA])?;
         let bytes = found.location.read().map_err(|error| error.to_string());
         let parsed = bytes.and_then(|bytes| {
             let parsed = if restype == ResType::TPC {
-                Texture::parse_tpc(&bytes)
+                let loose = self.txi_beside(name, found.layer);
+                Texture::parse_tpc_with_txi(&bytes, loose.as_deref())
             } else {
                 let txi = texture_txi(None, |restype| self.read(name, restype));
                 let cube = (txi.as_ref())
@@ -1110,6 +1584,19 @@ impl Resolver {
         Some(parsed)
     }
 
+    /// The loose TXI of `name` that may lay out the frames of a TPC found in
+    /// `layer`: one from that layer or from a layer above it. A TXI from a
+    /// layer below the TPC was shipped for the texture the TPC replaces,
+    /// such as a stock TGA of the same name, so its frames describe another
+    /// image. `Texture::parse_tpc_with_txi` says what the TXI changes.
+    fn txi_beside(&self, name: &str, layer: &Layer) -> Option<Vec<u8>> {
+        let at = |layer: &Layer| (self.layers.iter()).position(|own| std::ptr::eq(&**own, layer));
+        let txi = self.find(name, ResType::TXI)?;
+        (at(txi.layer) >= at(layer))
+            .then(|| txi.location.read().ok())
+            .flatten()
+    }
+
     /// `read_texture`, `None` as well when it does not read.
     pub fn texture(&self, name: &str) -> Option<Texture> {
         self.read_texture(name)?.ok()
@@ -1119,6 +1606,44 @@ impl Resolver {
     /// does not read.
     pub fn read(&self, resref: &str, restype: ResType) -> Option<Vec<u8>> {
         self.find(resref, restype)?.location.read().ok()
+    }
+
+    /// Whether any copy of `(resref, restype)` in the stack comes from a mod
+    /// directory layer (`Resolved::is_mod`).
+    pub fn has_mod_copy(&self, resref: &str, restype: ResType) -> bool {
+        let Some(found) = self.find(resref, restype) else {
+            return false;
+        };
+        found.is_mod()
+            || found.shadowed.iter().any(|&(layer, location)| {
+                Resolved {
+                    layer,
+                    location,
+                    shadowed: Vec::new(),
+                }
+                .is_mod()
+            })
+    }
+
+    /// The resource's bytes from the base game archives alone (skipping
+    /// `override/`, Workshop, virtual mod folders, and synthetic layers built
+    /// on top of them); `None` when missing or unreadable.
+    pub fn read_base(&self, resref: &str, restype: ResType) -> Option<Vec<u8>> {
+        resrefs(resref).find_map(|resref| {
+            let key = (resref, restype);
+            for layer in self.layers.iter().rev() {
+                if layer.rank >= Rank::Directory {
+                    continue;
+                }
+                if let Some(location) = layer.resources.get(&key) {
+                    return location.read().ok();
+                }
+                if layer.hidden.contains(&key) {
+                    return None;
+                }
+            }
+            None
+        })
     }
 
     /// The 2DA `name`, read and parsed; `None` when it is missing or does
@@ -1141,6 +1666,12 @@ impl Resolver {
         })
     }
 
+    /// Every resref of `restype` in an `override/` folder, the game's own or
+    /// a Workshop item's, lowercase, once each: the files mods add.
+    pub fn override_names(&self, restype: ResType) -> Vec<String> {
+        self.names_in(restype, |layer| in_folder(&layer.name) == "override")
+    }
+
     fn names_in(&self, restype: ResType, keep: impl Fn(&Layer) -> bool) -> Vec<String> {
         let mut names: Vec<String> = self
             .layers
@@ -1158,8 +1689,12 @@ impl Resolver {
     /// Every name in every layer, resolved.
     pub fn all(&self) -> BTreeMap<&ResKey, Resolved<'_>> {
         let mut all = BTreeMap::new();
+        let mut hidden = BTreeSet::new();
         for layer in self.layers.iter().rev().map(|layer| &**layer) {
             for (key, location) in &layer.resources {
+                if hidden.contains(key) {
+                    continue;
+                }
                 all.entry(key)
                     .and_modify(|resolved: &mut Resolved| resolved.shadowed.push((layer, location)))
                     .or_insert(Resolved {
@@ -1167,6 +1702,11 @@ impl Resolver {
                         location,
                         shadowed: Vec::new(),
                     });
+            }
+            for key in &layer.hidden {
+                if !layer.resources.contains_key(key) {
+                    hidden.insert(key);
+                }
             }
         }
         all

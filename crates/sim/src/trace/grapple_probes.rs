@@ -71,7 +71,7 @@ fn grab_with(
     let reach = table.get(Anim::BOTH_KYLE_GRAB).length_ms() + grab::REACH_LEFT_MS[0];
     play(&format!(
         "scenario probe\nrules {rules}\nseed 7\n{before}{}begin\nwound 1 {hurt}\n\
-         duel 0 points={}\ntick 20\ntick 1 b0=alt {keys}\ntick {} {keys}\n{after}tick {}\n",
+         duel 0 points={}\ntick 20\ntick 1 b0=grab {keys}\ntick {} {keys}\n{after}tick {}\n",
         fighters(grabber, more),
         rules::duel::meters::POINTS_MAX,
         steps(reach),
@@ -84,8 +84,24 @@ fn grab(keys: &str) -> Result<Vec<Snapshot>, String> {
     grab_with("advanced", ("fists", ""), HURT, keys, ("", ""), 12_000)
 }
 
-/// Seat 0 presses alt attack: its body plays the grab, and its Stamina
-/// falls by `grab::USES`.
+/// With bare hands, alt attack kicks and does not start a grab.
+fn alt_attack_kicks_not_grabs() -> Result<String, String> {
+    let ticks = play(&format!(
+        "scenario probe\nrules advanced\nseed 7\n{}begin\nwound 1 {HURT}\n\
+         duel 0 points={}\ntick 20\ntick 1 b0=alt\ntick 20\n",
+        fighters("fists", ""),
+        rules::duel::meters::POINTS_MAX,
+    ))?;
+    let kicked = played(&ticks, 0, Anim::BOTH_A7_KICK_F);
+    let grabbed = played(&ticks, 0, Anim::BOTH_KYLE_GRAB);
+    check(
+        kicked && !grabbed,
+        format!("bare-handed alt attack: kicked {kicked}, grabbed {grabbed}"),
+    )
+}
+
+/// Seat 0 presses grab: its body plays the grab, and its Stamina
+/// falls by `grab::MISS_USES` on attempt and `grab::HOLD_USES` on connect.
 fn alt_attack_grabs() -> Result<String, String> {
     let ticks = grab("")?;
     let seen = states(&ticks, 0);
@@ -94,13 +110,11 @@ fn alt_attack_grabs() -> Result<String, String> {
         .iter()
         .map(|(_, f)| i32::from(f.saber.duel.points))
         .collect();
-    let lost = points.windows(2).map(|w| w[0] - w[1]).max().unwrap_or(0);
+    let total_lost: i32 = points.windows(2).map(|w| (w[0] - w[1]).max(0)).sum();
+    let want = grab::MISS_USES + grab::HOLD_USES;
     check(
-        grabbed && lost == grab::USES,
-        format!(
-            "the grab plays: {grabbed}; the most Stamina lost in a step {lost}, the rules ask {}",
-            grab::USES
-        ),
+        grabbed && total_lost == want,
+        format!("the grab plays: {grabbed}; total Stamina lost {total_lost}, the rules ask {want}"),
     )
 }
 
@@ -112,7 +126,7 @@ fn grab_miss_stumbles() -> Result<String, String> {
     let miss = table.get(Anim::BOTH_KYLE_MISS).length_ms();
     let ticks = play(&format!(
         "scenario probe\nrules advanced\nseed 7\n{}begin\nduel 0 points={}\n\
-         place 1 400 0 {} 180\ntick 20\ntick 1 b0=alt\ntick {} b0=attack\n",
+         place 1 400 0 {} 180\ntick 20\ntick 1 b0=grab\ntick {} b0=attack\n",
         fighters("fists", ""),
         rules::duel::meters::POINTS_MAX,
         0.125 - crate::motion::SOLE_Z,
@@ -191,7 +205,7 @@ fn finisher_by_start_key() -> Result<String, String> {
     for (start, reaching, finisher) in START_KEYS {
         let ticks = play(&format!(
             "scenario probe\nrules advanced\nseed 7\n{}begin\nwound 1 {HURT}\n\
-             duel 0 points={}\ntick 20\ntick 1 b0=alt {start}\ntick {} {reaching}\ntick {}\n",
+             duel 0 points={}\ntick 20\ntick 1 b0=grab {start}\ntick {} {reaching}\ntick {}\n",
             fighters("fists", ""),
             rules::duel::meters::POINTS_MAX,
             steps(reach),
@@ -258,7 +272,7 @@ fn grab_at_wall_keeps_victim_clear() -> Result<String, String> {
     let z = 0.125 - crate::motion::SOLE_Z;
     let ticks = play(&format!(
         "scenario probe\nrules advanced\nseed 7\n{}begin\nwound 1 {HURT}\nduel 0 points={}\n\
-         place 0 {} 0 {z} 180\nplace 1 {victim_x} 0 {z} 0\ntick 20\ntick 1 b0=alt\ntick {}\n",
+         place 0 {} 0 {z} 180\nplace 1 {victim_x} 0 {z} 0\ntick 20\ntick 1 b0=grab\ntick {}\n",
         fighters("fists", ""),
         rules::duel::meters::POINTS_MAX,
         victim_x + 40.0,
@@ -284,7 +298,7 @@ fn grabbed_victim_cannot_be_grabbed() -> Result<String, String> {
     let reach = table.get(Anim::BOTH_KYLE_GRAB).length_ms() + grab::REACH_LEFT_MS[0];
     let ticks = play(&format!(
         "scenario probe\nrules advanced\nseed 7\n{}begin\nwound 1 {HURT}\nduel 0 points={max}\n\
-         duel 2 points={max}\ntick 20\ntick 1 b0=alt\ntick {}\ntick 1 b2=alt t2=0\ntick {}\n",
+         duel 2 points={max}\ntick 20\ntick 1 b0=grab\ntick {}\ntick 1 b2=grab t2=0\ntick {}\n",
         fighters(
             "fists",
             "fighter 2 fists x=40 y=40 yaw=-90 defence=2 tiers=2 fp=100 hp=400\nsheet 2 bab=40\n"
@@ -311,7 +325,7 @@ fn no_beasts_or_droids() -> Result<String, String> {
         "scenario probe\nrules advanced\nseed 7\n\
          fighter 0 fists x=0 defence=2 tiers=2 fp=100 hp=400\nsheet 0 bab=40\n\
          creature fists x=40 yaw=180 hp=400 beast=1\nbegin\nduel 0 points={}\n\
-         tick 20 c0=0\ntick 1 b0=alt c0=0\ntick {} c0=0\n",
+         tick 20 c0=0\ntick 1 b0=grab c0=0\ntick {} c0=0\n",
         rules::duel::meters::POINTS_MAX,
         steps(4_000),
     ))?;
@@ -341,11 +355,77 @@ fn no_party_grab_without_friendly_fire() -> Result<String, String> {
     )
 }
 
-/// Under JA's rules alt attack with bare hands does not grab.
-fn no_grab_under_ja_rules() -> Result<String, String> {
+/// Under JA's rules, bare hands can grab too (at 0 Stamina cost).
+fn grab_under_ja_rules() -> Result<String, String> {
     let ticks = grab_with("ja", ("fists", ""), HURT, "", ("", ""), 2_000)?;
     let grabbed = played(&ticks, 0, Anim::BOTH_KYLE_GRAB);
-    check(!grabbed, format!("JA's rules: the grab plays {grabbed}"))
+    check(grabbed, format!("JA's rules: the grab plays {grabbed}"))
+}
+
+/// A grab takes a victim on a hillside. The report's save from Dantooine's
+/// plains had the player 1.15 m above the Mandalorian, 4.73 m away (a
+/// 14° slope): at a punch's reach on that slope, the victim stands lower
+/// than JA's flat 8 units allow, and is taken. A victim 1 m up a ledge at
+/// that reach is not.
+fn grab_on_a_slope() -> Result<String, String> {
+    use crate::world::grapples::level_within;
+    let reach = crate::world::strikes::player_punch_reach_m() / collision::UNIT;
+    let slope = 1.15 / 4.73;
+    let below = reach * slope;
+    let ledge = 1.0 / collision::UNIT;
+    check(
+        below > grab::HEIGHT_UNITS && below <= level_within(reach) && ledge > level_within(reach),
+        format!(
+            "at a punch's reach of {reach:.1} units: the slope's drop {below:.1}, the ledge {ledge:.1}, allowed {:.1} (flat {:.1})",
+            level_within(reach),
+            grab::HEIGHT_UNITS
+        ),
+    )
+}
+
+/// Seat 0 grabs seat 1, who lit its lightsaber with a press of attack and
+/// stands at full Stamina, facing the grabber or turned away from it
+/// (`away`). Whether seat 1 parried (`Move::K1_T_`), whether the grab
+/// held, and whether seat 0 stumbled.
+fn grab_a_blade(away: bool) -> Result<(bool, bool, bool), String> {
+    let table = duel_anims(&Missing::None)?;
+    let reach = table.get(Anim::BOTH_KYLE_GRAB).length_ms() + grab::REACH_LEFT_MS[0];
+    let points = rules::duel::meters::POINTS_MAX;
+    let turn = if away { " t1=180" } else { "" };
+    let ticks = play(&format!(
+        "scenario probe\nrules advanced\nseed 7\n\
+         fighter 0 fists x=0 defence=2 tiers=2 fp=100 hp={MAX_HP}\n\
+         fighter 1 medium x=40 yaw=180 defence=2 tiers=2 fp=0 hp={MAX_HP}\n\
+         sheet 0 bab=40\nbegin\nwound 1 {HURT}\ntick 1 b1=attack{turn}\ntick 200{turn}\n\
+         duel 0 points={points}\nduel 1 points={points}\n\
+         tick 1 b0=grab{turn}\ntick {}{turn}\n",
+        steps(reach + 1_000),
+    ))?;
+    let parried = states(&ticks, 1)
+        .iter()
+        .any(|(_, f)| f.saber.current_move == crate::combat::saber::Move::K1_T_);
+    let held = states(&ticks, 1).iter().any(|(_, f)| f.grapple.is_some());
+    Ok((parried, held, played(&ticks, 0, Anim::BOTH_KYLE_MISS)))
+}
+
+/// A victim that faces the grabber with a lit lightsaber, rested and not
+/// swinging, parries the grab: the grab does not hold, and the grabber
+/// recoils into the stumble.
+fn ready_blade_parries_grab() -> Result<String, String> {
+    let (parried, held, stumbled) = grab_a_blade(false)?;
+    check(
+        parried && !held && stumbled,
+        format!("a ready blade in front: parried {parried}, held {held}, stumbled {stumbled}"),
+    )
+}
+
+/// The same victim grabbed from behind does not parry, and the grab holds.
+fn grab_from_behind_passes_blade() -> Result<String, String> {
+    let (parried, held, _) = grab_a_blade(true)?;
+    check(
+        !parried && held,
+        format!("a ready blade, grabbed from behind: parried {parried}, held {held}"),
+    )
 }
 
 /// With a blade in hand alt attack does not grab.
@@ -380,7 +460,12 @@ fn finisher_blows_full_damage() -> Result<String, String> {
         sneak: 0,
         aim: 0,
     };
-    let p = damage::chance(&grabber, &Weapon::UNARMED, &target);
+    let p = damage::chance(
+        &grabber,
+        &Weapon::UNARMED,
+        &target,
+        crate::combat::passive::Game::K1,
+    );
     let mut bad = Vec::new();
     for seed in 0..20 {
         let rng = SimRng::new(seed, 1);
@@ -453,11 +538,12 @@ fn blow_count_matches_ja() -> Result<String, String> {
     check(wrong.is_empty(), format!("{wrong:?}"))
 }
 
-/// When the first or third finisher ends the victim is let go and knocked
-/// down. The second kills it instead (`finisher_two_kills_as_ragdoll`).
+/// When any finisher ends without killing its victim, the victim is let go
+/// alive and knocked down, and the second finisher does not keep playing its
+/// stand-up animation.
 fn victim_down_at_end() -> Result<String, String> {
     let mut wrong = Vec::new();
-    for (keys, finisher) in [("", 1u8), ("f0=-1", 3)] {
+    for (keys, finisher) in [("", 1u8), ("r0=1", 2), ("f0=-1", 3)] {
         let ticks = grab_with(
             "advanced",
             ("fists", ""),
@@ -467,12 +553,28 @@ fn victim_down_at_end() -> Result<String, String> {
             12_000,
         )?;
         let seen = states(&ticks, 1);
-        let end = seen.iter().rposition(|(_, f)| f.grapple.is_some());
-        let down = end
-            .and_then(|end| seen.get(end + 1))
-            .is_some_and(|(_, f)| f.saber.floored() && f.grapple.is_none());
+        let Some(end) = seen.iter().rposition(|(_, f)| f.grapple.is_some()) else {
+            wrong.push(format!("finisher {finisher}: never held"));
+            continue;
+        };
+        let released = seen.get(end + 1);
+        let down =
+            released.is_some_and(|(_, f)| f.alive() && f.saber.floored() && f.grapple.is_none());
         if !down {
-            wrong.push(format!("finisher {finisher}: not knocked down as it ended"));
+            wrong.push(format!(
+                "finisher {finisher}: not knocked down alive as it ended"
+            ));
+        }
+        if finisher == 2 {
+            let knocked = released.is_some_and(|(ps, _)| ps.legs.anim == Anim::BOTH_KNOCKDOWN2);
+            let continued = seen[end + 1..]
+                .iter()
+                .any(|(ps, _)| ps.legs.anim == Anim::BOTH_PLAYER_PA_2);
+            if !knocked || continued {
+                wrong.push(format!(
+                    "finisher 2: knockdown {knocked}, continued PA_2 {continued}"
+                ));
+            }
         }
     }
     check(wrong.is_empty(), format!("{wrong:?}"))
@@ -544,7 +646,7 @@ fn third_party_kill_waits_for_release() -> Result<String, String> {
     let reach = table.get(Anim::BOTH_KYLE_GRAB).length_ms() + grab::REACH_LEFT_MS[0];
     let ticks = play(&format!(
         "scenario probe\nrules advanced\nseed 7\n{}begin\nwound 1 1500\nduel 0 points={}\n\
-         tick 20\ntick 1 b0=alt\ntick {}\ntick {} b2=attack s2=1\ntick {}\n",
+         tick 20\ntick 1 b0=grab\ntick {}\ntick {} b2=attack s2=1\ntick {}\n",
         fighters(
             "fists",
             "fighter 2 fists x=40 y=30 yaw=-90 defence=2 tiers=2 fp=100 hp=400\nsheet 2 bab=40\n"
@@ -583,6 +685,53 @@ fn third_party_kill_waits_for_release() -> Result<String, String> {
     )
 }
 
+/// A third fighter kicks the victim again and again during the finisher. The
+/// kicks hurt it, but none knocks it down or moves it while it is held, and
+/// the finisher plays on to its end.
+fn kicked_victim_stays_held() -> Result<String, String> {
+    let table = duel_anims(&Missing::None)?;
+    let reach = table.get(Anim::BOTH_KYLE_GRAB).length_ms() + grab::REACH_LEFT_MS[0];
+    let run = |kicks: &str| {
+        play(&format!(
+            "scenario probe\nrules advanced\nseed 7\n{}begin\nwound 1 {HURT}\nduel 0 points={}\n\
+             tick 20\ntick 1 b0=grab\ntick {}\n{kicks}tick {}\n",
+            fighters(
+                "fists",
+                "fighter 2 fists x=47 y=24 yaw=-90 defence=2 tiers=2 fp=100 hp=400\n\
+                 sheet 2 bab=40\n"
+            ),
+            rules::duel::meters::POINTS_MAX,
+            steps(reach),
+            steps(6_000),
+        ))
+    };
+    let held = |ticks: &[Snapshot]| {
+        states(ticks, 1)
+            .iter()
+            .filter(|(_, f)| f.grapple.is_some())
+            .count()
+    };
+    let calm = held(&run("")?);
+    let ticks = run(&"tick 1 h2=kick\ntick 8\n".repeat(8))?;
+    let b = states(&ticks, 1);
+    let kicked = b.iter().any(|(_, f)| {
+        f.newest()
+            .any(|event| event.by == Some(crate::SimId(2)) && event.damage > 0)
+    });
+    let floored_held = b
+        .iter()
+        .filter(|(_, f)| f.grapple.is_some() && f.saber.floored())
+        .count();
+    let kicked_held = held(&ticks);
+    check(
+        kicked && floored_held == 0 && kicked_held == calm,
+        format!(
+            "the third fighter's kicks landed {kicked}; steps the victim lay down while held \
+             {floored_held}; held for {kicked_held} steps, {calm} without the kicks"
+        ),
+    )
+}
+
 /// The grabber knocked down during a finisher lets go: neither is held, and
 /// the victim falls.
 fn grabber_down_breaks() -> Result<String, String> {
@@ -609,7 +758,7 @@ fn mid_finisher(change: &str, hurt: i32) -> Result<Vec<Snapshot>, String> {
         .min(table.get(victim).length_ms());
     play(&format!(
         "scenario probe\nrules advanced\nseed 7\n{}begin\nwound 1 {hurt}\nduel 0 points={}\n\
-         tick 20\ntick 1 b0=alt r0=1\ntick {} r0=1\ntick {}\n{change}tick 1\ntick {}\n",
+         tick 20\ntick 1 b0=grab r0=1\ntick {} r0=1\ntick {}\n{change}tick 1\ntick {}\n",
         fighters("fists", ""),
         rules::duel::meters::POINTS_MAX,
         steps(reach),
@@ -755,11 +904,11 @@ fn enemy_never_grabs_healthy_target() -> Result<String, String> {
     )
 }
 
-/// Under JA's rules the enemy only punches, a hurt target too.
-fn no_new_moves_under_ja_rules() -> Result<String, String> {
+/// Under JA's rules a bare-handed enemy grabs a hurt target too.
+fn enemy_grabs_under_ja_rules() -> Result<String, String> {
     let (grabbed, punched) = enemy_against("ja", HURT)?;
     check(
-        !grabbed && punched,
+        grabbed && punched,
         format!("JA's rules, a target at 30% health: the enemy grabs {grabbed}, punches {punched}"),
     )
 }
@@ -810,18 +959,12 @@ fn throw_lands_near() -> Result<String, String> {
     )
 }
 
-/// The second finisher lets go `grab::LET_GO_MS` in, after its first slam:
-/// the victim is dead from that step, falls as a ragdoll from the pose it is
-/// in (`Fighter::blasted_ms`), and the rest of its clip never plays.
+/// When a blow in the second finisher marks the victim to die, the finisher
+/// lets go `grab::LET_GO_MS` in and the victim dies then, falling as a ragdoll
+/// from the pose it is in (`Fighter::blasted_ms`) without playing the rest
+/// of its clip.
 fn finisher_two_kills_as_ragdoll() -> Result<String, String> {
-    let ticks = grab_with(
-        "advanced",
-        ("fists", ""),
-        MAX_HP * 100,
-        "r0=1",
-        ("", ""),
-        12_000,
-    )?;
+    let ticks = grab_with("advanced", ("fists", ""), 150, "r0=1", ("", ""), 12_000)?;
     let seen: Vec<(u64, MotionState, Fighter)> = ticks
         .iter()
         .filter_map(|tick| {
@@ -829,6 +972,9 @@ fn finisher_two_kills_as_ragdoll() -> Result<String, String> {
             Some((tick.time_ms, entity.player?, entity.fighter?))
         })
         .collect();
+    let marked = seen
+        .iter()
+        .any(|(.., f)| f.grapple.is_some_and(|held| held.dead));
     let held = seen
         .iter()
         .rposition(|(.., f)| f.grapple.is_some())
@@ -840,12 +986,46 @@ fn finisher_two_kills_as_ragdoll() -> Result<String, String> {
         .iter()
         .any(|(_, ps, _)| ps.legs.anim == Anim::BOTH_PLAYER_PA_2);
     check(
-        dead && limp && !stood && ps.legs.anim != Anim::BOTH_PLAYER_PA_2,
+        marked && dead && limp && !stood && ps.legs.anim != Anim::BOTH_PLAYER_PA_2,
         format!(
-            "let go at {released} ms: dead {dead}; falls limp {limp} (from {} ms); its clip plays on after {stood}",
+            "marked {marked}; let go at {released} ms: dead {dead}; falls limp {limp} (from {} ms); its clip plays on after {stood}",
             f.blasted_ms
         ),
     )
+}
+
+/// Neutral outsiders, faction friends with friendly fire off, and plot NPCs
+/// are never grabbed, while ordinary hostile NPCs are grabbed.
+fn no_neutral_friendly_or_plot_grab() -> Result<String, String> {
+    let table = duel_anims(&Missing::None)?;
+    let reach = table.get(Anim::BOTH_KYLE_GRAB).length_ms() + grab::REACH_LEFT_MS[0];
+    let cases = [
+        ("neutral", "friendly off\n", "faction=friendly", false),
+        ("neutral_ff", "", "faction=friendly", false),
+        ("ally", "friendly off\n", "faction=ally", false),
+        ("plot", "friendly off\n", "plot=1", false),
+        ("hostile", "friendly off\n", "", true),
+    ];
+    let mut wrong = Vec::new();
+    for (label, before, creature_opts, want) in cases {
+        let ticks = play(&format!(
+            "scenario probe\nrules advanced\nseed 7\n{before}\
+             fighter 0 fists x=0 defence=2 tiers=2 fp=100 hp={MAX_HP}\n\
+             creature fists x=40 yaw=180 defence=2 tiers=2 fp=100 hp={MAX_HP} {creature_opts}\n\
+             sheet 0 bab=40\nbegin\nwound c0 {HURT}\nduel 0 points={}\n\
+             tick 20\ntick 1 b0=grab\ntick {}\ntick {}\n",
+            rules::duel::meters::POINTS_MAX,
+            steps(reach),
+            steps(2_000),
+        ))?;
+        let held = creature_states(&ticks)
+            .iter()
+            .any(|(_, f)| f.grapple.is_some());
+        if held != want {
+            wrong.push(format!("{label}: held {held}, want {want}"));
+        }
+    }
+    check(wrong.is_empty(), format!("{wrong:?}"))
 }
 
 /// The first placed creature's body and fight every tick.
@@ -873,7 +1053,7 @@ fn grab_gunner(keys: &str) -> Result<Vec<(MotionState, Fighter)>, String> {
          fighter 0 fists x=0 defence=2 tiers=2 fp=100 hp={MAX_HP}\nsheet 0 bab=40\n\
          creature rifle x=40 yaw=180 defence=2 tiers=2 fp=100 hp={MAX_HP}\n\
          begin\nwound c0 {HURT}\nduel 0 points={}\n\
-         tick 1 c0=0\ntick 1 b0=alt c0=0 {keys}\ntick {} c0=0 {keys}\ntick {} c0=0\n",
+         tick 1 c0=0\ntick 1 b0=grab c0=0 {keys}\ntick {} c0=0 {keys}\ntick {} c0=0\n",
         rules::duel::meters::POINTS_MAX,
         steps(reach),
         steps(12_000),
@@ -966,13 +1146,15 @@ fn finisher_three_throws_marked_victim_limp() -> Result<String, String> {
 type Probe = (&'static str, fn() -> Result<String, String>);
 
 pub fn probes() -> Checks {
-    let all: [Probe; 28] = [
+    let all: [Probe; 34] = [
+        ("kicked_victim_stays_held", kicked_victim_stays_held),
         (
             "finisher_three_throws_marked_victim_limp",
             finisher_three_throws_marked_victim_limp,
         ),
         ("finisher_by_start_key", finisher_by_start_key),
         ("held_victim_keeps_its_clip", held_victim_keeps_its_clip),
+        ("alt_attack_kicks_not_grabs", alt_attack_kicks_not_grabs),
         ("alt_attack_grabs", alt_attack_grabs),
         ("grab_miss_stumbles", grab_miss_stumbles),
         ("finisher_by_key", finisher_by_key),
@@ -990,8 +1172,13 @@ pub fn probes() -> Checks {
             "no_party_grab_without_friendly_fire",
             no_party_grab_without_friendly_fire,
         ),
-        ("no_grab_under_ja_rules", no_grab_under_ja_rules),
+        (
+            "no_neutral_friendly_or_plot_grab",
+            no_neutral_friendly_or_plot_grab,
+        ),
+        ("grab_under_ja_rules", grab_under_ja_rules),
         ("no_grab_with_weapon", no_grab_with_weapon),
+        ("grab_on_a_slope", grab_on_a_slope),
         ("finisher_blows_full_damage", finisher_blows_full_damage),
         ("blow_count_matches_ja", blow_count_matches_ja),
         ("victim_down_at_end", victim_down_at_end),
@@ -1015,7 +1202,12 @@ pub fn probes() -> Checks {
             "enemy_never_grabs_healthy_target",
             enemy_never_grabs_healthy_target,
         ),
-        ("no_new_moves_under_ja_rules", no_new_moves_under_ja_rules),
+        ("enemy_grabs_under_ja_rules", enemy_grabs_under_ja_rules),
+        ("ready_blade_parries_grab", ready_blade_parries_grab),
+        (
+            "grab_from_behind_passes_blade",
+            grab_from_behind_passes_blade,
+        ),
     ];
     all.into_iter().map(|(name, run)| (name, run())).collect()
 }

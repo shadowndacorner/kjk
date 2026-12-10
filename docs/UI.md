@@ -1,6 +1,27 @@
 # The game's screens (`ui`, `game::ui_view`)
 
 KOTOR's own `.gui` layouts, drawn by our GUI runtime over the live world.
+[`UI-GUIDELINES.md`](UI-GUIDELINES.md) holds the principles and the numbered rules every screen is held to.
+
+The tools for making a screen each have a page of their own.
+
+- [`UI-LAYOUTS.md`](UI-LAYOUTS.md) describes kjk's layout files, their
+  fields and repeated controls, the design tokens and the fonts.
+- [`UI-COMPONENTS.md`](UI-COMPONENTS.md) describes the components, what a
+  component's paint can use, and the steps to make a new one.
+- [`UI-CATALOGUE.md`](UI-CATALOGUE.md) describes the stories of every
+  screen, the control trees, the captures of play and the catalogue in the
+  game.
+- [`UI-LOOP.md`](UI-LOOP.md) describes the loop of editing a screen and
+  looking at it, with the watch, the headless catalogue and its command
+  file.
+
+A new screen is a module in `crates/ui/src/screens/` and one entry in
+`screens::SCREENS`. `screens::open` and the story stage read that table,
+and the options pages are in it too. A screen that needs stand-in data
+in the catalogue names a function of its own module in its entry
+(`screens::StandIn`, docs/UI-CATALOGUE.md, "Stand-ins").
+
 - **`fmt_odyssey::gui`** reads a layout; **`asset_odyssey::font`** a TXI
   bitmap font. Child extents are relative to the root; the frame is
   640 × 480 unless the root reaches past it (`mainmenu16x12`, `mipc28x6`).
@@ -8,7 +29,10 @@ KOTOR's own `.gui` layouts, drawn by our GUI runtime over the live world.
   `ControlState` into a `DrawList` of quads; `raster` draws one on the CPU
   (probes, `kjk gui render`). `screen::Stack` holds open screens: focus by
   `MOVETO` then direction, the pointer, lists, edit boxes, the veil;
-  screens raise `Intent`s. `screens/` has every screen; `vm::ViewModel` is
+  screens raise `Intent`s. A layout drawn under a screen (the in-game
+  menu bar, `Screen::under`) has its controls renumbered past the
+  screen's, so that the screen's `MOVETO` links never lead to the bar's
+  tabs. `screens/` has every screen; `vm::ViewModel` is
   all they read. `assets::GuiAssets` resolves layouts, textures, fonts,
   2DAs and the talk table.
 - **`game::ui_view`** steps the stack each frame and draws its layers
@@ -60,7 +84,9 @@ and the log says why. KOTOR 2 is read as installed, `override/` included
   (`skin::RENAMED`: the main menu, the party selection, the advanced
   graphics options). Screens are written for KOTOR 2's controls. A layout of the
   campaign's own world stays the campaign's, drawn with its art
-  (`skin::own`: the galaxy map, whose buttons are its planets). A layout drawn under
+  (`skin::own`). The galaxy map is one, because its buttons are its
+  planets. The loading screen is the other, because KOTOR 1's pictures have
+  a slot for its bar. A layout drawn under
   a screen's (the bar) is read from where the screen's came from.
 - A layout from an override folder (the game's own or a Workshop item's)
   is a mod's, unless it is one of the files Aspyr's update ships there
@@ -103,28 +129,35 @@ and the log says why. KOTOR 2 is read as installed, `override/` included
 - The inventory's and the store's filters sort items by kind
   (`vm::ItemKind`, from the template). An item row shows its icon in a
   square beside its name, as in KOTOR 2.
-- The main menu and loading screen show KOTOR 1's logos (the main menu
-  KOTOR 2's own in a KOTOR 2 campaign).
+- The main menu shows KOTOR 1's logo (KOTOR 2's own in a KOTOR 2
+  campaign). The loading screen is the campaign's own layout, so it shows
+  the campaign's own logo.
 - The main menu is in the game played last (`game::menu_figure`): the
   newer of the newest save (one's own or a copy of a host's) and the note
-  every machine keeps beside the saves of the module it last played and
-  how its game was won (`played.json`, `saves::Played`), so a guest who
-  never saves is kept up to date too. A KOTOR 1 game's menu is in KOTOR
-  1's colours with Malak (`mainmenu`); a KOTOR 2 game's in its own with
-  the story's Sith Lord, as KOTOR 2 picks him from its global
-  `GBL_MAIN_SITH_LORD` (the newest save's: its story, else its world):
-  Sion (`mainmenu01`; its prologue sets 0), Nihilus (`mainmenu03`;
-  meeting Visas sets 2), Traya (`mainmenu02`) once on Malachor V, and
-  after a game won the player's own character standing in the dark
-  side's stance on the empty stage (`mainmenu05`) after a dark-side end,
-  Kreia (`mainmenu04`) after a light-side one. One showing
-  of Nihilus in eight has the Twi'lek dancers KOTOR 2 ships and never
-  shows (`mainmenu06`). The model's smoke and mist play and its lights
-  light it, its ambient-only lights as the view's ambient; seen from its
-  `camerahook` through the 3D screens' lens (`STAGE_FOV` top to bottom)
-  at the layout's scale, its view reaching the window's sides
-  (`ControlState::wide`). `KJK_MENU_FIGURE=<model>`
-  stands a model there whatever the saves say.
+  every machine keeps beside the saves of the module it last played, how
+  its game was won, and how many times KOTOR 2 has been completed
+  (`played.json`, `saves::Played`), so a guest who never saves is kept up
+  to date too. A KOTOR 1 game's menu is in KOTOR 1's colours with Malak
+  (`mainmenu`); a KOTOR 2 game's in its own with the story's Sith Lord,
+  as KOTOR 2 picks him from its global `GBL_MAIN_SITH_LORD` (the newest
+  save's: its story, else its world): Sion (`mainmenu01`; `001EBO` and
+  `101PER` set 0), `mainmenu02` (1; TSLRCM replaces it with Nihilus and
+  the dancing Twi'leks and sets 1 in `k_align_movie` once
+  `GBL_GAME_COMPLETE > 2`), Nihilus (`mainmenu03`; meeting Visas sets 2
+  when `GBL_GAME_COMPLETE <= 2`), Kreia (`mainmenu04`; `262TEL` `atrend3`
+  sets 3 for light or neutral), the player's own dark-side character
+  standing in the dark side's stance on the empty stage (`mainmenu05`;
+  `262TEL` `atrend3` sets 4 for dark side), and `mainmenu06` (5; vanilla's
+  `k_align_movie` sets 5 once `GBL_GAME_COMPLETE > 2`). After a game
+  won, the player's own character stands there after a dark-side end,
+  and Kreia after a light-side one. New KOTOR 2 games seed
+  `GBL_GAME_COMPLETE` from `played.json`'s `tsl_completed` (matching
+  `GameCompleted` in `swkotor2.ini`). The model's smoke and mist play
+  and its lights light it, its ambient-only lights as the view's ambient;
+  seen from its `camerahook` through the 3D screens' lens (`STAGE_FOV`
+  top to bottom) at the layout's scale, its view reaching the window's
+  sides (`ControlState::wide`). `KJK_MENU_FIGURE=<model>` stands a model
+  there whatever the saves say.
 - 3D views (`game::gui_scene`): a screen names one per control
   (`ui::vm::SceneView`: the main menu's turning model, the character
   page's party member, class select's six figures, the upgrade bench's
@@ -228,8 +261,9 @@ and the log says why. KOTOR 2 is read as installed, `override/` included
   soldier's) `appearance_l`, a Consular's (K1's scoundrel's)
   `appearance_s`, any other's `appearancenumber`. Scores as K1's (30
   points from 8, 18 at most, a raise 1 to 3). Skill points are the
-  class's and the INT modifier whole, not K1's half of them, at least 1,
-  times 4 (TSL's tables halve `skillpointbase` instead:
+  class's and the INT modifier whole (`rules::skill_points`, where TSL's
+  tables already halve `skillpointbase` and K1 halves only `skillpointbase`
+  at level 1 before adding the INT modifier, times 4:
   `Classes::whole_skill_points`). The first level's feat picks
   (`featgain.2da`) and granted feats as K1's; no powers: neither game's
   creation has a power step, and TSL saves its character knowing none
@@ -279,8 +313,17 @@ and the log says why. KOTOR 2 is read as installed, `override/` included
   components. `kjk gui screen tsl workbench` (`chemical`) draws them for a
   stand-in maker; `kjk sim probes --only "tsl workbench"` opens the
   prologue's bench with its own script and makes the tutorial's repair
-  kit; UI probe `bench_screens`. Item names leave out TSL's sort keys in
-  braces (`{cr 02}Crystal, Rubat`, `fmt_odyssey::tlk::unbraced`, as
+  kit. The same probes open the Ebon Hawk's bench while Bao-Dur leads
+  the party, and he makes the upgrade `u_r_targ_01`, which only
+  his skills reach. The bench's maker is the character the player
+  controls, because TSL's panel reads `GetPlayerCreature()`. While the
+  bench's conversation runs, the maker is the player's body that uses
+  the conversation. Otherwise, when a guest's companion used the bench,
+  the maker is that companion. Otherwise the maker is the body the first
+  player acts through, which is the companion leading, while one leads. The
+  maker is not the main character that the benches' scripts pass. UI
+  probe `bench_screens`. Item names leave out TSL's sort keys in braces
+  (`{cr 02}Crystal, Rubat`, `fmt_odyssey::tlk::unbraced`, as
   conversations' lines do; UI probe `item_names_unbraced`), and so do
   objects' names wherever a screen shows one (the target label, a
   speaker, a container, the message log; `ui::strings::name`): a
@@ -307,9 +350,10 @@ save on the Host screen, and when a guest joins. It is made from KOTOR 2's
 party selection layout (`partyselect_p`), whose pieces are moved and copied:
 the Players and Game panels and the description strip are copies of the
 panel behind the companion's name, the player portraits are copies of the
-companion portraits, and the saber rules and collision rows are copies of
-the Add button. The companions keep the layout's own portraits, set in one
-row of at most ten. Every piece is KOTOR 2's own art. A companion the story
+companion portraits, and the saber rules, collision and "Show chosen
+replies" rows are copies of the Add button. The companions keep the layout's own portraits, set in one
+row with the main character. The row holds up to twelve companions and the
+main character. Every piece is KOTOR 2's own art. A companion the story
 took away shows the layout's "no companion" art in place of the portrait,
 as KOTOR 2's party selection shows one who is not available. The player
 slots are the screen's main part, with larger portraits than the
@@ -342,7 +386,10 @@ party carries and wears that takes upgrades (weapons by kind, body armour:
 each kind it takes, two for its power crystals; the item's icon shows in
 each). The bench works on a copy, as TSL's: a slot chosen lists an empty
 row (taking out what is in it; not for a colour crystal, which stays
-until another takes its place), what is in it, then what the party
+until another takes its place), what is in it, the part it held when the
+bench opened if the visit took that part out (KOTOR 2's executable puts a
+part taken out back in the party's inventory at once, so the list offers
+it again), then what the party
 carries that fits it and no other slot of the visit takes (`LB_ITEMS`,
 from its top; one of an upgrade level above the item's greyed, refused
 with the game's message box 116713); a row chosen changes the copy and
@@ -479,7 +526,10 @@ shows (`ShowGalaxyMap`, `docs/WORLD-STATE.md`): KOTOR 1's own layout and
 art, not KOTOR 2's, whose buttons are KOTOR 2's planets (`skin::OWN`).
 The planets the scripts made available stand on their buttons
 (`planetary.2da`'s `guitag`; the rest hidden), those not selectable
-greyed. It opens on the planet the script named (where the party is):
+greyed. Each button shows its row's `icon` in place of the layout's
+picture, as both games do. A mod's table may name any control of a mod's
+layout as a planet's button, not only those whose tags start with
+`LBL_Planet_`. It opens on the planet the script named (where the party is):
 chosen, its name and description (`planetary.2da`), and its model
 turning in the 3D view (`planetary.2da`'s `model`, seen from its
 `camerahook`, lit by its own aurora light). A selectable planet pressed is
@@ -491,12 +541,12 @@ The credits (`credits`, KOTOR 2's `credits_p`, skinned), which a script
 starts (`StartCreditSequence`: K1's ending): each `credits.2da` row's
 block of names rises through the list on black (`ListView::roll`, 40
 layout pixels a second [verify]), the music `credits` looping, then the
-main menu; Back goes there at once. The game's end without its death
-screen (`EndGame(FALSE)`) is the main menu at once, unless credits roll;
-both wait for the movies before them. A game won is noted beside the
-saves with each player's own character as it ended (`played.json`), for
-the main menu. With its death screen the game is
-lost: the fall's box (below).
+main menu; Back goes there at once. The game's end (`EndGame(FALSE)`)
+after credits or a credits-rolling ending movie goes to the main menu
+once credits finish, and notes the game won beside the saves with each
+player's own character as it ended (`played.json`); without credits, it
+is lost (the fall's box below). Both wait for the movies before them.
+With its death screen (`EndGame(TRUE)`) the game is lost too.
 
 Pazaak (`pazaak_wager`, `pazaak_setup`, `pazaak_game`;
 `game::pazaak_view`, `docs/PAZAAK.md`) is KOTOR's three screens over
@@ -589,8 +639,10 @@ no text until the next line), and the
 cinematic overlay keeps only the voice. A message longer than its box is
 cut.
 
-Real time: nothing pauses. The character idles under a screen and can be
-hurt; death closes every screen. One exception keeps the scripts as the
+Real time: in a game others can join, nothing pauses. The character idles
+under a screen and can be hurt; death closes every screen. A game played
+alone holds the world while any menu is open, except a computer's screen
+and pazaak (`sim_host::menu_holds_world`). One exception keeps the scripts as the
 games run them: both games pause while their upgrade bench is up, so a
 script that shows the bench and then delays code (`DelayCommand`) means
 that code to run after the bench. The code that script delays from then
@@ -628,7 +680,7 @@ Running and checking:
 - Breaks and ready checks (`game::party_calls`, `PARTY.md`): Z calls
   or ends a break (during another's, it asks and is told it is not its
   own), Y is ready (the host's after 5 s: go now), the in-game
-  menu's autopause button is Break/Resume, the banner (KOTOR's combat
+  menu's autopause button is Pause/Resume (in combat too), the banner (KOTOR's combat
   message) over everything; console `ui break|resume|ready|force`.
 - The party's leader (`game::leader_view`, `WORLD-STATE.md`, "The
   leader"): Tab (KOTOR's `ChangeChar`; key mapping "Switch party leader")
@@ -656,7 +708,11 @@ Running and checking:
   offers Security too (below). The host's answer is the feedback log's,
   in the game's own lines. `kjk play --skill security=N` gives the
   players N ranks.
-- Console verbs: `ui open <screen>`, `ui show <layout>`, `ui press <TAG>`,
+- Console verbs: `ui open <screen>`, `ui show <layout>`, `ui capture NAME [FOLDER]`
+  (the view model of that moment as a capture of play; "Captures of play"
+  below), `ui press <TAG>` (`ui press <TAG> 300ms`: that long after the
+  command, so a `film` that follows it films the press. With no screen
+  open, the press is dropped and the console says so),
   `ui nav up|down|left|right|activate`, `ui type <text>`, `ui back`,
   `ui close`, `ui security [spike]`, `ui use TAG open|close|talk|use` (a
   Use of the nearest object so tagged), `ui wear TEMPLATE` and `ui unwear
@@ -669,14 +725,23 @@ Running and checking:
   template, e.g. `*bag2` for remains, as if the crosshair
   were on it; `ui target` lets it go; a walk there steers headless too), `ui act` (the
   use key on the target; `ui act N`: choice N first, from 0), `ui holster` (the
-  holster key), `ui swap` (the weapon swap key), `ui solo on|off` (solo mode, as
+  holster key), `ui swap` (the weapon swap key), `ui report` (the report key,
+  F12: the screenshot, the frames' times and the report box), `ui solo on|off` (solo mode, as
   the solo key turns it), `ui form ROW` (TSL's Form of that `spells.2da` row in use,
   as the next-Form key picks one), `ui portrait 2|3` (a click on the HUD's second
   or third portrait), `ui watch 2|3` (a click on that portrait's pazaak
   icon), `ui set KEY VALUE` (a setting changed as the options screens
   change it: `ui set display.size 800x600`), `ui camera orbit YAW PITCH`
   / `ui camera orbit off` / `ui camera zoom STEPS` (the camera's orbit held
-  and turned there, let go, a zoom; `MOVEMENT.md`), and `ui script upgrade|levelup|party|death|credits|end|box
+  and turned there, let go, a zoom; `MOVEMENT.md`), `ui photo on` / `ui
+  photo on X Y Z PITCH YAW [FOV]` / `ui photo off` (photo mode turned on at
+  the shot the player sees or at that place, metres in game space and
+  degrees, and turned off), `ui photo speed stopped|tenth|quarter|normal`,
+  `ui photo hide` (the player's own character hidden or shown), `ui photo
+  step` (one tick of a stopped replay) and `ui photo fly FORWARD RIGHT UP
+  [TURN_RIGHT TURN_DOWN]` (the photo camera's move held, each from -1 to 1,
+  and its turn in degrees a second; `ui photo fly 0 0 0` lets go;
+  `game::photo_mode`), and `ui script upgrade|levelup|party|death|credits|end|box
   <strref>|movie <name>|galaxy <planet> [<available> <selectable>]` (`party` lists no
   companions: `ui open party` in play shows the host's table; rows by commas,
   `ui script galaxy 3 1,3,4,5,6,7,9 3,4,5,6,7`) (a store opens
@@ -685,10 +750,23 @@ Running and checking:
   screen picks it), `ui leave` (Leave; watching a pazaak match, its
   Leave), and on the host's screen `ui
   accept` and `ui end` (the request card's keys; they wait as the keys
-  do), for scripted runs and `cargo xtask duo`.
+  do), for scripted runs and `cargo xtask duo`. `ui reply` also answers in
+  a headless run with no keys, such as a save loaded with `--load`.
 - `kjk gui probes` runs the checks the approved test `gui_layouts` asserts.
   `kjk gui render k1 <layout>` draws one layout; `kjk gui sweep` paints
   every layout of each install; `kjk gui sheet` makes a contact sheet.
+  `kjk gui monkey k1` sends random input to the graphics menu from fixed
+  seeds and checks the rules of its flow after every step
+  (`--first`, `--seeds`, `--steps`).
+- **Control trees** is described in docs/UI-CATALOGUE.md, "Control trees".
+- **UI catalogue** is described in docs/UI-CATALOGUE.md.
+- **Captures of play** is described in docs/UI-CATALOGUE.md, "Captures of play".
+- **The catalogue in the game** is described in docs/UI-CATALOGUE.md, "The catalogue in the game".
+- **3D views in the catalogue** is described in docs/UI-CATALOGUE.md, "3D views in the catalogue".
+- **Working with the catalogue** is described in docs/UI-LOOP.md.
+- **Design tokens** is described in docs/UI-LAYOUTS.md, "Design tokens".
+- **Layout files** is described in docs/UI-LAYOUTS.md.
+- **Components** is described in docs/UI-COMPONENTS.md.
 - Settings live in the user's config folder (`KJK_SETTINGS` overrides it).
 - The options (`ui::screens::options`, a table per page): gameplay's
   inverted camera and its Camera page (ours, on TSL's unused second
@@ -701,7 +779,8 @@ Running and checking:
   mouse's sensitivity and buttons, key mapping, the
   four volumes (`SOUND.md`), and the graphics (`game::display`):
   brightness (a gamma over the whole frame in `ui_composite`, a half to
-  twice, 1 in the middle), the screen resolution (`optresolution`: windows
+  twice, 1 in the middle), the screen resolution (the graphics menu's
+  Window Mode and Resolution rows, `screens::graphics`: windows
   of common sizes that fit the screen, largest first, borderless, and, on
   Linux only, the screen's own fullscreen modes; sizes in the screen's
   pixels; the window's present one chosen). On Windows and macOS the list
@@ -712,13 +791,22 @@ Running and checking:
   switch, the game stopped answering, and the player could not get back to
   the desktop without turning the PC off. Borderless changes no mode and
   is not topmost. A change of display is put to the window once, after its
-  screen is known. The graphics page also has the advanced page's
-  anti-aliasing (off, 2x, 4x, on every
-  camera drawing to the window; TAA, kjk's own upscaler at Quality,
-  Balanced, Performance and Ultra Performance (`game::upscale`), and DLAA
-  and DLSS's four qualities
-  where the build has DLSS and the card offers it, `game::temporal`,
-  README.md), Lighting and v-sync, with Cancel. A row of the
+  screen is known. The graphics page also has the anti-aliasing, Lighting
+  and v-sync, with Cancel. The anti-aliasing is two rows on the Quality
+  tab (`display.msaa`, `game::temporal`, README.md). Anti-Aliasing chooses
+  the method. Off, 2x and 4x take that many samples on every camera
+  drawing to the window. TAA, FSR, DLAA and DLSS blend frames together.
+  FSR is AMD's FSR 3.1 upscaler, offered on every card in a build with
+  FSR. DLAA and DLSS are offered where the build has DLSS and the card
+  offers it. FSR comes after TAA in the list because both work on every
+  card. Upscaling Quality chooses the tier of TAA, FSR or DLSS: Native,
+  Quality, Balanced, Performance or Ultra Performance. TAA below Native is
+  kjk's own upscaler (`game::upscale`). DLSS has no Native and shows
+  Quality in its place. The tier is kept between TAA, FSR and DLSS. A
+  Native that TAA or FSR had comes back after a trip through DLSS. When
+  FSR fails in a run, the game draws with TAA at the same tier. The
+  Anti-Aliasing row then reads "FSR (failed)", and the description of
+  both rows says which TAA draws instead (`ViewModel::fsr_failed`). A row of the
   resolution list is chosen by a click, or by Enter or the pad's A. The
   pointer passing over a row does not choose it. This is a deliberate
   difference from KOTOR 2's other lists, where the row under the pointer is
@@ -749,9 +837,23 @@ Running and checking:
   On darkens the room's light in corners and where characters and objects
   stand close to each other, to walls or to the floor
   (`game::ambient_occlusion`, LIGHTING-PLAN.md). It needs Enhanced lighting,
-  and TAA, DLSS or kjk's own upscaler. Under Classic lighting or
+  and TAA, FSR, DLAA, DLSS or kjk's own upscaler. Under Classic lighting or
   multisampling it has no effect. KOTOR 2 has no such option, so this is
   also a deliberate change.
+  During play, the graphics menu is a datapad docked to the window's left
+  edge, and the world shows to its right (`game::ui_view::rest_scene`).
+  While the machine keeps up, the world beside the datapad is drawn on
+  every frame, as in play. In a game played alone, play stands still
+  while the datapad is open, as under any menu. The world rests only when
+  a frame that draws it takes more than 40 ms. That time is the middle
+  time of the last 15 frames that drew the world, or of as many as last
+  0.5 seconds. A resting world shows
+  its last frame as a still. It is drawn again as rarely as keeps it to
+  10% of the time, and no more often than 4 times a second. It goes live
+  again once its frames take less than 30 ms. A change can make the frames
+  that draw the world at least twice as slow as when the menu opened. The
+  game then asks "Keep these settings?" and puts the change back after 15
+  seconds without an answer (`game::graphics_guard`).
   Greyed: texture quality,
   the advanced sound page, the feedback list,
   difficulty, auto level-up, autosave and the minigames' axis. `dump`'s
@@ -760,7 +862,8 @@ Running and checking:
   `COMBAT.md`); only the main menu opens that page.
 - The Interface page (`options_interface`) is kjk's own. KOTOR 2 has no
   such page. The graphics page opens it from the unused force speed box,
-  drawn as a button. The page is a list of option rows on the Feedback
+  drawn as a button (or added one row below the grass box when a
+  pre-Aspyr or modded graphics layout lacks `CB_FORCESPEED`). The page is a list of option rows on the Feedback
   page's layout (`optfeedback`), under the title "Interface", with the
   Feedback page's description box, Default button and Close button. Any
   options page can be built as such a list (`screens::options::Line`). A
@@ -771,7 +874,7 @@ Running and checking:
   value, and the last value wraps to the first. Left and Right on the
   keyboard and the pad step it back and on while it is the list's cursor
   row. The Feedback page itself is KOTOR 2's and is unchanged. The
-  Interface page's seven rows are all deliberate additions to KOTOR 2:
+  Interface page's eight rows are all deliberate additions to KOTOR 2:
   - Menu width (`display.menu_width`): Fill the screen, Up to 16:9 or 4:3.
   - Maintain image aspect ratio (`display.image_aspect`).
   - Text size (`display.small_fonts`): KOTOR 2's "Use Small Fonts", which
@@ -808,6 +911,11 @@ Running and checking:
     GPU and the CPU rest between frames. With V-Sync on as well, the lower
     of the two rates holds. The sim keeps its own clock, so the limit never
     changes what the sim does.
+  - Join nearby conversations (`game.join_talks`, on while unset). In
+    co-op, a player with it on joins a conversation the main character's
+    player starts when they stand within 10 meters, can see it, and are
+    free (`DIALOGUE.md`, "Joining nearby"). The player's game tells the
+    host as the option changes and each time it joins.
   - Two safety ceilings apply to a game with a window (issue 318). When
     V-Sync is off and the limit is Off, play is held to 240 frames per
     second. While a screen is open or the window is in the background, the
@@ -901,7 +1009,7 @@ Running and checking:
   rounded rim (its option buttons' `uibit_brdr_16wc`/`16we`) in the
   campaign's colour over a dark fill, "COMBAT DEBUG", then a row per key
   (the key in the highlight colour, what it does, its state at the right:
-  the foe F2 calls in, god mode bright when on).
+  the foe F3 calls in, god mode bright when on).
 The equip page: a slot chosen lists what the party carries that fits it,
 after "None" and, on a line of its own, what the slot holds marked
 "(Equipped)" (choosing that row changes nothing; the list's rows grow to
@@ -948,14 +1056,36 @@ seat's, `headgear.hidden.<tag>` for a companion's, `game::headgear`), kept
 in their settings file, so another player in co-op still sees it.
 
 An item's description, wherever a screen shows one (equip, inventory,
-store, workbench, upgrade bench: `game::character::described`), is its
-UTI's `DescIdentified`; in TSL, once Bao-Dur has been met (his influence
-set: `Screens::bao_dur_met`, KJKS 65), one of the base items he cannot
-equip (the Jedi robes, the armoured flight suit, the Zeison Sha armour,
-and a sonic grenade, QUIRKS.md Q-0266) begins with "Cannot Equip:" and
-"Bao-Dur" then a blank line, as TSL's executable writes it
-(`sim::cannot_equip`). The executable's other lines there (what the item
-asks of its wearer, its properties) are not written here.
+store, workbench, upgrade bench: `game::character::described`), begins
+with what a character needs to use the item (`ItemLook::requirements`),
+as both games' executables write it. Each kind of requirement has a
+heading from the talk table, then a line for each requirement, then a
+blank line.
+
+- "Feats Required" (both games) names the feats the base item requires
+  (`baseitems.2da` `reqfeat0` to `reqfeat4`), then the feats of the item's
+  feat limitation properties (`itempropdef.2da` row 57). An armour names
+  only the highest armour proficiency its base item requires, so heavy
+  armour shows "Armor Proficiency -  Heavy" and not Light or Medium. A
+  feat name's colon becomes " - ", and the space after the colon stays,
+  as in both games.
+- KOTOR 2 writes "Attributes Required" before the feats, a line such as
+  "Minimum Constitution: 12" for each attribute limitation (row 69, the
+  minimum read from `iprp_attribcost.2da`). Its implants need these, not
+  feats.
+- KOTOR 2 writes "Gender Required", "Race Required" and "Useable By"
+  after the feats, for the gender, subrace and companion limitations
+  (rows 60, 61 and 62). A companion limitation of row 0 names the player.
+
+Grenades, lightsaber crystals and KOTOR 2's rockets (`itemtype` 6, 46
+and 49) list no requirements. The limitation properties listed as
+requirements are not listed again among the stats. In TSL, once Bao-Dur
+has been met (his influence set: `Screens::bao_dur_met`, KJKS 65), one of
+the base items he cannot equip (the Jedi robes, the armoured flight suit,
+the Zeison Sha armour, and a sonic grenade, QUIRKS.md Q-0266) then has
+"Cannot Equip:" and "Bao-Dur" then a blank line, as TSL's executable
+writes it (`sim::cannot_equip`). The stats follow, then the UTI's
+`DescIdentified`.
 
 
 The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
@@ -1150,10 +1280,10 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
 - The power wheel (`game::wheel_view`, `ui::screens::wheel`). Holding
   `Power wheel` (F, RB on a pad) opens one ring of everything
   the character can use that is not on its bar and not hidden
-  (`bar::wheel`). An item kind on the bar stays on the wheel while the
-  character carries two or more different items of that kind. The ring
-  lists offensive powers, then defensive powers, then item kinds, then
-  mines, stealth mode and feat attacks (`bar::Group`), with a small gap
+  (`bar::wheel`). An item kind stays on the wheel while the
+  character carries any item of that kind, even when the kind is on the
+  bar. The ring lists offensive powers, then defensive powers, then item
+  kinds, then mines, stealth mode and feat attacks (`bar::Group`), with a small gap
   between groups. A power used on an enemy (`spells.2da` `hostilesetting`)
   is offensive, and every other power is defensive. The mouse or the right
   stick points at an entry, and letting go of the key uses it. A small dot
@@ -1247,6 +1377,58 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   recolouring would make yellow; K1's "Item(s) Received" has no place for
   the names, so they follow it as KOTOR 2's line has them
   (`game::progress`, `ui::screens::status_summary`).
+
+## The console
+
+The console is disabled by default until you bind **Console** in Key
+Mapping (Game category), which both sets its toggle key and enables the
+console and solo cheats. Runs started with `--cmds` or `KJK_CONSOLE=1`
+have the console enabled automatically (falling back to `` ` `` when
+**Console** is unbound). The console cannot open while a movie is
+playing.
+
+The console drops down from the top of the window (40% of window height,
+minimum 8 log lines) and draws over the HUD, menus, and dialogue without
+pushing a screen onto the stack. It always uses KOTOR 2's UI colors and
+button-rim art, with the Messages log font (errors in red) and Messages
+scrollbar.
+
+While open, the console captures all keyboard, mouse wheel, and mouse
+button input so gameplay and underlying screens stay idle. It counts as an
+open UI (`UiOpen`), freeing the cursor and marking the player busy in
+co-op, without pausing the game.
+
+- `Left`, `Right`, `Home`, `End` move the cursor; `Backspace` and `Delete`
+  delete characters (max 256 characters per line).
+- `Enter` runs the current input line. When no suggestions are open, `Up`
+  and `Down` browse the last 200 commands (persisted in
+  `console-history.txt` next to the settings file).
+- `Ctrl+V` (`Cmd+V` on macOS) pastes text; multi-line pastes run each
+  non-empty line in order (up to 64 lines). `Ctrl+C` copies the input line;
+  `Ctrl+L` clears the output log.
+- `Page Up`, `Page Down`, and the mouse wheel scroll the log.
+- Typing updates up to 8 autocomplete suggestions below the console
+  (hidden when the line is empty); item suggestions also display the
+  in-game item name. `Tab`, `Shift+Tab`, `Up`, and `Down` highlight a
+  suggestion, and `Enter` or clicking inserts it. Suggestions are never
+  applied unless explicitly selected.
+- `Tab` completes the word before the cursor, filling it immediately when
+  only one match exists.
+- `Escape` closes the suggestion list first, then closes the console.
+- After typing a command name, remaining usage arguments appear dimmed
+  after the line (e.g. `giveitem ` shows `TEMPLATE [COUNT]`).
+
+Headless scripts drive the overlay with `ui console open`, `ui console
+close`, `ui console type WORDS`, `ui console paste WORDS` (`\n` between
+lines), and `ui console key NAME` (`tab`, `backtab`, `enter`, `backspace`,
+`delete`, `left`, `right`, `home`, `end`, `up`, `down`, `pageup`,
+`pagedown`, `escape`, `copy`, `clear`, `space`)
+(`game::console_view`, `ui::screens::console`).
+
+Saves created after using a cheat command outside test maps display
+**Cheats used** on the Load Game, Save Game, Solo, and Host screens (in
+KOTOR 2's unused time-played label). Bug reports include `console.txt`
+with the cheats flag and console log.
 
 ## The minimap and the map page
 
@@ -1456,7 +1638,11 @@ KOTOR names the area a door or exit leads to while the player faces it:
   (`targeting.transition.reach`): a door by its pick volume, standing
   ahead; a trigger by its outline, where the line first crosses it. It
   must be in sight of the player's eyes; the nearest wins, asked again
-  every frame (nothing holds). Only while the HUD is up and no screen.
+  every frame (nothing holds). Only while the HUD is up and no screen. A
+  static door is not named while it is closed. Both games' programs treat
+  a static door as scenery, which the player can neither target nor use.
+  A script can still open one, and once it is open, the banner names it
+  and walking into its doorway leads out (`ObjectData::is_static_door`).
 - **What**: its `TransitionDestin`, cut as KOTOR's client cuts it: the
   part after the first dash and the character after it ("Taris - Upper
   City South" shows "Upper City South"); none without a name.

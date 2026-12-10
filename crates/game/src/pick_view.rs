@@ -279,6 +279,7 @@ impl Picking {
                 "stim" => Shelf::Stim,
                 "shield" => Shelf::Shield,
                 "grenade" => Shelf::Grenade,
+                "launcher" => Shelf::Launcher,
                 _ => return None,
             })
         };
@@ -338,7 +339,10 @@ impl Picking {
                 }
             }
         }
+        // A tap: held for this frame too, so that a single blade's style
+        // cycles (`sim_host::player_command`).
         if std::mem::take(&mut self.feat_by_script) {
+            actions.set_held(Key::NextFeat, true);
             actions.set_pressed(Key::NextFeat);
         }
         self.was_by_script = self.held_by_script;
@@ -480,6 +484,11 @@ pub fn kinds(
     let mut out: [Vec<Kind>; SHELVES] = Default::default();
     for kind in rows {
         let on = kind.kind();
+        if on == sim::combat::items::Use::Launcher
+            && !sheet.gear.has(sim::combat::gear::traits::WRIST_LAUNCHER)
+        {
+            continue;
+        }
         let slot = sheet
             .items
             .iter()
@@ -773,7 +782,7 @@ fn bar_slot_keys() -> Result<String, String> {
         keys: keys(&bar),
         ..Picking::default()
     };
-    let want = [Some(BAR[0]), None, None, Some(BAR[2])];
+    let want = [Some(BAR[0]), None, None, Some(BAR[2]), None];
     let commands: [&[&str]; 4] = [
         &["key", "hold", "grenade"],
         &["key", "hold", "stim"],

@@ -7,24 +7,17 @@
 # "pre-release" is ticked: then the branch it ran on gets a draft
 # pre-release, tagged `pre-<branch>-<git describe>` when published.
 #
-# One package for each OS: macOS on Apple silicon (no Intel build), Windows
-# and Linux on x86-64 (Linux on Ubuntu 22.04's older glibc, so it runs on
-# newer systems and the Steam Deck too). Nothing is signed (the
-# owner's call; the player's readme says how to open the app).
+# This fork's custom workflow builds Windows x86-64 only. The upstream
+# mirror retains its own platform matrix. Packages remain unsigned.
 name: release
 
 on:
   push:
     tags: ["v*"]
-    # A tag's run reads the rust caches that main saved and cannot save one
-    # that a later tag could read (GitHub keeps a tag's caches to that tag).
-    # So main builds the packages again when the dependencies or the
-    # compiler change, and saves the caches then.
-    branches: [main]
-    paths:
-      - Cargo.lock
-      - rust-toolchain.toml
-      - .github/workflows/release.yml
+    # Fork custom Windows builds are downloadable Actions artifacts on every push.
+    # No release is drafted for a branch push. The upstream-mirror main
+    # retains its own dependency-filtered workflow.
+    branches: [custom]
   workflow_dispatch:
     inputs:
       prerelease:
@@ -37,7 +30,7 @@ permissions:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/custom' }}
 
 env:
   # Each job builds once: the release profile's incremental cache
@@ -62,9 +55,7 @@ jobs:
           # approval has not been given (docs/RELEASE.md). To ship DLSS,
           # give the Windows and Linux lines `dist: --dlss`. That packs
           # NVIDIA's library and notices beside kjk. macOS has no DLSS.
-          - { name: macOS arm64, runner: macos-15, artifact: macos-arm64, dist: "" }
           - { name: Windows x86-64, runner: windows-latest, artifact: windows-x86_64, dist: "" }
-          - { name: Linux x86-64, runner: ubuntu-22.04, artifact: linux-x86_64, dist: "" }
     defaults:
       run:
         shell: bash
@@ -97,18 +88,53 @@ jobs:
         with:
           tool: cargo-about@0.9.3
 
+      # Standard macOS runners (macos-15) only have 7 GB RAM: fat LTO exceeds
+      # physical RAM and thrashes swap for 63-119 min. Thin LTO across 16 CGUs
+      # stays in RAM and drops macOS to ~22 min warm (~40 min cold), while
+      # Windows, Linux, and local Mac builds keep fat LTO.
+      - name: Use thin LTO on macOS runner
+        if: runner.os == 'macOS'
+        run: |
+          echo "CARGO_PROFILE_DIST_LTO=thin" >> "$GITHUB_ENV"
+          echo "CARGO_PROFILE_DIST_CODEGEN_UNITS=16" >> "$GITHUB_ENV"
+
+      # Exclude workspace and cargo folders from Windows Defender real-time
+      # scanning before restoring the cache and building.
+      - name: Windows Defender exclusions
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Add-MpPreference -ExclusionPath "${{ github.workspace }}", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
+
+      # lld-link is significantly faster than MSVC link.exe for large Rust binaries.
+      - name: Use lld-link on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $lld = Get-Command lld-link -ErrorAction SilentlyContinue
+          if (-not $lld -and (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe")) {
+            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $lld = "C:\Program Files\LLVM\bin\lld-link.exe"
+          }
+          if ($lld) {
+            "RUSTFLAGS=-Clinker=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Host "Using lld-link: $lld"
+          }
+
       # The dependencies as built last time (about 9 minutes of a Windows
       # build). Main and hand runs save them; a tag's run only reads.
+      # `shared-key` versions the cache when `[profile.dist]` changes (since
+      # rust-cache does not hash the root Cargo.toml).
       - uses: Swatinem/rust-cache@v2
         with:
+          shared-key: dist-fat-v3
           save-if: ${{ github.ref_type != 'tag' }}
 
       # The cache brings back what is left of the folder of the package
       # that was built when the cache was saved (its name has that build's
       # version). The check below takes the first package folder it finds,
-      # so only this build's may be there.
+      # so only this build's may be there. Also purge any legacy target/editor.
       - name: no package from the cache
-        run: rm -rf target/packages
+        run: rm -rf target/packages target/editor
 
       # The dist profile's build (the icon on macOS), the crates' licences,
       # packed. PowerShell, so Windows packs with its own tar (zips), not
@@ -204,6 +230,30 @@ jobs:
       - name: Linux packages
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev
+
+      - name: Windows Defender exclusions
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Add-MpPreference -ExclusionPath "${{ github.workspace }}", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
+
+      - name: Use lld-link on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $lld = Get-Command lld-link -ErrorAction SilentlyContinue
+          if (-not $lld -and (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe")) {
+            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $lld = "C:\Program Files\LLVM\bin\lld-link.exe"
+          }
+          if ($lld) {
+            "RUSTFLAGS=-Clinker=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Host "Using lld-link: $lld"
+          }
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: sim
+          save-if: ${{ github.ref_type != 'tag' }}
 
       - name: sim determinism
         run: cargo test --release -p approved_tests --test approved sim_determinism

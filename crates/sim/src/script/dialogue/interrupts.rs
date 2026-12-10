@@ -73,7 +73,7 @@ impl Step<'_> {
                     c.waits_for = speaker;
                     c.shown_ms = now;
                 }
-                return now >= c.shown_ms + INTERJECTION_WAIT_MS;
+                return now >= c.shown_ms + self.book.dialogue.coop.interjection_wait_ms;
             }
             Some((other, false, true)) => self.cut(vec![other], "an interjection"),
             Some((other, false, false)) => {
@@ -84,7 +84,11 @@ impl Step<'_> {
             }
             None => {}
         }
-        let pc = party_pc(&view.pcs(&self.state.party), self.lent(), speaker);
+        let pc = party_pc(
+            &view.main_characters(&self.state.party),
+            self.lent(),
+            speaker,
+        );
         let talk = &mut self.state.talk;
         let Some(at) = talk.index(id) else {
             return false;

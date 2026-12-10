@@ -17,7 +17,7 @@ use crate::skin::Source;
 /// is the 2 × 2 test font. The layouts named in `mods` are a mod's.
 pub(super) struct Fake {
     names: BTreeMap<String, TextureId>,
-    font: Arc<Font>,
+    pub(super) font: Arc<Font>,
     pub(super) layouts: BTreeMap<&'static str, Gui>,
     pub(super) mods: BTreeSet<&'static str>,
     /// The text size of each sizing set (`Textures::set_sizing`), in order.
@@ -37,6 +37,9 @@ pub(super) struct Fake {
     /// The words of each strref a probe gives (`Textures::text`); every
     /// other strref has none.
     pub(super) texts: BTreeMap<u32, Vec<u8>>,
+    /// More font names that the test font answers for, which a probe adds
+    /// (the console's own font).
+    pub(super) fonts: BTreeSet<&'static str>,
 }
 
 impl Fake {
@@ -53,6 +56,7 @@ impl Fake {
             text_scale: 1.0,
             scales: (1.0, 1.0),
             texts: BTreeMap::new(),
+            fonts: BTreeSet::new(),
         }
     }
 
@@ -83,7 +87,8 @@ impl Textures for Fake {
 
     fn font(&mut self, _: Source, name: &str) -> Option<(TextureId, Arc<Font>)> {
         // The floating words' own font too (`screens::floaty`).
-        matches!(name, "grid" | "fnt_d16x16").then(|| (TextureId(99), self.font.clone()))
+        (matches!(name, "grid" | "fnt_d16x16") || self.fonts.contains(name))
+            .then(|| (TextureId(99), self.font.clone()))
     }
 
     fn text(&self, _: Source, strref: u32) -> Option<Vec<u8>> {
@@ -328,6 +333,9 @@ pub(super) fn all() -> Vec<Check> {
     list.kind = Kind::ListBox;
     list.padding = 5;
     list.proto = Some(Box::new(button("PROTOITEM", [0, 0, 200, 50], b"")));
+    let mut inset_list = button("LB_INSET", [0, 20, 200, 360], b"");
+    inset_list.kind = Kind::ListBox;
+    inset_list.proto = Some(Box::new(button("PROTOITEM", [0, 40, 200, 24], b"")));
     vec![
         check("border_nine_slice", {
             let quads = &nine.quads;
@@ -444,7 +452,81 @@ pub(super) fn all() -> Vec<Check> {
         }),
         check("list_rows_fit", {
             let rows = rows_that_fit(&list, None);
-            expect(&format!("5 rows of 50 + 5 in 294, not {rows}"), rows == 5).map(|()| "5".into())
+            let inset_rows = rows_that_fit(&inset_list, None);
+            expect(&format!("5 rows of 50 + 5 in 294, not {rows}"), rows == 5)
+                .and_then(|()| {
+                    expect(
+                        &format!("13 rows of 24 in 360 with 20px inset, not {inset_rows}"),
+                        inset_rows == 13,
+                    )
+                })
+                .map(|()| "5; inset 13".into())
         }),
     ]
+}
+
+/// A read list that shows whole lines only (`ListView::whole_lines`), such
+/// as the graphics menu's description, cuts no line through at its foot,
+/// where the same list without it does.
+pub(super) fn whole_lines() -> Vec<Check> {
+    let mut fake = Fake::new();
+    // Letters 8 wide and 16 high, on lines 18 apart, so that a list 50
+    // high cuts its third line through.
+    fake.font = Arc::new(Font {
+        texture: "grid".into(),
+        glyphs: vec![
+            asset_odyssey::font::Glyph {
+                uv: [0.0, 0.0, 1.0, 1.0],
+                width: 8.0,
+                height: 16.0,
+            };
+            256
+        ],
+        height: 16.0,
+        spacing_r: 1.0,
+        spacing_b: 2.0,
+    });
+    let mut painter = Painter::new(&mut fake, Palette::K1);
+    let mut list = button("LB_DESC", [0, 0, 100, 50], b"");
+    list.kind = Kind::ListBox;
+    list.proto = Some(Box::new(Control {
+        kind: Kind::Label,
+        ..button("PROTOITEM", [0, 0, 100, 18], b"")
+    }));
+    // The glyphs that reach past the list's cut, and those cut through
+    // by it.
+    let mut cut = |whole_lines: bool| {
+        let state = ControlState {
+            list: Some(crate::paint::ListView {
+                rows: vec![crate::paint::Row {
+                    text: vec![b'a'; 2000],
+                    ..crate::paint::Row::default()
+                }],
+                fit: true,
+                whole_lines,
+                ..crate::paint::ListView::default()
+            }),
+            ..ControlState::default()
+        };
+        let mut out = DrawList::default();
+        painter.control(&list, &state, &mut out);
+        out.quads
+            .iter()
+            .filter_map(|quad| {
+                let clip = quad.clip?;
+                let (top, bottom, end) =
+                    (quad.rect[1], quad.rect[1] + quad.rect[3], clip[1] + clip[3]);
+                (top < end - 0.01 && bottom > end + 0.01).then_some(top)
+            })
+            .count()
+    };
+    let (plain, whole) = (cut(false), cut(true));
+    vec![check(
+        "whole_lines",
+        expect(
+            &format!("{plain} glyphs cut through without whole lines, {whole} with them"),
+            plain > 0 && whole == 0,
+        )
+        .map(|()| format!("{plain} glyphs cut through without whole lines, none with them")),
+    )]
 }

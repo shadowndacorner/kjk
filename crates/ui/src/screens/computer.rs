@@ -10,8 +10,8 @@ use fmt_odyssey::gui::Control;
 
 use crate::input::Key;
 use crate::intent::Intent;
-use crate::paint::{ControlState, ListView, Row};
-use crate::screen::{Screen, ScreenId};
+use crate::paint::{ControlState, ListView, Look, Row};
+use crate::screen::{ListMode, Screen, ScreenId};
 use crate::screens::pages::description;
 use crate::screens::tab::text;
 use crate::strings;
@@ -42,7 +42,10 @@ fn view(vm: &ViewModel) -> &ComputerView {
 fn replies(computer: &ComputerView) -> ControlState {
     let leave = computer.leave.map(|offered| Row {
         text: strings::leave(&computer.leave_key),
-        dimmed: !offered,
+        look: Look {
+            dimmed: !offered,
+            ..Look::default()
+        },
         ..Row::default()
     });
     ControlState {
@@ -72,6 +75,14 @@ impl Screen for Computer {
 
     fn layout(&self) -> &str {
         "computer"
+    }
+
+    fn list_mode(&self, list: &str) -> ListMode {
+        if list == REPLIES {
+            ListMode::Instant
+        } else {
+            ListMode::Scroll
+        }
     }
 
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {

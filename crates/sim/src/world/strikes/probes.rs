@@ -3,9 +3,13 @@
 use super::super::covert::probes::Armed;
 use super::*;
 use crate::combat::Sheath;
+use crate::combat::damage::ROUND_MS;
 use crate::combat::saber::Move as SaberMove;
 use crate::combat::sheet::damage_types;
 use crate::world::COMBAT_MS;
+use rules::creatures::beasts;
+
+const CADENCE_MS: i32 = ROUND_MS as i32;
 
 /// The probe's routines (`probes`).
 const CATALOG: &str = r#"
@@ -715,11 +719,13 @@ const BRAWL_STEPS: u64 = 6000;
 type Taken = (u64, Option<SimId>, Option<Delivery>);
 
 /// What a brawl saw: the attacks each side began (when, what its torso
-/// showed in the snapshot, and its chain after it), the blows each took
-/// (when, from whom, with what), when the foe died, the last snapshot.
+/// showed in the snapshot, its chain after it, and its punch chain), the
+/// blows each took (when, from whom, with what), when the foe died, the
+/// last snapshot.
 struct Brawl {
     thrown: [Vec<(u64, Anim)>; 2],
     chains: [Vec<u8>; 2],
+    fists: [Vec<crate::combat::fighter::Fists>; 2],
     taken: [Vec<Taken>; 2],
     ids: [SimId; 2],
     died: Option<u64>,
@@ -745,12 +751,22 @@ fn facing_off_holding(
     scripted: bool,
     weapon: Option<Weapon>,
 ) -> Result<(super::super::SimWorld, [SimId; 2]), String> {
+    facing_off_weapons(foe, apart, scripted, [weapon, None])
+}
+
+/// `facing_off`, the player holding `weapons` (`[main, off]`).
+fn facing_off_weapons(
+    foe: crate::module::ObjectData,
+    apart: f32,
+    scripted: bool,
+    weapons: [Option<Weapon>; 2],
+) -> Result<(super::super::SimWorld, [SimId; 2]), String> {
     use crate::combat::Sheet;
     use crate::combat::sheet::factions::{HOSTILE_1, PLAYER};
 
     let player_sheet = Sheet {
         max_hp: 200,
-        weapons: [weapon, None],
+        weapons,
         ..Sheet::dev_soldier()
     };
     let (mut world, foe_at) = world_with(vec![foe], [PLAYER, HOSTILE_1], scripted, player_sheet)?;
@@ -844,6 +860,7 @@ fn brawl_holding(weapon: Option<Weapon>, foe_hp: u16) -> Result<Brawl, String> {
     let mut seen = Brawl {
         thrown: [Vec::new(), Vec::new()],
         chains: [Vec::new(), Vec::new()],
+        fists: [Vec::new(), Vec::new()],
         taken: [Vec::new(), Vec::new()],
         ids,
         died: None,
@@ -869,6 +886,7 @@ fn brawl_holding(weapon: Option<Weapon>, foe_hp: u16) -> Result<Brawl, String> {
             if fighter.weapon_wait_ms > was.weapon_wait_ms {
                 seen.thrown[side].push((snapshot.time_ms, ps.torso.anim));
                 seen.chains[side].push(fighter.saber.chain);
+                seen.fists[side].push(fighter.fists);
             }
             if fighter.hp < was.hp {
                 let event = fighter.newest().next();
@@ -890,9 +908,11 @@ fn brawl_holding(weapon: Option<Weapon>, foe_hp: u16) -> Result<Brawl, String> {
 
 /// The checks of a bare-handed brawl (see the module documentation), on
 /// the proving ground: the player, its hands empty and attack held, throws
-/// the left punch, then the right, in turn, a round apart, each shown on
-/// its torso in the snapshot; its blows land halfway through its punches
-/// and punch the foe to death, every one its fists'; the foe, its hands
+/// the left punch, then the right, in turn, each shown on its torso in the
+/// snapshot. Every third punch is a finisher (`duel::fists::CHAIN`), and
+/// each punch lasts as long as its chain and style play it
+/// (`punch_timing_of`). Its blows land when its punches strike, and punch
+/// the foe to death, every one its fists'; the foe, its hands
 /// empty, closes in and punches the player, its fists' blows from its own
 /// punches, which its snapshot shows; two runs end the same. For the
 /// approved test `fists_brawl`.
@@ -913,16 +933,33 @@ pub fn fist_probes() -> Vec<(&'static str, Result<String, String>)> {
                 .enumerate()
                 .all(|(n, (_, anim))| *anim == punch(n as u8))
     };
-    let apart: Vec<u64> = player
-        .windows(2)
-        .map(|pair| pair[1].0 - pair[0].0)
+    // How long the player's punch `n` lasts and when it strikes, as its
+    // chain and style throw it.
+    let timing = |n: usize| {
+        let (fists, chain) = (seen.fists[0][n], seen.chains[0][n]);
+        punch_timing_of(
+            fists,
+            chain.wrapping_add(1),
+            &AnimTable::stand_in(),
+            &rules::DEFAULTS,
+        )
+    };
+    // How far each gap between the player's punches is from the length of
+    // the punch it follows.
+    let off_pace: Vec<u64> = (player.windows(2).enumerate())
+        .map(|(n, pair)| (pair[1].0 - pair[0].0).abs_diff(timing(n).0 as u64))
         .collect();
-    // How long after the player's punch began each of its blows landed.
+    let finishers = seen.fists[0]
+        .iter()
+        .filter(|fists| fists.finishing())
+        .count();
+    let chain = rules::duel::fists::CHAIN as usize + 1;
+    // How long after the player's punch struck each of its blows landed.
     let into: Vec<u64> = foe_took
         .iter()
         .filter_map(|(hit, ..)| {
-            let (begun, anim) = player.iter().rev().find(|(begun, _)| begun < hit)?;
-            (hit - begun).checked_sub(u64::from(punch_hit_ms(&AnimTable::stand_in(), *anim)))
+            let n = player.iter().rposition(|(begun, _)| begun < hit)?;
+            (hit - player[n].0).checked_sub(u64::from(timing(n).1))
         })
         .collect();
     let fists_of = |took: &[Taken], by: SimId| {
@@ -940,19 +977,24 @@ pub fn fist_probes() -> Vec<(&'static str, Result<String, String>)> {
             ),
         ),
         (
-            "a_round_apart",
+            "punches_paced_by_their_chain",
             check(
-                !apart.is_empty() && apart.iter().all(|gap| *gap == ROUND_MS),
-                format!("{apart:?} ms apart"),
+                !off_pace.is_empty()
+                    && off_pace.iter().all(|ms| *ms < STEP_MS)
+                    && finishers == player.len() / chain,
+                format!(
+                    "{off_pace:?} ms off pace, {finishers} finishers in {}",
+                    player.len()
+                ),
             ),
         ),
         (
-            "halfway_through_the_punch",
+            "on_the_punch_strike",
             check(
                 !into.is_empty()
                     && into.len() == foe_took.len()
                     && into.iter().all(|ms| *ms < STEP_MS),
-                format!("{into:?} ms past the punches' middles"),
+                format!("{into:?} ms past the punches' strikes"),
             ),
         ),
         (
@@ -1112,7 +1154,7 @@ pub fn baton_probes() -> Vec<(&'static str, Result<String, String>)> {
     let cadences: Vec<(u32, u16)> = (0..2)
         .map(|chain| {
             (
-                blow_cadence_ms(Some(baton_swing(chain))),
+                blow_cadence_ms(Some(baton_swing(chain)), &rules::DEFAULTS),
                 baton_swing(chain).interval_ms,
             )
         })
@@ -1144,7 +1186,7 @@ pub fn baton_probes() -> Vec<(&'static str, Result<String, String>)> {
                 cadences
                     .iter()
                     .all(|(cadence, interval)| *cadence == u32::from(*interval))
-                    && blow_cadence_ms(None) == CADENCE_MS as u32,
+                    && blow_cadence_ms(None, &rules::DEFAULTS) == CADENCE_MS as u32,
                 format!("baton cadences and intervals {cadences:?}"),
             ),
         ),
@@ -1430,7 +1472,8 @@ fn doorway_punch() -> Result<String, String> {
         .map(|yaw| {
             let ps = motion::MotionState::standing(origin, yaw);
             let body = nearest(&door, ps.origin);
-            in_front(&ps, &[body], SimId(1), None, |_| true).is_some_and(|met| met.id == SimId(7))
+            in_front(&ps, &[body], SimId(1), None, |_| true, &rules::DEFAULTS)
+                .is_some_and(|met| met.id == SimId(7))
         })
         .collect();
     let detail = format!("met facing 0, 90, 175.3, 270 degrees: {faced:?}");
@@ -2255,4 +2298,156 @@ fn leader_draws() -> Result<[Result<String, String>; 2], String> {
         format!("the companion no longer led, 10 s on: {led_later:?}"),
     );
     Ok([draws, switched])
+}
+
+/// An off-hand stun baton paired with a main-hand stun baton or melee blade
+/// delivers its off-hand `damage::Second` attack on swings (`G1`).
+pub fn dual_wield_baton_probes() -> Vec<(&'static str, Result<String, String>)> {
+    use crate::combat::Sheet;
+    use crate::combat::sheet::feats::PROFICIENCY_MELEE;
+
+    let strong_off_baton = Weapon::plain(
+        1,
+        20,
+        6,
+        (1, 2),
+        damage_types::BLUDGEONING,
+        [PROFICIENCY_MELEE; 3],
+    );
+    let main_blade = Weapon::plain(
+        5,
+        1,
+        4,
+        (1, 2),
+        damage_types::SLASHING,
+        [PROFICIENCY_MELEE; 3],
+    );
+
+    let run_pair = |weapons: [Option<Weapon>; 2]| -> Result<String, String> {
+        use crate::combat::sheet::factions::{HOSTILE_1, PLAYER};
+        use crate::module::{Placement, Repute};
+        use crate::{Guests, WorldConfig};
+
+        let foe = creature(
+            "punching_bag",
+            -2.5,
+            crate::determinism::TURN_DEGREES + 180.0,
+            Sheet {
+                faction: HOSTILE_1,
+                max_hp: 500,
+                ..Sheet::commoner()
+            },
+            &[],
+        );
+        let ground = crate::determinism::proving_ground();
+        let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
+        let foe_at = data.placements.len() as u32;
+        data.placements.push(Placement::Own(foe));
+        data.repute = Repute::at_war([PLAYER, HOSTILE_1]);
+        let anims = crate::trace::duels::duel_anims_full()?;
+        let level = crate::Level::new("proving_ground", ground.collision().clone(), anims)
+            .with_module(data);
+        let player_sheet = Sheet {
+            max_hp: 200,
+            weapons,
+            ..Sheet::dev_soldier()
+        };
+        let mut world = super::super::SimWorld::new(
+            WorldConfig {
+                seed: 1,
+                seats: 1,
+                wanderers: 0,
+                spawn: [0.0; 3],
+                yaw: 0.0,
+                sheet: player_sheet,
+                guests: Guests::Avatars,
+            },
+            level,
+        )
+        .map_err(|error| error.to_string())?;
+        let first = world.snapshot();
+        let foe_id = first
+            .entities
+            .iter()
+            .find(|entity| matches!(entity.kind, crate::Kind::Object(_, i) if i == foe_at))
+            .map(|entity| entity.id)
+            .ok_or("no foe")?;
+        let player_id = first
+            .body(crate::Seat(0))
+            .map(|body| body.id)
+            .ok_or("no player")?;
+        let back = math::sub(
+            crate::determinism::ground_point(0.0, 0.0, 0.0),
+            crate::determinism::ground_point(1.0, 0.0, 0.0),
+        );
+        let mut players = world.world.query::<(&Id, &mut Player)>();
+        let foe_origin = players
+            .iter(&world.world)
+            .find(|(id, _)| id.0 == foe_id)
+            .map(|(_, player)| player.0.origin)
+            .ok_or("the foe has no body")?;
+        for (id, mut player) in players.iter_mut(&mut world.world) {
+            if id.0 == player_id {
+                player.0.origin = math::mad(foe_origin, 1.0 / UNIT, back);
+                player.0.view_offset = [0; 3];
+                player.0.view = [0.0, crate::determinism::TURN_DEGREES, 0.0];
+            }
+        }
+        let mut fighters = world.world.query::<(&Id, &mut Fighting)>();
+        for (id, mut fighting) in fighters.iter_mut(&mut world.world) {
+            if id.0 == player_id {
+                fighting.0.saber.on = true;
+            }
+        }
+        let hp_and_pos = |snap: &crate::Snapshot| {
+            let foe_hp = snap.get(foe_id).and_then(|e| e.fighter).map(|f| f.hp);
+            let positions = [
+                snap.get(player_id).map(|e| e.position),
+                snap.get(foe_id).map(|e| e.position),
+            ];
+            (foe_hp, positions)
+        };
+        let mut last = world.snapshot();
+        let (mut prev_hp, mut positions) = hp_and_pos(&last);
+        let mut max_drop = 0i32;
+        for tick in 1..=600u64 {
+            last = if tick % 20 == 0 {
+                crate::step(
+                    &mut world,
+                    tick,
+                    &crate::TickInput::default(),
+                    STEP_MS as u32,
+                    crate::StepReason::Authority,
+                )
+            } else {
+                attack_step(&mut world, tick, positions)
+            };
+            let (hp, next_pos) = hp_and_pos(&last);
+            if let (Some(before), Some(now)) = (prev_hp, hp) {
+                max_drop = max_drop.max(before.saturating_sub(now));
+            }
+            prev_hp = hp;
+            positions = next_pos;
+            if max_drop >= 1000 {
+                break;
+            }
+        }
+        crate::probe::check(
+            max_drop >= 1000,
+            format!(
+                "max single-swing HP drop on foe = {max_drop} (expect >= 1000 from 20d6 off-hand baton)"
+            ),
+        )
+    };
+
+    vec![
+        (
+            "baton_plus_baton_offhand_hits",
+            run_pair([Some(stun_baton()), Some(strong_off_baton)]),
+        ),
+        (
+            "blade_plus_baton_offhand_hits",
+            run_pair([Some(main_blade), Some(strong_off_baton)]),
+        ),
+    ]
 }

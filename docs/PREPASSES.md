@@ -69,9 +69,11 @@ was removed. The depth prepass now draws every mesh or none.
 | TAA (Bevy's `TemporalAntiAliasing`) | depth and motion of every mesh | a full depth prepass and the motion prepass |
 | kjk's upscaler (`upscale.rs`) | depth and motion of every mesh | a full depth prepass and the motion prepass |
 | DLAA and DLSS (Bevy's `Dlss`) | depth and motion of every mesh | a full depth prepass and the motion prepass |
+| FSR 3.1 Frame Generation (`frame_gen/render.rs`) | depth and motion of every mesh | a full depth prepass and the motion prepass while enabled on single-sample (`Msaa(1)`) views |
 | Ambient occlusion (`ambient_occlusion.rs`, `odyssey.wgsl`) | depth and normals of every mesh | a full depth prepass and the normal prepass |
 | The motion debug view (`KJK_MOTION_DEBUG=1`, `motion_debug.wgsl`) | motion | a full depth prepass and the motion prepass, while it is shown |
 | Grass's motion twins (`grass.rs`) and the motion proxies (`motion_proxy.rs`) | nothing, as they only write into the motion prepass | nothing, as they draw only while the camera has the motion prepass and so never cause it |
+| Lightsaber blades (`saber_capsule.wesl`) | depth of every mesh | nothing. While a blade is lit and the prepass is left out, `saber_capsule::fill_depth` copies the main pass's depth into the prepass texture after the solid surfaces are drawn |
 | The GPU load check (`prepasses.rs`) | nothing | a full depth prepass while the GPU is close to holding the frame rate back, or while the check cannot time the GPU |
 
 Ambient occlusion works only under TAA, kjk's upscaler, DLAA or DLSS, and

@@ -101,6 +101,9 @@ pub fn module(
         None,
         all_hit,
     );
+    if ir.name == "tar_m04aa" {
+        island_arm(&mut probes, level, &player);
+    }
     // Every door: a player runs through its doorway (along the door's own
     // Y, the way through) closed and open. Where the open run gets past the
     // door, the closed one must stop at the door; some doorways lead
@@ -306,15 +309,232 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
     checks.push(("edge_walls_furniture_rules", furniture_rules()));
     checks.push(("edge_walls_low_benches", low_benches()));
     checks.push(("clip_leave_steep_faces", leave_steep_faces()));
+    checks.push((
+        "door_placeholder_vertical_sheets",
+        door_placeholder_vertical_sheets(),
+    ));
+    checks.push((
+        "footprintless_corpse_base_dropped",
+        footprintless_corpse_base_dropped(),
+    ));
     checks
 }
 
 /// Probes written but not yet approved by the owner. They join [`probes`]
 /// and the approved test `surface_probes` once approved. `kjk collision
-/// probes` runs them. The owner approved every waiting probe on 2026-11-16,
-/// so the list is empty.
+/// probes` runs them.
 pub fn awaiting_approval() -> Vec<(&'static str, Result<String, String>)> {
-    Vec::new()
+    vec![
+        ("edge_walls_island_jump", island_jump()),
+        ("edge_walls_island_refusals", island_refusals()),
+        ("roof_walls_high_tops", high_tops()),
+        ("roof_walls_catwalk", catwalk()),
+        ("roof_walls_slope_merge", slope_merge()),
+        ("roof_walls_sparse_sky", sparse_sky()),
+        ("roof_walls_over_a_shelf", over_a_shelf()),
+        ("footprint_cut_many_disjoint", footprint_cut_many_disjoint()),
+    ]
+}
+
+/// The walls round high tops (`crate::roofs`) over the walkable faces
+/// `walkable`, with the boxes `solids` standing on them (each walkable
+/// face is solid too), as a level of their own; and how many there are.
+fn roof_walls(walkable: &Floor, solids: &[Corners]) -> (collision::Level, usize) {
+    roof_walls_over(walkable, &[], solids)
+}
+
+/// `roof_walls` with the faces `unwalkable` in the walkmesh and the solid
+/// as well. No character walks on these faces, so they are left out of the
+/// walkable faces that the walls are built over.
+fn roof_walls_over(
+    walkable: &Floor,
+    unwalkable: &Floor,
+    solids: &[Corners],
+) -> (collision::Level, usize) {
+    use collision::{LevelBuilder, Tag};
+    let mut floor = LevelBuilder::new();
+    let mut solid = LevelBuilder::new();
+    let unwalkable = unwalkable.iter().map(|(corners, _)| (corners, &0));
+    for (corners, material) in walkable.iter().map(|(c, m)| (c, m)).chain(unwalkable) {
+        let tag = Tag::level(Contents::SOLID, *material as u16);
+        floor.triangle(*corners, tag);
+        solid.triangle(*corners, tag);
+    }
+    for (low, high) in solids {
+        solid.aabb(*low, *high, Tag::level(Contents::SOLID, 0));
+    }
+    let (floor, solid) = (floor.build(), solid.build());
+    let walls = crate::roofs::walls(walkable, &floor, &solid, &test_surfaces());
+    let mut level = LevelBuilder::new();
+    for wall in &walls {
+        wall.add_to(&mut level, Tag::level(Contents::WALK_CLIP, 0));
+    }
+    (level.build(), walls.len())
+}
+
+/// How far a player's box gets of a run along X at y = 0 in `level`, from
+/// `from` to `to`, its soles `soles` up.
+fn run_along_x(level: &collision::Level, from: f32, to: f32, soles: f32) -> f32 {
+    let box_ = player();
+    let z = soles - box_.mins[2];
+    let hit = level.trace([from, 0.0, z], [to, 0.0, z], &box_, Contents::PLAYER_SOLID);
+    hit.fraction * (to - from).abs()
+}
+
+/// The walls round high tops (`crate::roofs`). A walkable floor 8 m square
+/// has a slab 4 m up over part of it (an overhang, x from 1 to 3) and a
+/// crate 1 m high on it (x from -3 to -2). A player's box running at the
+/// slab with its soles just over the slab's top is stopped by a wall
+/// before the slab. The same box running under the slab on the floor, and
+/// one running onto the crate's top, meet no wall.
+fn high_tops() -> Result<String, String> {
+    let slab = ([1.0, -1.0, 4.0], [3.0, 1.0, 4.3]);
+    let crate_ = ([-3.0, -1.0, 0.0], [-2.0, 1.0, 1.0]);
+    let (level, count) = roof_walls(&rect([-4.0, -4.0], [4.0, 4.0]), &[slab, crate_]);
+    let onto_slab = run_along_x(&level, 0.0, 2.0, 4.4);
+    let under_slab = run_along_x(&level, 0.0, 2.0, 0.05);
+    let onto_crate = run_along_x(&level, -1.0, -2.5, 1.05);
+    let detail = format!(
+        "{count} walls; onto the slab {onto_slab:.2} m of 2, under it {under_slab:.2} m of 2, onto the crate {onto_crate:.2} m of 1.5"
+    );
+    let ok = onto_slab < 1.0 && under_slab >= 2.0 - 1e-3 && onto_crate >= 1.5 - 1e-3;
+    if ok { Ok(detail) } else { Err(detail) }
+}
+
+/// A walkable catwalk beside a high top. A walkable floor 8 m square has a
+/// ledge on it whose top is 3.1 m up (x from -2 to 0), and a walkable
+/// catwalk (x from 0.2 to 3) ends 0.2 m past the grid line the ledge's
+/// columns end on. With the catwalk as high as the ledge (3.0 m), and with
+/// it 0.45 m over the ledge's top (between how far the look down and the
+/// look up for a floor overhead used to start), a box on the catwalk walks
+/// to the catwalk's edge without meeting a wall. A box at the ledge's top
+/// coming from the far side is still stopped by a wall.
+fn catwalk() -> Result<String, String> {
+    let ledge = ([-2.0, -1.0, 0.0], [0.0, 1.0, 3.1]);
+    let mut details = Vec::new();
+    let mut ok = true;
+    for height in [3.0, 3.55] {
+        let mut walkable = rect([-4.0, -4.0], [4.0, 4.0]);
+        walkable.extend(
+            rect([0.2, -1.0], [3.0, 1.0])
+                .into_iter()
+                .map(|(corners, material)| (corners.map(|[x, y, _]| [x, y, height]), material)),
+        );
+        let (level, count) = roof_walls(&walkable, &[ledge]);
+        let along = run_along_x(&level, 2.5, 0.2, height + 0.05);
+        let from_far = run_along_x(&level, -3.5, -1.0, 3.2);
+        ok &= along >= 2.3 - 1e-3 && from_far < 2.5 - 1e-3;
+        details.push(format!(
+            "catwalk {height} m: {count} walls, along it {along:.2} m of 2.3, onto the ledge from the far side {from_far:.2} m of 2.5"
+        ));
+    }
+    let detail = details.join("; ");
+    if ok { Ok(detail) } else { Err(detail) }
+}
+
+/// Sides along one grid line under a top sloping down 0.2 m a side
+/// (`crate::roofs::merge`), with tops sloping down as much, make several
+/// walls. In none of them are the feet, or the tops, of its sides more
+/// than 0.25 m apart, so no wall drifts down the slope below its sides.
+fn slope_merge() -> Result<String, String> {
+    let sides: Vec<(u8, usize, usize, [f32; 2])> = (0..12)
+        .map(|at| (0, 3, at, [5.0 - 0.2 * at as f32, 9.0 - 0.2 * at as f32]))
+        .collect();
+    let runs = crate::roofs::merge(sides);
+    let spread = runs
+        .iter()
+        .map(|(.., [feet, tops])| (feet[1] - feet[0]).max(tops[1] - tops[0]))
+        .fold(0.0f32, f32::max);
+    let covered: usize = runs.iter().map(|run| run.3 - run.2).sum();
+    let detail = format!(
+        "{} walls over {covered} sides, the widest spread of feet or tops {spread:.2} m",
+        runs.len()
+    );
+    let ok = runs.len() > 1 && covered == 12 && spread <= crate::roofs::MERGE + 1e-4;
+    if ok { Ok(detail) } else { Err(detail) }
+}
+
+/// The walls round a top over a walkmesh face that is higher than every
+/// walkable face. A walkable floor 8 m square is at z = 0. A walkmesh face
+/// that no character walks on (a shelf) is 2 m up, from x = 1 to x = 3. A
+/// slab hangs from 13.6 m to 13.8 m over the shelf. The box is let down from
+/// 12.5 m over the shelf, so the box rests on the slab. The skip of empty
+/// columns must still look at the slab's columns, though the slab starts
+/// higher than 12.5 m over the walkable floor. A player's box running at the
+/// slab with its soles just over the slab's top is stopped by a wall.
+fn over_a_shelf() -> Result<String, String> {
+    let shelf: Vec<_> = rect([1.0, -1.0], [3.0, 1.0])
+        .into_iter()
+        .map(|(corners, material)| (corners.map(|[x, y, _]| [x, y, 2.0]), material))
+        .collect();
+    let slab = ([1.0, -1.0, 13.6], [3.0, 1.0, 13.8]);
+    let (level, count) = roof_walls_over(&rect([-4.0, -4.0], [4.0, 4.0]), &shelf, &[slab]);
+    let onto = run_along_x(&level, 0.0, 2.0, 13.9);
+    let detail = format!("{count} walls, onto the slab {onto:.2} m of 2");
+    if count > 0 && onto < 1.0 {
+        Ok(detail)
+    } else {
+        Err(detail)
+    }
+}
+
+/// The walls round high tops over a walkable floor 4 km square, with one
+/// slab 2 m square 4 m over the floor's middle. The walls are built only
+/// round the slab, and a player's box running at the slab's top is stopped
+/// by one. The same floor with no slab gets no walls. A turret area such as
+/// `m12ab` has a walkmesh kilometres wide. Each column of such an area
+/// that no solid overlaps is skipped, so the walls are built quickly.
+fn sparse_sky() -> Result<String, String> {
+    let slab = ([-1.0, -1.0, 4.0], [1.0, 1.0, 4.3]);
+    let (level, count) = roof_walls(&rect([-2000.0, -2000.0], [2000.0, 2000.0]), &[slab]);
+    let onto = run_along_x(&level, -3.0, 0.0, 4.4);
+    let (_, empty_count) = roof_walls(&rect([-2000.0, -2000.0], [2000.0, 2000.0]), &[]);
+    let detail = format!("{count} walls around pillar, onto {onto:.2} m of 3, empty {empty_count}");
+    if count > 0 && onto < 2.0 && empty_count == 0 {
+        Ok(detail)
+    } else {
+        Err(detail)
+    }
+}
+
+/// One floor triangle of 5000 m² cut by the footprints of 40 placeables,
+/// each a square of 1 m made of 4 triangles. The cut floor still covers
+/// 5000 m², and it has fewer than 5000 faces. Before, each footprint cut
+/// every piece left by the footprints before it again, and the count of
+/// faces grew past what the build could finish. Mission to Sleheyron's
+/// arena `slem60` has 45 dung heaps on one floor.
+fn footprint_cut_many_disjoint() -> Result<String, String> {
+    let floor = [[[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [0.0, 100.0, 0.0]]];
+    let mut prints = Vec::new();
+    for k in 0..40 {
+        let x = 2.0 + (k % 8) as f32 * 5.0;
+        let y = 2.0 + (k / 8) as f32 * 5.0;
+        // Each footprint is a square cut into 4 triangles that meet at its
+        // middle.
+        let c = [x + 0.5, y + 0.5, 0.0];
+        let p = [
+            [x, y, 0.0],
+            [x + 1.0, y, 0.0],
+            [x + 1.0, y + 1.0, 0.0],
+            [x, y + 1.0, 0.0],
+        ];
+        for i in 0..4 {
+            prints.push([c, p[i], p[(i + 1) % 4]]);
+        }
+    }
+    let faces = crate::footprints::cut(&floor, &prints);
+    let total_area: f32 = faces
+        .iter()
+        .map(|[a, b, c]| {
+            ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() * 0.5
+        })
+        .sum();
+    let detail = format!("{} faces, area {total_area:.1} m² of 5000.0", faces.len());
+    if faces.len() < 5000 && (total_area - 5000.0).abs() < 1.0 {
+        Ok(detail)
+    } else {
+        Err(detail)
+    }
 }
 
 /// Which rooms' drawn triangles are left out of the level
@@ -892,17 +1112,36 @@ fn rect(low: [f32; 2], high: [f32; 2]) -> Vec<([[f32; 3]; 3], u32)> {
 /// player's box gets from y = -1 to y = 0.6 at `x`, lifted a step, with
 /// its soles 1.2 m up (a jump), and 3.7 m up (a Force jump).
 fn edge_runs(walkable: &Floor, solids: &[Corners], x: f32) -> [f32; 3] {
+    runs_over(walkable, &[], solids, x)
+}
+
+/// [`edge_runs`] with `nonwalk` faces (material 0) in the walkmesh too.
+fn runs_over(walkable: &Floor, nonwalk: &Floor, solids: &[Corners], x: f32) -> [f32; 3] {
+    runs_over_with(walkable, nonwalk, x, |rooms| {
+        for (low, high) in solids {
+            rooms.aabb(*low, *high, collision::Tag::level(Contents::SOLID, 0));
+        }
+    })
+    .0
+}
+
+/// [`runs_over`] with the solid added by `fill`, and the number of
+/// islands whose walls the rule lowered.
+fn runs_over_with(
+    walkable: &Floor,
+    nonwalk: &Floor,
+    x: f32,
+    fill: impl FnOnce(&mut collision::LevelBuilder),
+) -> ([f32; 3], usize) {
     use collision::{LevelBuilder, Tag};
     let mut floor = LevelBuilder::new();
     let mut rooms = LevelBuilder::new();
-    for (corners, material) in walkable {
+    for (corners, material) in walkable.iter().chain(nonwalk) {
         let tag = Tag::level(Contents::SOLID, *material as u16);
         floor.triangle(*corners, tag);
         rooms.triangle(*corners, tag);
     }
-    for (low, high) in solids {
-        rooms.aabb(*low, *high, Tag::level(Contents::SOLID, 0));
-    }
+    fill(&mut rooms);
     let (floor, rooms) = (floor.build(), rooms.build());
     let options = crate::EdgeWalls { height: 10.0 };
     let mut level = LevelBuilder::new();
@@ -912,15 +1151,18 @@ fn edge_runs(walkable: &Floor, solids: &[Corners], x: f32) -> [f32; 3] {
         .collect();
     let furniture = crate::edges::Furniture {
         rooms: &rooms,
+        placed: &rooms,
         indoors: &indoors,
+        room: &vec![0; walkable.len()],
     };
-    for wall in crate::edges::walls(
+    let (walls, islands) = crate::edges::walls_and_islands(
         walkable,
         &floor,
         Some(furniture),
         &test_surfaces(),
         &options,
-    ) {
+    );
+    for wall in walls {
         wall.add_to(&mut level, Tag::level(Contents::WALK_CLIP, 0));
     }
     let level = level.build();
@@ -931,7 +1173,7 @@ fn edge_runs(walkable: &Floor, solids: &[Corners], x: f32) -> [f32; 3] {
         hit.fraction * 1.6
     };
     let step = collision::player::STEP_HEIGHT * collision::UNIT;
-    [run(step), run(1.2), run(3.7)]
+    ([run(step), run(1.2), run(3.7)], islands.len())
 }
 
 /// A clip file's `leave` box (`crate::left_out`) leaves out a walkmesh face
@@ -1145,6 +1387,221 @@ fn low_benches() -> Result<String, String> {
     }
     if wrong.is_empty() {
         Ok("a jump crosses low benches between two floors; under the sky, before a wall, over a drop and on a bare strip, the wall stops a walk and a jump".into())
+    } else {
+        Err(wrong.join("; "))
+    }
+}
+
+/// K1's Taris undercity (issue 863): the arm of the hook-shaped island
+/// west of the three metal boxes, 1.7 m wide, with the north grass at 2.25 m
+/// and the south grass at 1.5 m. A player runs south over it at x = 228.9,
+/// from y = 187.5 to y = 183.5. Lifted a step he is stopped by the north
+/// wall. At the height of a jump over the north grass he passes both walls.
+/// At the height of a Force jump he is stopped, because the wall goes on
+/// above the room a jump takes.
+fn island_arm(probes: &mut Probes, level: &collision::Level, player: &Extents) {
+    let run = |soles: f32| {
+        let z = soles - player.mins[2];
+        level.trace(
+            [228.9, 187.5, z],
+            [228.9, 183.5, z],
+            player,
+            Contents::PLAYER_SOLID,
+        )
+    };
+    let north = 2.25;
+    let step = collision::player::STEP_HEIGHT * collision::UNIT;
+    let walk = run(north + step);
+    let jump = run(north + 0.75);
+    let flight = run(north + 3.7);
+    probes.check(
+        "island arm in tar_m04aa",
+        "a player lifted a step is stopped at the north wall of the island's arm. A player at the height of a jump over the north grass crosses the arm. A player at a Force jump's height is stopped.",
+        Some(jump),
+        walk.fraction < 0.6 && jump.fraction >= 1.0 && flight.fraction < 0.6,
+    );
+}
+
+/// The walls round an island (issue 863): non-walkable faces with walkable
+/// floor all round them, in the open. In Taris's undercity (K1 tar_m04aa) a
+/// low bump of grass-coloured rock stood in the middle of the grass, and
+/// the walls round it rose to the sky, so no jump crossed it. The 1.2 m
+/// wide hole of a 3 by 3 grid of floor holds the island, with its solid a
+/// given height over the floor. A walker lifted a step is stopped, a jump
+/// 1.2 m up passes a bump 0.1 m high, and a Force jump 3.7 m up is stopped
+/// (the wall goes on above the room a jump takes). The walls stay whole for
+/// a bump 1.6 m high (more than a plain jump reaches), for a bump on a
+/// strip of non-walkable floor at the floor's edge with no floor beyond it,
+/// and for a hole with no walkmesh face in it (a pit).
+fn island_jump() -> Result<String, String> {
+    let stopped = |run: f32| (run - 1.0).abs() < 0.02;
+    let passed = |run: f32| run > 1.59;
+    let mut grid = Vec::new();
+    for i in 0..3 {
+        for j in 0..3 {
+            if (i, j) != (1, 1) {
+                let low = [1.0 + i as f32 * 1.2, -1.0 + j as f32 * 1.2 - 0.2];
+                grid.extend(rect(low, [low[0] + 1.2, low[1] + 1.2]));
+            }
+        }
+    }
+    let hole = |material: u32| -> Vec<([[f32; 3]; 3], u32)> {
+        rect([2.2, 0.0], [3.4, 1.2])
+            .into_iter()
+            .map(|(corners, _)| (corners, material))
+            .collect()
+    };
+    let bump = |height: f32| ([2.2, 0.0, -0.1], [3.4, 1.2, height]);
+    let edge = rect([0.0, -4.0], [4.0, 0.0]);
+    let strip: Vec<([[f32; 3]; 3], u32)> = rect([0.0, 0.0], [4.0, 1.2])
+        .into_iter()
+        .map(|(corners, _)| (corners, 0))
+        .collect();
+    type Case<'a> = (
+        &'a str,
+        &'a Floor,
+        Vec<([[f32; 3]; 3], u32)>,
+        Vec<Corners>,
+        bool,
+    );
+    let cases: [Case; 4] = [
+        ("a low island", &grid, hole(0), vec![bump(0.1)], true),
+        ("a high island", &grid, hole(0), vec![bump(1.6)], false),
+        (
+            "a strip at the floor's edge",
+            &edge,
+            strip,
+            vec![([0.0, 0.0, -0.1], [4.0, 1.2, 0.3])],
+            false,
+        ),
+        ("a pit", &grid, Vec::new(), vec![], false),
+    ];
+    let mut wrong = Vec::new();
+    for (name, floor, nonwalk, solids, open) in cases {
+        let [walk, jump, flight] = runs_over(floor, &nonwalk, &solids, 2.8);
+        let right =
+            stopped(walk) && stopped(flight) && (passed(jump) == open) && (open || stopped(jump));
+        if !right {
+            wrong.push(format!(
+                "{name}: a walk got {walk:.2} m, a jump {jump:.2} m, a Force jump {flight:.2} m"
+            ));
+        }
+    }
+    if wrong.is_empty() {
+        Ok("a jump crosses a low island in the open, and a walk and a Force jump are stopped. A high island, a strip at the floor's edge and a pit keep their whole wall.".into())
+    } else {
+        Err(wrong.join("; "))
+    }
+}
+
+/// What keeps an island's wall whole (issue 863), in the setting of
+/// [`island_jump`]: the hole holds non-walkable floor, and each case adds
+/// solid to it. A drawn shape (contents `SHAPE`) 1.6 m high on the island, a
+/// hollow pillar 2.5 m high (its faces are thin shells, with air
+/// inside). In those two cases the wall stays whole, and no island is
+/// lowered. A low bump drawn as a shape, the third case, lowers its island.
+/// A roof 4 m over a low bump is no island ([`crate::edges::island_top`]).
+fn island_refusals() -> Result<String, String> {
+    use collision::Tag;
+    let mut grid = Vec::new();
+    for i in 0..3 {
+        for j in 0..3 {
+            if (i, j) != (1, 1) {
+                let low = [1.0 + i as f32 * 1.2, -1.0 + j as f32 * 1.2 - 0.2];
+                grid.extend(rect(low, [low[0] + 1.2, low[1] + 1.2]));
+            }
+        }
+    }
+    let hole: Vec<([[f32; 3]; 3], u32)> = rect([2.2, 0.0], [3.4, 1.2])
+        .into_iter()
+        .map(|(corners, _)| (corners, 0))
+        .collect();
+    type Fill = fn(&mut collision::LevelBuilder);
+    let cases: [(&str, Fill, bool); 3] = [
+        (
+            "a drawn shape 1.6 m high",
+            |rooms| {
+                rooms.aabb(
+                    [2.2, 0.0, -0.1],
+                    [3.4, 1.2, 1.6],
+                    Tag::level(Contents::SHAPE | Contents::NONWALK, 0),
+                );
+            },
+            false,
+        ),
+        (
+            "a hollow pillar 2.5 m high",
+            |rooms| {
+                for (corners, _) in cuboid([2.55, 0.55, -0.1], [3.15, 1.15, 2.5]) {
+                    rooms.triangle(corners, Tag::level(Contents::SOLID, 0));
+                }
+            },
+            false,
+        ),
+        (
+            "a low bump drawn as a shape",
+            |rooms| {
+                rooms.aabb(
+                    [2.2, 0.0, -0.1],
+                    [3.4, 1.2, 0.1],
+                    Tag::level(Contents::SHAPE | Contents::NONWALK, 0),
+                );
+            },
+            true,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, fill, open) in cases {
+        let (runs, lowered) = runs_over_with(&grid, &hole, 2.8, fill);
+        let [walk, jump, flight] = runs;
+        let right = (jump > 1.59) == open && (lowered == 1) == open && walk < 1.02 && flight < 1.02;
+        if !right {
+            wrong.push(format!(
+                "{name}: a walk got {walk:.2} m, a jump {jump:.2} m, a Force jump {flight:.2} m, {lowered} islands lowered"
+            ));
+        }
+    }
+    // A roof 4 m over a low bump, read by `island_top` alone: the indoor
+    // rule for furniture lowers the wall under a roof whatever the island
+    // rule says, so the walls do not show it.
+    let island_top = |roof: bool| {
+        use collision::LevelBuilder;
+        let mut walkmesh = LevelBuilder::new();
+        let mut solid = LevelBuilder::new();
+        for (corners, material) in &hole {
+            let tag = Tag::level(Contents::SOLID, *material as u16);
+            walkmesh.triangle(*corners, tag);
+            solid.triangle(*corners, tag);
+        }
+        solid.aabb(
+            [2.2, 0.0, -0.1],
+            [3.4, 1.2, 0.1],
+            Tag::level(Contents::SOLID, 0),
+        );
+        if roof {
+            solid.aabb(
+                [2.2, 0.0, 4.0],
+                [3.4, 1.2, 4.1],
+                Tag::level(Contents::SOLID, 0),
+            );
+        }
+        let ring = [
+            [2.2, 0.0, 0.0],
+            [3.4, 0.0, 0.0],
+            [3.4, 1.2, 0.0],
+            [2.2, 1.2, 0.0],
+        ];
+        crate::edges::island_top(&solid.build(), &walkmesh.build(), &test_surfaces(), &ring)
+    };
+    if island_top(false).is_none() || island_top(true).is_some() {
+        wrong.push(format!(
+            "a roof 4 m over a low bump: the island's top is {:?} without the roof and {:?} with it",
+            island_top(false),
+            island_top(true)
+        ));
+    }
+    if wrong.is_empty() {
+        Ok("a drawn shape and a hollow pillar taller than a jump keep the wall whole and lower no island, and a roof over the island refuses it. A low bump drawn as a shape lowers it.".into())
     } else {
         Err(wrong.join("; "))
     }
@@ -1738,5 +2195,134 @@ fn nav_past_gate_between_corners() -> Result<String, String> {
     match route {
         Some(route) if route == [to] => Ok("straight to the doorway".into()),
         other => Err(format!("the way turned back: {other:?}")),
+    }
+}
+
+/// An open door walkmesh made only of vertical faces—even with two sheets
+/// separated across XY like TSL's `dor_nar071.dwk` (`dx = 0.613 m`,
+/// `dy = 0.523 m`)—is a placeholder (`crate::placeholder`). One with
+/// horizontal faces across a real open door leaf stays solid.
+fn door_placeholder_vertical_sheets() -> Result<String, String> {
+    use fmt_odyssey::bwm::{WalkFace, Walkmesh};
+    let face = |vertices: [u32; 3]| WalkFace {
+        vertices,
+        material: 7,
+        normal: [0.0; 3],
+        distance: 0.0,
+    };
+    let vertical_sheets = Walkmesh {
+        area: false,
+        use_positions: [[0.0; 3]; 4],
+        position: [0.0; 3],
+        vertices: vec![
+            [-0.619, -0.26, -1.6],
+            [-0.619, 0.26, -1.6],
+            [-0.619, 0.26, 1.6],
+            [-0.619, -0.26, 1.6],
+            [-0.006, -0.26, -1.6],
+            [-0.006, 0.26, -1.6],
+            [-0.006, 0.26, 1.6],
+            [-0.006, -0.26, 1.6],
+        ],
+        faces: vec![
+            face([0, 1, 2]),
+            face([0, 2, 3]),
+            face([4, 6, 5]),
+            face([4, 7, 6]),
+        ],
+        aabb: Vec::new(),
+        adjacency: Vec::new(),
+        edges: Vec::new(),
+        perimeters: Vec::new(),
+    };
+    let real_open_leaf = Walkmesh {
+        area: false,
+        use_positions: [[0.0; 3]; 4],
+        position: [0.0; 3],
+        vertices: vec![
+            [0.0, 0.0, 0.0],
+            [0.4, 0.0, 0.0],
+            [0.4, 1.5, 0.0],
+            [0.0, 1.5, 0.0],
+            [0.0, 0.0, 2.5],
+            [0.4, 0.0, 2.5],
+            [0.4, 1.5, 2.5],
+            [0.0, 1.5, 2.5],
+        ],
+        faces: vec![
+            face([0, 2, 1]),
+            face([0, 3, 2]),
+            face([4, 5, 6]),
+            face([4, 6, 7]),
+            face([0, 1, 5]),
+            face([0, 5, 4]),
+        ],
+        aabb: Vec::new(),
+        adjacency: Vec::new(),
+        edges: Vec::new(),
+        perimeters: Vec::new(),
+    };
+    let sheets = crate::placeholder(&vertical_sheets);
+    let leaf = crate::placeholder(&real_open_leaf);
+    if sheets && !leaf {
+        Ok("vertical sheets ignored as placeholder; 3D open leaf kept".into())
+    } else {
+        Err(format!("vertical sheets={sheets}, real leaf={leaf}"))
+    }
+}
+
+/// Low wide corpse-like placeables (`<= STEP_HEIGHT`) with no PWK
+/// footprint walls drop their base clutter triangles while non-base tall
+/// props or footprinted platforms keep theirs (`crate::drop_footprintless_base`).
+fn footprintless_corpse_base_dropped() -> Result<String, String> {
+    use collision::{LevelBuilder, Tag};
+
+    let mut walkmesh = LevelBuilder::new();
+    for corners in [
+        [[-3.0, -3.0, 0.0], [3.0, -3.0, 0.0], [3.0, 3.0, 0.0]],
+        [[-3.0, -3.0, 0.0], [3.0, 3.0, 0.0], [-3.0, 3.0, 0.0]],
+    ] {
+        walkmesh.triangle(corners, Tag::level(Contents::SOLID, 1));
+    }
+    let walkmesh = walkmesh.build();
+    let corpse_tris = cuboid([-0.6, -0.45, 0.0], [0.6, 0.45, 0.12]);
+    let mut no_footprint =
+        crate::placeable_shape(corpse_tris.clone(), &walkmesh, &test_surfaces(), (0.0, 1.0));
+    let initial_solid = no_footprint.solid.len();
+    crate::drop_footprintless_base(true, &mut no_footprint);
+
+    let mut with_footprint =
+        crate::placeable_shape(corpse_tris, &walkmesh, &test_surfaces(), (0.0, 1.0));
+    crate::drop_footprintless_base(false, &mut with_footprint);
+
+    let crate_tris = cuboid([-0.6, -0.45, 0.0], [0.6, 0.45, 1.0]);
+    let mut tall = crate::placeable_shape(crate_tris, &walkmesh, &test_surfaces(), (0.0, 1.0));
+    crate::drop_footprintless_base(true, &mut tall);
+
+    // Overhanging low corpse (some triangles extend off the walkmesh edge, making
+    // their `base == false`, while still rising <= STEP_HEIGHT): cleared too.
+    let overhanging_tris = cuboid([2.4, -0.45, 0.0], [3.6, 0.45, 0.12]);
+    let mut overhanging =
+        crate::placeable_shape(overhanging_tris, &walkmesh, &test_surfaces(), (0.0, 1.0));
+    crate::drop_footprintless_base(true, &mut overhanging);
+
+    if initial_solid > 0
+        && no_footprint.solid.is_empty()
+        && overhanging.solid.is_empty()
+        && !with_footprint.solid.is_empty()
+        && !tall.solid.is_empty()
+    {
+        Ok(format!(
+            "corpse base {initial_solid} tris cleared when footprintless; footprinted {} & tall {} kept",
+            with_footprint.solid.len(),
+            tall.solid.len()
+        ))
+    } else {
+        Err(format!(
+            "initial={initial_solid}, corpse_left={}, footprinted={}, tall={}",
+            no_footprint.solid.len(),
+            with_footprint.solid.len(),
+            tall.solid.len()
+        ))
     }
 }

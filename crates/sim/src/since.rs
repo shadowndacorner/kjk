@@ -41,6 +41,21 @@ pub mod save {
     pub const FEAT_STUN_SAVES: crate::Since = crate::Since(crate::Stored::Save, 91);
     pub const FIX_WEAPONS_MINES_2026_11_20: crate::Since = crate::Since(crate::Stored::Save, 92);
     pub const K2_COMPANIONS_FORCE: crate::Since = crate::Since(crate::Stored::Save, 93);
+    pub const FIX_TACH_SCREAMS: crate::Since = crate::Since(crate::Stored::Save, 94);
+    pub const FIX_648: crate::Since = crate::Since(crate::Stored::Save, 95);
+    pub const FEAT_COOP_SHARED_TALK: crate::Since = crate::Since(crate::Stored::Save, 96);
+    pub const CONSOLE_MOD_COMMANDS: crate::Since = crate::Since(crate::Stored::Save, 97);
+    pub const MOD_COMPAT_2026_11_28: crate::Since = crate::Since(crate::Stored::Save, 98);
+    pub const FEAT_MISSING_FEATS: crate::Since = crate::Since(crate::Stored::Save, 99);
+    pub const FIX_STORY_BUGS_2026_12_01: crate::Since = crate::Since(crate::Stored::Save, 100);
+    pub const AI_CHOICES: crate::Since = crate::Since(crate::Stored::Save, 101);
+    pub const TSL_CUTSCENE_VALIDATION: crate::Since = crate::Since(crate::Stored::Save, 102);
+    pub const FIX_1003_NOT_REORIENTING: crate::Since = crate::Since(crate::Stored::Save, 103);
+    pub const FIX_MANAAN_BUGS: crate::Since = crate::Since(crate::Stored::Save, 104);
+    pub const SAVE_POWER_FEAT_LABELS: crate::Since = crate::Since(crate::Stored::Save, 105);
+    pub const DISCORD_COMBAT_FORCE_RULES_2026_12_05: crate::Since =
+        crate::Since(crate::Stored::Save, 106);
+    pub const PERAGUS_TELOS_2026_12_04: crate::Since = crate::Since(crate::Stored::Save, 107);
     #[allow(unused_imports)]
     pub use crate::pending::since::save::*;
 }
@@ -92,6 +107,29 @@ pub mod snapshot {
     pub const FEAT_UNARMED_PLAYTEST: crate::Since = crate::Since(crate::Stored::Snapshot, 116);
     pub const FEAT_STUN_SAVES: crate::Since = crate::Since(crate::Stored::Snapshot, 117);
     pub const FEAT_BATON_SWINGS: crate::Since = crate::Since(crate::Stored::Snapshot, 118);
+    pub const FIX_SONIC_EMITTER_BAR: crate::Since = crate::Since(crate::Stored::Snapshot, 119);
+    pub const FEAT_COOP_SHARED_TALK: crate::Since = crate::Since(crate::Stored::Snapshot, 120);
+    pub const FIX_BUFF_BARS: crate::Since = crate::Since(crate::Stored::Snapshot, 121);
+    pub const FEAT_COOP_NET_OVERHAUL: crate::Since = crate::Since(crate::Stored::Snapshot, 122);
+    pub const CONSOLE: crate::Since = crate::Since(crate::Stored::Snapshot, 123);
+    pub const MOD_COMPAT_2026_11_28: crate::Since = crate::Since(crate::Stored::Snapshot, 124);
+    pub const FEAT_MISSING_FEATS: crate::Since = crate::Since(crate::Stored::Snapshot, 125);
+    pub const SCRIPTED_NAVIGATION_OVERHAUL: crate::Since =
+        crate::Since(crate::Stored::Snapshot, 126);
+    pub const AI_CHOICES: crate::Since = crate::Since(crate::Stored::Snapshot, 127);
+    pub const FORCE_REBALANCE_FIXES: crate::Since = crate::Since(crate::Stored::Snapshot, 128);
+    pub const FORCE_REBALANCE_POINTS: crate::Since = crate::Since(crate::Stored::Snapshot, 129);
+    pub const DOOR_REOPEN_QUIET: crate::Since = crate::Since(crate::Stored::Snapshot, 130);
+    pub const CUTSCENE_FIXES: crate::Since = crate::Since(crate::Stored::Snapshot, 131);
+    pub const DISCORD_COMBAT_FORCE_RULES_2026_12_05: crate::Since =
+        crate::Since(crate::Stored::Snapshot, 132);
+    pub const PERAGUS_TELOS_2026_12_04: crate::Since = crate::Since(crate::Stored::Snapshot, 133);
+    pub const FIX_1052: crate::Since = crate::Since(crate::Stored::Snapshot, 134);
+    pub const STREAMED_FORCE_CHANNELS: crate::Since = crate::Since(crate::Stored::Snapshot, 135);
+    pub const POWER_REGISTRY_CHANNEL_ROW: crate::Since = crate::Since(crate::Stored::Snapshot, 136);
+    pub const FEAT_MODDING_PHASE_2B: crate::Since = crate::Since(crate::Stored::Snapshot, 137);
+    pub const FEAT_UNARMED_CONTROLS: crate::Since = crate::Since(crate::Stored::Snapshot, 138);
+    pub const FIX_SEATED_LYING_SCENES: crate::Since = crate::Since(crate::Stored::Snapshot, 139);
     #[allow(unused_imports)]
     pub use crate::pending::since::snapshot::*;
 }
@@ -102,6 +140,9 @@ pub mod pack {
     pub const COMPANION_THROWS: crate::Since = crate::Since(crate::Stored::Pack, 23);
     pub const FIX_UI_RULES: crate::Since = crate::Since(crate::Stored::Pack, 24);
     pub const FEAT_POWER_ROWS: crate::Since = crate::Since(crate::Stored::Pack, 25);
+    pub const FIX_1003_NOT_REORIENTING: crate::Since = crate::Since(crate::Stored::Pack, 26);
+    pub const TRUE_SITH_ASSASSINS: crate::Since = crate::Since(crate::Stored::Pack, 27);
+    pub const FIX_HOOD_AND_LEKKU_CLOTH: crate::Since = crate::Since(crate::Stored::Pack, 28);
     #[allow(unused_imports)]
     pub use crate::pending::since::pack::*;
 }

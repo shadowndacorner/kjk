@@ -24,17 +24,22 @@ bevy_post_process.workspace = true
 vfs.workspace = true
 fmt_odyssey.workspace = true
 script_ncs.workspace = true
+patcher.workspace = true
+record.workspace = true
 store.workspace = true
 ui.workspace = true
 fmt_ja.workspace = true
 asset_odyssey.workspace = true
 asset_ja.workspace = true
 blake3.workspace = true
+commands.workspace = true
 console.workspace = true
 sim.workspace = true
 collision.workspace = true
 collision_odyssey.workspace = true
 ragdoll.workspace = true
+loose.workspace = true
+loose_wear.workspace = true
 session.workspace = true
 rules.workspace = true
 net.workspace = true
@@ -44,26 +49,70 @@ serde_json.workspace = true
 toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 # The rooms' occlusion queries (`room_queries`) need wgpu's query set,
 # which Bevy does not re-export. This is the version Bevy itself uses.
-wgpu = { version = "29.0.3", default-features = false }
+wgpu = { version = "30", default-features = false }
 saves.workspace = true
 image.workspace = true
+# The shadow maps' view matrix (`glam::camera::rh::view::look_at_mat4`),
+# which Bevy does not re-export. It is the glam Bevy itself uses.
+glam.workspace = true
+lz4_flex.workspace = true
 # The window's icon (`src/window_icon.rs`), on bevy's own winit.
 winit = { version = "0.30", default-features = false }
 tracing-chrome.workspace = true
 rfd.workspace = true
+# AMD FSR 3.1 upscaling and frame generation (`src/fsr_pass.rs`,
+# `src/frame_gen`), a Rust and WGSL port of the FidelityFX SDK and its wgpu
+# backend. Pinned exactly, so that a new release never changes the picture
+# without a review.
+sp-fidelity = { version = "=0.3.4", features = ["frame-generation"], optional = true }
+sp-fidelity-wgpu = { version = "=0.3.4", features = ["frame-generation"], optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
 
 # The `dlss` feature's Bevy (`bevy/dlss` is `bevy_internal/dlss`).
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
-bevy_internal = { version = "0.19.1", default-features = false, features = ["dlss"], optional = true }
+# Raw Vulkan init (`RawVulkanInitSettings`) for `KJK_VULKAN_EXTRA_EXTS`,
+# gated behind `dlss` so non-DLSS builds keep wgpu's normal backend selection
+# and `WGPU_BACKEND=dx12` / DX12 fallback.
+bevy_render = { version = "0.20.1", default-features = false, features = ["raw_vulkan_init"], optional = true }
+bevy_internal = { version = "0.20.1", default-features = false, features = ["dlss"], optional = true }
+# Direct access to `DlssSuperResolutionExposure::Manual` and `bias` (reactive
+# mask) for `PreNeuralInputs` (`dlss_pass.rs`), matching Bevy 0.20.1's version.
+dlss_wgpu = { version = "6", optional = true }
+
+# Finding ReShade in the process and registering with it (`src/reshade.rs`).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Media",
+    "Win32_System_LibraryLoader",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
+# The graphics card's video memory for the bug report (`report_perf.rs`),
+# from DXGI. This is the version wgpu itself uses on Windows.
+windows = { version = "0.62", default-features = false, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dxgi",
+] }
 
 [features]
+# WASM mods (`session/wasm-mods`, `wasm_host`, docs/WASM.md): the only way
+# Wasmtime enters the game's build. `launcher` turns it on by default and
+# for the players' build. Without it the game refuses a profile with a WASM
+# mod (`mod_hooks::unsupported`).
+wasm-mods = ["session/wasm-mods"]
 # Hosting and joining through Steam as well as by address (`net/steam`).
 steam = ["net/steam"]
 # NVIDIA DLSS as an anti-aliasing choice (`temporal`): Vulkan on Windows and
 # Linux, an RTX card. Building it needs NVIDIA's SDK (`DLSS_SDK`, docs/BUILD.md).
 # Bevy's `dlss` through `bevy_internal`, on those two systems alone: on a Mac
 # the feature builds nothing (`build.rs`), so `--all-features` builds there.
-dlss = ["dep:bevy_internal"]
+dlss = ["dep:bevy_internal", "dep:bevy_render", "dep:dlss_wgpu"]
+# AMD FSR 3.1 upscaling as an anti-aliasing choice (`temporal`), on every
+# system and every graphics card that has the storage textures it needs.
+fsr = ["dep:sp-fidelity", "dep:sp-fidelity-wgpu"]
 # The layers' probes, and the game's own (`probe_kit`, `minigame_bot`, the
 # views' checks) that `launcher`'s verbs and the approved tests run; off,
 # the game alone. `launcher`'s own `probes` turns it on.

@@ -124,6 +124,7 @@ impl Story {
             lost: Vec::new(),
         };
         restore.globals();
+        restore.balance();
         restore.players();
         restore.companions();
         restore.items();
@@ -265,6 +266,9 @@ impl Restore<'_> {
         sheet.level = character.level;
         sheet.max_hp = character.max_hp;
         sheet.max_fp = character.max_fp;
+        if let (Some(classes), Some(npc)) = (classes, character.npc) {
+            classes.catch_up_companion(&mut sheet, npc);
+        }
         if character.npc.is_some()
             && !sheet.feats.has(sim::combat::sheet::feats::FORCE_SENSITIVE)
             && classes.is_some_and(|classes| {
@@ -318,10 +322,45 @@ impl Restore<'_> {
         state.galaxy.available = story.galaxy.available.iter().copied().collect();
         state.galaxy.selectable = story.galaxy.selectable.iter().copied().collect();
         state.galaxy.selected = story.galaxy.selected;
-        state.reputation = story.adjustments();
+        state.reputation = story.adjustments().into();
         state.unescapable = story.unescapable.iter().cloned().collect();
         state.transit = story.transit.clone();
         state.party.party_ai = story.party_ai;
+        state.hints = story.hints.state();
+    }
+
+    /// KOTOR 2's enemy scaling (`sim::combat::balance`) on the module's
+    /// placed creatures, once `G_PC_LEVEL` is restored (`SimWorld::new`
+    /// scaled them before the story's globals were laid down).
+    fn balance(&mut self) {
+        let Some(library) = self.level.scripts() else {
+            return;
+        };
+        let pc_level = self.state.pc_level();
+        if pc_level <= 0 {
+            return;
+        }
+        let placed = self.level.placed();
+        for entity in &mut self.snapshot.entities {
+            let Kind::Object(ObjectKind::Creature, index) = entity.kind else {
+                continue;
+            };
+            let Some(facts) = placed.get(index as usize) else {
+                continue;
+            };
+            let (Some(set), Some(base)) = (
+                library.experience().balance(facts.multiplier_set),
+                facts.sheet,
+            ) else {
+                continue;
+            };
+            let sheet = set.scaled(base, pc_level);
+            let fresh = Fighter::of(&sheet);
+            if let Some(fighter) = entity.fighter.as_mut() {
+                (fighter.hp, fighter.fp) = (fresh.hp, fresh.fp);
+            }
+            entity.sheet = Some(sheet);
+        }
     }
 
     /// The players' characters, on their seats' bodies: sheet, points,
@@ -543,9 +582,13 @@ impl Restore<'_> {
                 continue;
             };
             for item in items {
-                let made =
-                    self.state
-                        .make_item(catalog, &item.template, holder, item.stack, item.slot);
+                let made = self.state.restore_item_unstacked(
+                    catalog,
+                    &item.template,
+                    holder,
+                    item.stack,
+                    item.slot,
+                );
                 let Some(made) = made else {
                     self.lost.push(format!(
                         "{label}: item {}, not among this module's items or the install's",
@@ -560,9 +603,7 @@ impl Restore<'_> {
                     if sim::inventory::resref_of(&kept.template) == item.template {
                         kept.template = item.template.clone();
                     }
-                    kept.charges = item.charges;
-                    kept.upgrades = item.upgrades;
-                    kept.fitted = item.fitted.clone();
+                    item.apply(&mut kept);
                 }
             }
         }
@@ -669,17 +710,22 @@ impl Restore<'_> {
             }
             let (entities, roster) = self.left_objects(module, kept);
             stash.retain(|stashed| !stashed.place.module.eq_ignore_ascii_case(module));
+            let cell = sim::CellId(self.snapshot.next_cell);
+            self.snapshot.next_cell = self.snapshot.next_cell.saturating_add(1);
             stash.push(Stashed {
                 // Another digest than any data's: the next arrival takes the
                 // module on and reconciles it (`sim::Restamp`).
                 place: Place {
                     module: module.clone(),
                     digest: [0; 32],
+                    cell,
                     ..here.clone()
                 },
                 entities,
                 spawned: Vec::new(),
                 roster: Some(roster),
+                mod_components: Vec::new(),
+                authority_components: Vec::new(),
             });
             self.state.spawned.insert(module.clone());
         }

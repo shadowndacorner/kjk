@@ -2,7 +2,13 @@
 
 # kjk
 
-**[Join the Discord](https://discord.gg/23bAu2wvH)**
+<p align="center">
+  <a href="https://github.com/kjk-engine/kjk-launcher/releases/latest"><b>Download the launcher</b></a>
+  &nbsp;·&nbsp;
+  <a href="https://kjkengine.com"><b>Website</b></a>
+  &nbsp;·&nbsp;
+  <a href="https://discord.gg/Htk4tTXCbA"><b>Join the Discord</b></a>
+</p>
 
 A Rust engine (Bevy, wgpu) that plays **KOTOR** and **KOTOR II** with
 **Jedi Academy**'s real-time movement, sabers and Force, plus native co-op.
@@ -11,22 +17,43 @@ KOTOR 1 comes first.
 It reads the games from installs you own. **No game data is included here or
 in any release.**
 
+## Start here
+
+- **[The launcher](https://github.com/kjk-engine/kjk-launcher/releases/latest)**
+  is the way to play. It downloads kjk, keeps it up to date and starts it.
+- **[The website](https://kjkengine.com)** has the downloads for every
+  computer and the [FAQ](https://kjkengine.com/faq.html), which answers the
+  questions players ask most often.
+- **[The Discord](https://discord.gg/Htk4tTXCbA)** is where players ask for
+  help, report bugs and share mods. New releases are announced there.
+
 ## How to play
 
-1. Own and install **KOTOR 1**, **Jedi Academy** and **KOTOR II** (Steam or
-   GOG copies are found automatically).
-2. Download the file for your computer (macOS, Windows or Linux) from the
-   [Releases](https://github.com/kjk-engine/kjk/releases) page and unzip it.
-3. Open `kjk`. The first time, it finds your games and sets itself up, then
-   shows the main menu.
+1. Own and install **KOTOR 1**, **Jedi Academy** and **KOTOR II**. Copies
+   from Steam or GOG are found automatically.
+2. Download the launcher for your computer (Windows, macOS or Linux) from the
+   [website](https://kjkengine.com) or from the launcher's
+   [Releases](https://github.com/kjk-engine/kjk-launcher/releases/latest)
+   page, and unzip it.
+3. Open the launcher and press Play. The launcher finds your games, downloads
+   the newest version of kjk and keeps it up to date.
 
-The builds are not signed, so your computer warns you the first time:
+You can also play without the launcher. Download kjk itself from this
+repository's [Releases](https://github.com/kjk-engine/kjk/releases) page,
+unzip it and open `kjk`. The first time, kjk finds your games and sets itself
+up, then shows the main menu. kjk does not update itself, so you need to
+download each new version by hand.
+
+The downloads are not signed, so your computer warns you the first time:
 
 - **macOS:** open System Settings → Privacy & Security and click "Open Anyway".
 - **Windows:** click "More info", then "Run anyway".
 
-Movies need [ffmpeg](https://ffmpeg.org/download.html) installed; the game
-runs without it.
+kjk plays the games' movies itself, so you do not need to install anything
+else for them. This includes high-resolution movies from mods. A movie in
+a format other than the games' own (Bink 2, for example) still needs
+[ffmpeg](https://ffmpeg.org/download.html). Without ffmpeg, kjk skips such
+a movie.
 
 **Movie Duels (optional).** With Movie Duels installed for Jedi Academy
 (its `MD` folder beside `base/`, or its `MD_*.pk3` archives copied into
@@ -57,7 +84,7 @@ marks, which its licence asks for.
 - The DLSS choices are shown only when the build, the card and its driver
   offer DLSS. Elsewhere, a saved DLSS choice plays as TAA.
 - The code is for NVIDIA's DLSS Super Resolution and DLAA, from the DLSS
-  SDK 310.5.3. The neural rendering NVIDIA calls DLSS 5 is for RTX 50
+  SDK 310.9.1. The neural rendering NVIDIA calls DLSS 5 is for RTX 50
   cards and its SDK is not public, so kjk does not have it.
 
 (Building from source is only needed for development; see
@@ -130,10 +157,9 @@ Hold F to open the power wheel. On a controller, hold RB. The
 wheel is one ring of entries. It lists the character's Force powers, item
 kinds, mines, stealth mode and feat attacks that are not on the bar. It
 leaves out the powers the player hid. An item kind that is on the bar stays
-on the wheel while the character carries two or more different items of
-that kind. A weaker version of a power, such as Shock for a character who
-knows Force Lightning, is hidden until the player shows it on the setup
-page. Point at an entry with the mouse or the right stick. When the player
+on the wheel while the character carries any item of that kind. A weaker
+version of a power, such as Shock for a character who knows Force
+Lightning, is hidden until the player shows it on the setup page. Point at an entry with the mouse or the right stick. When the player
 lets go of F, or of RB on a controller, the character uses
 that entry. After the wheel closes, the right stick does not turn the
 camera until it has been back in its middle. Letting go with no entry pointed at uses nothing. As on the

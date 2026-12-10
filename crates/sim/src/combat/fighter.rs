@@ -8,6 +8,7 @@
 use crate::combat::ai::Mind;
 use crate::combat::effects::Effects;
 use crate::combat::force::ForceState;
+use crate::combat::gesture::Gesture;
 use crate::combat::grab::Grapple;
 use crate::combat::idle::{Acting, Rest};
 use crate::combat::items::Pack;
@@ -15,7 +16,7 @@ use crate::combat::saber::SaberState;
 use crate::combat::saber::blades::{Posed, Trail};
 use crate::combat::saber::grace::{self, Grace};
 use crate::combat::saber::sweep::Swing;
-use crate::combat::sheet::{Delivery, Sheet};
+use crate::combat::sheet::{Delivery, Sheet, flags};
 use crate::combat::specials::Shooting;
 use crate::input::Command;
 use crate::snapshot::SimId;
@@ -144,14 +145,19 @@ impl Location {
     /// JA's damage multiplier for the location, in thousandths
     /// (`rules::combat::location`).
     pub fn per_mille(self) -> i64 {
-        use rules::combat::location;
+        self.per_mille_with_rules(&rules::DEFAULTS)
+    }
+
+    /// [`Self::per_mille`] reading a live [`rules::RuleBook`].
+    pub fn per_mille_with_rules(self, book: &rules::RuleBook) -> i64 {
+        let location = &book.combat.location;
         match self {
-            Location::Head => location::HEAD,
-            Location::ArmLeft | Location::ArmRight => location::ARM,
-            Location::LegLeft | Location::LegRight => location::LEG,
-            Location::HandLeft | Location::HandRight => location::HAND,
-            Location::FootLeft | Location::FootRight => location::FOOT,
-            _ => location::BODY,
+            Location::Head => location.head,
+            Location::ArmLeft | Location::ArmRight => location.arm,
+            Location::LegLeft | Location::LegRight => location.leg,
+            Location::HandLeft | Location::HandRight => location.hand,
+            Location::FootLeft | Location::FootRight => location.foot,
+            _ => location.body,
         }
     }
 
@@ -264,6 +270,13 @@ pub struct Event {
 pub const EVENTS: usize = 8;
 
 impl Event {
+    /// Hit points shown by the combat log and floating numbers. A death
+    /// effect records a sentinel instead of a measured amount.
+    pub fn whole_damage(&self) -> Option<i32> {
+        (self.damage != super::damage::DEATH_BLOW)
+            .then(|| ((i64::from(self.damage) + 50) / 100) as i32)
+    }
+
     /// What an empty slot holds on the wire.
     const BLANK: Event = Event {
         sequence: 0,
@@ -378,25 +391,53 @@ fn decode_delivery(input: &mut Reader) -> Result<Delivery, DecodeError> {
     Delivery::from_index(input.u8()?).ok_or(input.invalid("event weapon", at))
 }
 
-/// The attack button as punches with bare hands read it under the Advanced
-/// rules (`world::strikes`): whether it was held on the step before, and
-/// whether it was pressed during a punch, so the next punch follows it.
+/// The attack button as bare hands read it (`world::strikes`): whether it
+/// was held on the step before, and whether it was pressed during a punch,
+/// so the next punch follows it. Also the chain the punches make: how many
+/// plain punches it has thrown since its last finisher (`count`), which of
+/// its style's finishers the punch under way is (`finisher`, 1 to
+/// `FINISHERS`, 0 for a plain punch, `rules::duel::fists`), and the style it
+/// is thrown in (`style`, `Melee::fist_style`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Fists {
     pub held: bool,
     pub queued: bool,
+    pub finisher: u8,
+    pub style: u8,
+    pub count: u8,
 }
 
 impl Fists {
+    /// The styles a punch is thrown in (`Melee::fist_style`).
+    pub const STYLES: u8 = 3;
+    /// The finishers each style throws (two bits).
+    pub const FINISHERS: u8 = 3;
+    /// The most plain punches a chain counts (two bits).
+    const COUNTS: u8 = 4;
+
+    /// Whether the punch under way is a finisher.
+    pub fn finishing(self) -> bool {
+        self.finisher > 0
+    }
+
     fn code(self) -> u8 {
-        u8::from(self.held) | u8::from(self.queued) << 1
+        let flags = u8::from(self.held) | u8::from(self.queued) << 1;
+        flags | self.style << 2 | self.count << 4 | self.finisher << 6
     }
 
     fn decode(code: u8) -> Option<Fists> {
-        (code < 4).then_some(Fists {
-            held: code & 1 != 0,
-            queued: code & 2 != 0,
-        })
+        let style = (code >> 2) & 0b11;
+        let count = (code >> 4) & 0b11;
+        let finisher = code >> 6;
+        (style < Self::STYLES && count < Self::COUNTS && finisher <= Self::FINISHERS).then_some(
+            Fists {
+                held: code & 1 != 0,
+                queued: code & 2 != 0,
+                finisher,
+                style,
+                count,
+            },
+        )
     }
 }
 
@@ -493,6 +534,9 @@ pub struct Fighter {
     pub rest: Rest,
     /// What a script has it play (`combat::idle::Acting`).
     pub acting: Option<Acting>,
+    /// The conversation line's gesture it plays in `acting`, and what it
+    /// goes back to when the gesture ends (`combat::gesture`).
+    pub gesture: Option<Gesture>,
     /// Down, if it is (`Life::Downed`, I30 P11): since when, and who
     /// revives it.
     pub fallen: Option<Fallen>,
@@ -509,6 +553,66 @@ pub struct Fighter {
     pub flourish_ready: u64,
     /// What scripts made of its body for good (`Look`).
     pub look: Look,
+    /// A script's `EnableRendering(oObject, FALSE)` hid it: it is not drawn
+    /// and nobody targets it. The flag belongs to the creature in its area,
+    /// as in both games. A creature carried into another module, or made
+    /// again from the party table, is drawn.
+    pub hidden: bool,
+    /// Whether Bao-Dur's Shield Breaker is armed for his next melee or unarmed
+    /// strike, collapsing the target's active energy shield on hit.
+    pub shield_breaker: bool,
+    /// Unarmed kick/grab state shared across both Jedi Academy and Advanced
+    /// rules (kept off `Duel` so JA rules never touch duel state).
+    pub unarmed: Unarmed,
+}
+
+/// Unarmed kick and grab state carried on `Fighter` so both Jedi Academy and
+/// Advanced rules can track kick presses, repeat guards, and kick charges
+/// without touching `Duel`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Unarmed {
+    /// Whether the kick input was held on the previous step.
+    pub kick_held: bool,
+    /// Direction remembered during a bare-handed kick charge (`0` F, `1` B, `2` L, `3` R).
+    pub kick_dir: u8,
+    /// Sim ms until which a kick does not knock this fighter down.
+    pub kick_guard_until: u64,
+    /// Sim ms until which a quick kick does not stagger this fighter.
+    pub stagger_guard_until: u64,
+    /// Sim ms until which this fighter cannot be grabbed again.
+    pub grab_guard_until: u64,
+    /// How long (ms) the current kick wind-up has been held.
+    pub kick_charge_ms: u16,
+    /// The charge (ms) of the kick currently playing (`0` for a quick tap).
+    pub kick_power_ms: u16,
+}
+
+impl Unarmed {
+    fn encode(&self, out: &mut Writer) {
+        out.u8(u8::from(self.kick_held) | ((self.kick_dir & 0b11) << 1));
+        out.u64(self.kick_guard_until);
+        out.u64(self.stagger_guard_until);
+        out.u64(self.grab_guard_until);
+        out.u16(self.kick_charge_ms);
+        out.u16(self.kick_power_ms);
+    }
+
+    fn decode(input: &mut Reader) -> Result<Unarmed, DecodeError> {
+        let at = input.at();
+        let flags = input.u8()?;
+        if flags > 0b111 {
+            return Err(input.invalid("unarmed flags", at));
+        }
+        Ok(Unarmed {
+            kick_held: flags & 1 != 0,
+            kick_dir: (flags >> 1) & 0b11,
+            kick_guard_until: input.u64()?,
+            stagger_guard_until: input.u64()?,
+            grab_guard_until: input.u64()?,
+            kick_charge_ms: input.u16()?,
+            kick_power_ms: input.u16()?,
+        })
+    }
 }
 
 /// What scripts made of a body for good (I35): TSL's `ChangeObjectAppearance`
@@ -593,6 +697,16 @@ pub struct Covert {
 }
 
 impl Covert {
+    /// An attack leaves at `now` (sim ms): a shot leaves the gun, or a
+    /// grenade leaves the hand. In Stealth Mode this opens the Sneak Attack
+    /// Window (`stealth::OPENER_MS`). Stealth Mode itself ends later in the
+    /// same step, in `world::covert`, which also tells the player.
+    pub fn attacked(&mut self, now: u64) {
+        if self.stealth {
+            self.opener_until = now + crate::stealth::OPENER_MS;
+        }
+    }
+
     fn encode(&self, out: &mut Writer) {
         out.u8(u8::from(self.stealth));
         out.u16(self.held);
@@ -651,12 +765,16 @@ impl Fighter {
             grace: [None; grace::HELD],
             rest: Rest::default(),
             acting: None,
+            gesture: None,
             fallen: None,
             covert: Covert::default(),
             sheath: Sheath::Fight,
             fake_until: 0,
             flourish_ready: 0,
             look: Look::default(),
+            hidden: false,
+            shield_breaker: false,
+            unarmed: Unarmed::default(),
         }
     }
 
@@ -669,13 +787,36 @@ impl Fighter {
         self.life == Life::Alive
     }
 
-    /// Short of full by what a template's current hit points are under its
-    /// most (`module::ObjectData::hit_points`: a creature placed or made
-    /// hurt), never below 1.
-    pub fn hurt_as(mut self, hit_points: Option<(i32, i32)>) -> Fighter {
+    /// Knocked down for `ms` from `now` (`SaberState::knock_down`), unless
+    /// it is in a grapple finisher, holding or held. A finisher holds both
+    /// characters until it lets them go (`world::grapples`), so no blow,
+    /// power, grenade or script knocks them down meanwhile.
+    pub fn knock_down(&mut self, now: u64, ms: u64) {
+        if self.grapple.is_none() {
+            self.saber.knock_down(now, ms);
+        }
+    }
+
+    /// The fighter as hurt as its template has it. `hit_points` is the
+    /// template's current and most hit points
+    /// (`module::ObjectData::hit_points`). The fighter starts short of full
+    /// by as much as the current hit points are under the most, with at
+    /// least 1 hit point left. A template whose current hit points are 0 or
+    /// less makes the fighter start dead, with 0 hit points. A template
+    /// whose sheet keeps it at 1 hit point or makes it immortal
+    /// (`flags::MIN_ONE_HP`, `flags::IMMORTAL`) starts alive instead. No
+    /// template of either game's own data has 0 current hit points. The mods
+    /// that write 0 use it for corpses laid out as scenery (Mission to
+    /// Sleheyron's `dead_cz1`, `dead_bowman` and `deadgamor`).
+    pub fn hurt_as(mut self, hit_points: Option<(i32, i32)>, sheet_flags: u8) -> Fighter {
         if let Some((now, most)) = hit_points {
-            let short = most.saturating_sub(now).max(0).saturating_mul(100);
-            self.hp = self.hp.saturating_sub(short).max(100);
+            if now <= 0 && sheet_flags & (flags::MIN_ONE_HP | flags::IMMORTAL) == 0 {
+                self.hp = 0;
+                self.life = Life::Dead;
+            } else {
+                let short = most.saturating_sub(now).max(0).saturating_mul(100);
+                self.hp = self.hp.saturating_sub(short).max(100);
+            }
         }
         self
     }
@@ -780,6 +921,7 @@ impl Fighter {
         });
         self.saber.on = false;
         self.target = None;
+        self.shield_breaker = false;
         super::effects::strip(self, now);
     }
 
@@ -798,6 +940,14 @@ impl Fighter {
         event.sequence = self.next_event;
         self.next_event = self.next_event.wrapping_add(1);
         self.events[usize::from(event.sequence) % EVENTS] = Some(event);
+    }
+
+    pub fn forget_after(&mut self, tick: u64) {
+        for slot in &mut self.events {
+            if slot.is_some_and(|event| event.tick > tick) {
+                *slot = None;
+            }
+        }
     }
 
     /// The events newest first.
@@ -870,6 +1020,10 @@ impl Fighter {
         out.u8(self.fists.code());
         out.u8(self.grab_pick);
         out.u64(self.swung_at);
+        out.u8(u8::from(self.hidden));
+        out.u8(u8::from(self.shield_breaker));
+        self.unarmed.encode(out);
+        Gesture::encode_on(self.gesture.as_ref(), out);
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<Fighter, DecodeError> {
@@ -973,6 +1127,38 @@ impl Fighter {
         } else {
             0
         };
+        // Older snapshots: drawn.
+        let at = input.at();
+        let hidden = if input.since(crate::since::snapshot::MOD_COMPAT_2026_11_28) {
+            match input.u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(input.invalid("hidden", at)),
+            }
+        } else {
+            false
+        };
+        let at = input.at();
+        let shield_breaker = if input.since(crate::since::snapshot::FEAT_MISSING_FEATS) {
+            match input.u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(input.invalid("shield breaker", at)),
+            }
+        } else {
+            false
+        };
+        let unarmed = if input.since(crate::since::snapshot::FEAT_UNARMED_CONTROLS) {
+            Unarmed::decode(input)?
+        } else {
+            Unarmed::default()
+        };
+        // Older snapshots: no gesture told from the script's animation.
+        let gesture = if input.since(crate::since::snapshot::FIX_SEATED_LYING_SCENES) {
+            Gesture::decode_on(input)?
+        } else {
+            None
+        };
         Ok(Fighter {
             hp,
             fp,
@@ -1007,12 +1193,16 @@ impl Fighter {
             grace,
             rest,
             acting,
+            gesture,
             fallen,
             covert,
             sheath,
             fake_until,
             flourish_ready,
             look,
+            hidden,
+            shield_breaker,
+            unarmed,
         })
     }
 }
@@ -1040,6 +1230,7 @@ pub(crate) fn encode_command(command: &Command, out: &mut Writer) {
         out.i8(step);
     }
     out.u8(command.holds);
+    out.varint(command.extra);
 }
 
 pub(crate) fn decode_command(input: &mut Reader) -> Result<Command, DecodeError> {
@@ -1066,5 +1257,85 @@ pub(crate) fn decode_command(input: &mut Reader) -> Result<Command, DecodeError>
             true => input.u8()?,
             false => 0,
         },
+        extra: match input.since(crate::since::snapshot::FEAT_MODDING_PHASE_2B) {
+            true => input.varint()?,
+            false => 0,
+        },
     })
+}
+
+/// The probes of `Fighter::forget_after` (`kjk sim probes`, group "event
+/// clock").
+#[cfg(feature = "probes")]
+pub fn event_clock_probes() -> crate::probe::Checks {
+    use crate::probe::check;
+    let stamped = |ticks: &[u64]| {
+        let mut fighter = Fighter::fresh(10, 10);
+        for &tick in ticks {
+            fighter.record(Event {
+                tick,
+                ..Event::BLANK
+            });
+        }
+        fighter
+    };
+    let kept = |fighter: &Fighter| fighter.newest().map(|event| event.tick).collect::<Vec<_>>();
+    let mut cases = Vec::new();
+    let mut fighter = stamped(&[10, 90, 500, 400]);
+    let sequence = fighter.next_event;
+    fighter.forget_after(100);
+    cases.push((
+        "events stamped past the tick are dropped",
+        check(kept(&fighter) == [90, 10], format!("{:?}", kept(&fighter))),
+    ));
+    cases.push((
+        "dropping events keeps the sequence count",
+        check(
+            fighter.next_event == sequence,
+            format!("{}", fighter.next_event),
+        ),
+    ));
+    let mut fighter = stamped(&[10, 100]);
+    fighter.forget_after(100);
+    cases.push((
+        "an event stamped at the tick is kept",
+        check(kept(&fighter) == [100, 10], format!("{:?}", kept(&fighter))),
+    ));
+    let held_hit = |tick: u64| grace::Held {
+        by: SimId(2),
+        tick,
+        wait: 3,
+        hand: 0,
+        style: crate::combat::saber::Style::Fast,
+        share: 100,
+        cadence_ms: 100,
+        point: [0.0; 3],
+        direction: [0.0; 3],
+        swung: crate::combat::saber::Move::READY,
+    };
+    let mut fighter = Fighter::fresh(10, 10);
+    fighter.grace[0] = Some(held_hit(500));
+    fighter.grace[1] = Some(held_hit(90));
+    let until = |slot: usize| fighter.grace[slot].map(|held| held.restamped(100).until());
+    cases.push((
+        "a held blow stamped past the tick lands within its wait",
+        check(
+            until(0) == Some(103) && until(1) == Some(93),
+            format!("{:?}, {:?}", until(0), until(1)),
+        ),
+    ));
+    let bolt = |tick: u64| crate::combat::missiles::Held {
+        target: SimId(2),
+        tick,
+        wait: 3,
+    };
+    let (ahead, behind) = (bolt(500).restamped(100), bolt(90).restamped(100));
+    cases.push((
+        "a held bolt stamped past the tick ends within its wait",
+        check(
+            ahead.until() == 103 && behind.until() == 93,
+            format!("{}, {}", ahead.until(), behind.until()),
+        ),
+    ));
+    cases
 }

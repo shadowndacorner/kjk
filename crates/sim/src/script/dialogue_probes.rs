@@ -339,6 +339,12 @@ pub fn conversation() -> Conversation {
         lock_turn: vec![ObjectId(7)],
         lock_head: vec![ObjectId(2), ObjectId(4)],
         clip_from_ms: 1250,
+        chosen: Some(crate::script::dialogue::Chosen {
+            nth: 1,
+            by: ObjectId(4),
+            from_ms: 1400,
+            until_ms: 2900,
+        }),
     }
 }
 
@@ -361,6 +367,7 @@ fn told() -> Told {
             },
         ],
         tokens: BTreeMap::from([(0, "Revan".to_string())]),
+        picked: None,
     }
 }
 
@@ -385,11 +392,15 @@ fn state() -> Check {
                 dialog: "end_door01".into(),
                 bark: false,
                 cue: Some(cue),
+                after_talk: None,
             }],
             barks: told.barks,
             tokens: told.tokens,
             next: 4,
             heard: BTreeMap::from([(0, answer(0, Pick::Reply(0))), (2, answer(0, Pick::Skip))]),
+            quiet: [1].into(),
+            screens: [1, 2].into(),
+            hide_replies: true,
             ..Talk::default()
         },
         pending: vec![crate::script::Pending {
@@ -410,6 +421,7 @@ fn state() -> Check {
                 dialog: String::new(),
                 asker: Some(ObjectId(2)),
                 cue: Some(cue),
+                after_talk: None,
             }),
             queued(Action::Hold { talk: Some(3) }),
         ],
@@ -424,6 +436,8 @@ fn state() -> Check {
     let mut out = Writer::default();
     state.encode(&mut out);
     let read = State::decode(&mut Reader::new("state", &out.0));
+    // A save keeps no screen open: each player's game sends it again.
+    state.talk.screens.clear();
     check(
         "state",
         read.is_ok_and(|read| read == state),
@@ -707,6 +721,7 @@ fn named_difference() -> Check {
             scripts: Some(Box::new(host)),
         },
         after: crate::snapshot::SnapshotHash([3; 32]),
+        component_digests: Vec::new(),
     };
     let carried =
         crate::install::Announcement::decode(&announced.encode()).ok() == Some(announced.clone());

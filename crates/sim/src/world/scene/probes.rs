@@ -56,6 +56,7 @@ const PROBES: &[Probe] = &[
     ("cutscene_shot_rounds", cutscene_shot_rounds),
     ("cutscene_shot_at_object", cutscene_shot_at_object),
     ("script_push_throws", script_push_throws),
+    ("script_push_ends_linked", script_push_ends_linked),
     ("creature_lob_lands_on_target", creature_lob_lands_on_target),
     ("assured_shot_rounds", assured_shot_rounds),
     ("assured_shot_once_a_round", assured_shot_once_a_round),
@@ -74,6 +75,14 @@ const PROBES: &[Probe] = &[
     ),
     ("explosion_deaths_fall_free", explosion_deaths_fall_free),
     ("lit_saber_one_act", lit_saber_one_act),
+    (
+        "saber_lit_before_conversation_stays_lit",
+        saber_lit_before_conversation_stays_lit,
+    ),
+    (
+        "cutscene_saber_ignites_on_anim_and_fake_combat",
+        cutscene_saber_ignites_on_anim_and_fake_combat,
+    ),
     ("party_sheathes_in_talk", party_sheathes_in_talk),
     ("equipped_in_talk_stays_out", equipped_in_talk_stays_out),
     ("drawn_put_away_in_talk", drawn_put_away_in_talk),
@@ -82,6 +91,7 @@ const PROBES: &[Probe] = &[
     ("talk_end_clears_video", talk_end_clears_video),
     ("load_clears_video", load_clears_video),
     ("load_plays_music_as_placed", load_plays_music_as_placed),
+    ("load_fades_in", load_fades_in),
     ("held_duel_spacing", held_duel_spacing),
     ("scene_attacks_at_once", scene_attacks_at_once),
     ("duel_closes_to_spacing", duel_closes_to_spacing),
@@ -90,6 +100,7 @@ const PROBES: &[Probe] = &[
         advanced_scene_takes_no_stance,
     ),
     ("scene_fights_same_by_rules", scene_fights_same_by_rules),
+    ("talk_moves_leader", talk_moves_leader),
     ("solo_click_holds", solo_click_holds),
     ("coop_private_free", coop_private_free),
     ("private_talk_kotor_blows", private_talk_kotor_blows),
@@ -99,10 +110,17 @@ const PROBES: &[Probe] = &[
     ("head_arc_turns_less", head_arc_turns_less),
     ("facing_holds_mid_line", facing_holds_mid_line),
     ("lock_orientation", lock_orientation),
+    (
+        "lock_orientation_before_dialog",
+        lock_orientation_before_dialog,
+    ),
     ("within_arc_no_turn", within_arc_no_turn),
     ("player_head_arc", player_head_arc),
     ("lock_head_turns_fully", lock_head_turns_fully),
-    ("locks_cleared", locks_cleared),
+    ("locks_persist", locks_persist),
+    ("not_reorienting_no_turn", not_reorienting_no_turn),
+    ("orient_on_click_over_file", orient_on_click_over_file),
+    ("orient_off_without_file", orient_off_without_file),
     ("animated_cut_no_turn", animated_cut_no_turn),
     ("listener_tag", listener_tag),
     ("listener_tag_missing", listener_tag_missing),
@@ -124,6 +142,7 @@ const PROBES: &[Probe] = &[
     ("wait_voice_holds", wait_voice_holds),
     ("wait_fade_holds", wait_fade_holds),
     ("next_node_clears_fade", next_node_clears_fade),
+    ("empty_talk_lifts_held_fade", empty_talk_lifts_held_fade),
     ("wait_camera_clip_holds", wait_camera_clip_holds),
     ("cut_clip_outlasts_voice", cut_clip_outlasts_voice),
     ("carried_camera_clip_holds", carried_camera_clip_holds),
@@ -136,13 +155,52 @@ const PROBES: &[Probe] = &[
         resume_cleared_with_its_queue,
     ),
     ("resume_behind_an_attack", resume_behind_an_attack),
+    ("reply_pause_holds_next_entry", reply_pause_holds_next_entry),
+    (
+        "missing_script_lifts_fade_on_end",
+        missing_script_lifts_fade_on_end,
+    ),
+    ("orphaned_fade_lifts_on_end", orphaned_fade_lifts_on_end),
+    (
+        "delayed_story_work_holds_fade_on_end",
+        delayed_story_work_holds_fade_on_end,
+    ),
+    (
+        "dropped_delayed_lifts_orphaned_fade",
+        dropped_delayed_lifts_orphaned_fade,
+    ),
+    (
+        "talk_click_clears_ambient_queue",
+        talk_click_clears_ambient_queue,
+    ),
     ("unskippable_line", unskippable_line),
     ("alien_speech", alien_speech),
     ("play_animation_lengths", play_animation_lengths),
     ("long_animation_once", long_animation_once),
     ("loop_ends_on_walk", loop_ends_on_walk),
     ("looping_row_plays_on", looping_row_plays_on),
+    ("loop_outlives_a_clear", loop_outlives_a_clear),
+    (
+        "dialog_stands_up_speaker_and_keeps_bystander",
+        dialog_stands_up_speaker_and_keeps_bystander,
+    ),
+    (
+        "dialog_keeps_entry_script_animation",
+        dialog_keeps_entry_script_animation,
+    ),
     ("wait_for_gestures", wait_for_gestures),
+    (
+        "looping_gesture_holds_its_entry",
+        looping_gesture_holds_its_entry,
+    ),
+    (
+        "lying_gesture_lasts_through_lines",
+        lying_gesture_lasts_through_lines,
+    ),
+    (
+        "gesture_goes_back_to_script_loop",
+        gesture_goes_back_to_script_loop,
+    ),
     ("walks_at_kotor_speed", walks_at_kotor_speed),
     (
         "player_scripted_walk_at_its_row",
@@ -180,6 +238,10 @@ const PROBES: &[Probe] = &[
     ("body_pocket_walked_out", body_pocket_walked_out),
     ("routes_round_made_placeable", routes_round_made_placeable),
     (
+        "route_turns_clear_of_placeable",
+        route_turns_clear_of_placeable,
+    ),
+    (
         "walker_keeps_off_made_placeable",
         walker_keeps_off_made_placeable,
     ),
@@ -212,6 +274,11 @@ const PROBES: &[Probe] = &[
         walks_into_doorway_short_of_door,
     ),
     ("party_waits_for_door", party_waits_for_door),
+    (
+        "object_walk_waits_for_locked_door",
+        object_walk_waits_for_locked_door,
+    ),
+    ("door_shuts_on_one_standing", door_shuts_on_one_standing),
     ("assigned_before_next_line", assigned_before_next_line),
     ("assigned_after_last_reply", assigned_after_last_reply),
     ("walk_off_mesh_ends", walk_off_mesh_ends),
@@ -223,6 +290,7 @@ const PROBES: &[Probe] = &[
     ("alternating_walk_stalls", alternating_walk_stalls),
     ("predicted_matches", predicted_matches),
     ("saved_mid_walk", saved_mid_walk),
+    ("jump_clears_forced_move", jump_clears_forced_move),
 ];
 
 /// A step's length (ms).
@@ -342,7 +410,27 @@ void MusicBattleChange(object oArea, int nTrack);
 object GetItemInSlot(int nInventorySlot, object oCreature=OBJECT_SELF);
 // 36
 void ActionEquipItem(object oItem, int nInventorySlot, int bInstant=FALSE);
+// 37
+void SetLocked(object oTarget, int bLocked);
+// 38
+effect EffectVisualEffect(int nVisualEffectId, int nMissEffect=FALSE);
+// 39
+effect EffectLinkEffects(effect eChildEffect, effect eParentEffect);
+// 40
+void JumpToLocation(location lDestination);
+// 41
+void SetOrientOnClick(object oCreature, int nState);
+// 42
+void SetGlobalFadeOut(float fWait=0.0, float fLength=0.0, float fR=0.0, float fG=0.0, float fB=0.0);
+// 43
+void SetLightsaberPowered(object oCreature, int nPowered, int nDraw=FALSE, int nFlash=TRUE);
+// 44
+void SetFakeCombatState(object oCreature, int bActive);
 "#;
+
+/// K1's `visualeffects.2da` row of `VFX_DUR_HOLD`, the stasis field's look
+/// and hum, which `probe_hold_push_dummy` links to its push.
+const HOLD_ROW: i32 = 2008;
 
 /// The `ambientmusic.2da` row `probe_battle_music` makes the battle track.
 const BATTLE_ROW: u16 = 7;
@@ -357,9 +445,12 @@ const ACQUIRED_BY_PC: &str = "probe_acquired_by_pc";
 const ACQUIRED_ITEM: &str = "probe_acquired_item";
 
 /// The `ANIMATION_…` constants the probes play: a looping talk, a looping
-/// sleep, a bow and a victory (fire and forget).
+/// forceful talk, a looping sleep, lying dead, a bow and a victory (fire
+/// and forget).
 const TALK: u16 = 5;
+const FORCEFUL: u16 = 7;
 const SLEEP: u16 = 22;
+const DEAD: u16 = 26;
 const BOW: u16 = 105;
 const VICTORY: u16 = 108;
 /// How long the talker's model plays its bow, its talk and its sleep (ms);
@@ -403,6 +494,8 @@ fn tagged(tag: &str) -> [Op; 3] {
 ///   with the first PC;
 /// - `probe_attack_buddy`, `probe_attack_dummy` and `probe_attack_pc`
 ///   attack the companion, the dummy and the first PC (`ActionAttack`);
+/// - `probe_lock_gate` locks the gate (`SetLocked`), and
+///   `probe_unlock_open` unlocks it and opens it;
 /// - `probe_open` opens the gate (`ActionOpenDoor`); `probe_assign_open`
 ///   assigns the talker that (`AssignCommand`), `probe_assign_converse`
 ///   assigns it a conversation with the first PC, and `probe_wait_4s`
@@ -414,7 +507,11 @@ fn tagged(tag: &str) -> [Op; 3] {
 ///   for nothing;
 /// - `probe_push_dummy` pushes the dummy away from the talker
 ///   (`EffectForcePushTargeted` at its location, applied at once);
+///   `probe_hold_push_dummy` applies the same push permanently, linked to
+///   the stasis field's look (`HOLD_ROW`);
 /// - `probe_face_zero` turns its caller to 0° (`SetFacing`);
+/// - `probe_orient_on` and `probe_orient_off` call the talker's
+///   `SetOrientOnClick` with TRUE and FALSE;
 /// - `probe_lock_turn` and `probe_lock_head` put the talker on the
 ///   conversation's lock-orientation and head-follow lock lists;
 /// - `probe_pause` pauses its caller's conversation, waits 3 s and resumes
@@ -440,8 +537,10 @@ fn tagged(tag: &str) -> [Op; 3] {
 ///   `probe_death_dummy` kills the dummy (`EffectDeath`, applied at once).
 fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::script::Library {
     let call = |routine, args| Op::Action { routine, args };
+    // `BeginConversation(dialog, GetFirstPC())`: run by no dialogue event,
+    // it names the main character, as a scene's script must.
     let begin = program(&[
-        Op::Const(Const::Object(1)),
+        call(3, 0),
         Op::Const(Const::String(dialog.as_bytes().to_vec())),
         call(0, 2),
     ]);
@@ -453,6 +552,13 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
     };
     let mut open = tagged("gate").to_vec();
     open.push(call(5, 1));
+    // `SetLocked(GetObjectByTag("gate"), locked)`.
+    let set_locked = |locked: bool| {
+        let mut ops = vec![Op::Const(Const::Int(i32::from(locked)))];
+        ops.extend(tagged("gate"));
+        ops.push(call(37, 2));
+        ops
+    };
     let cutscene_at = |target: &str, animation: u16, damage: i32| {
         let mut ops = vec![
             Op::Const(Const::Int(damage)),
@@ -464,18 +570,24 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
         program(&ops)
     };
     let cutscene = |animation, damage| cutscene_at("dummy", animation, damage);
-    let mut push = vec![Op::Const(Const::Float(0.0))];
-    push.extend(tagged("dummy"));
-    push.push(Op::Const(Const::Int(0)));
-    push.extend(tagged("talker"));
-    push.extend([
-        call(15, 1),
-        call(13, 2),
-        Op::Const(Const::Int(0)),
-        call(14, 4),
-    ]);
-    let lock = |routine| {
-        let mut ops = vec![Op::Const(Const::Int(1))];
+    // At once, or held: linked to the stasis field's look, permanently.
+    let push = |held: bool| {
+        let mut ops = vec![Op::Const(Const::Float(0.0))];
+        ops.extend(tagged("dummy"));
+        ops.push(Op::Const(Const::Int(0)));
+        ops.extend(tagged("talker"));
+        ops.extend([call(15, 1), call(13, 2)]);
+        if held {
+            let look = [Const::Int(0), Const::Int(HOLD_ROW)].map(Op::Const);
+            ops.extend(look);
+            ops.extend([call(38, 2), call(39, 2)]);
+        }
+        let duration = if held { 2 } else { 0 };
+        ops.extend([Op::Const(Const::Int(duration)), call(14, 4)]);
+        program(&ops)
+    };
+    let lock = |routine, on| {
+        let mut ops = vec![Op::Const(Const::Int(on))];
         ops.extend(tagged("talker"));
         ops.push(call(routine, 2));
         program(&ops)
@@ -522,9 +634,9 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
         ops.push(call(17, 11));
         ops
     };
-    let first_pc = [call(3, 0)];
+    let first_main_character = [call(3, 0)];
     // `ActionStartConversation(GetFirstPC(), dialog)`, a door's locked line.
-    let converse = converse_to(&first_pc, 0, 0);
+    let converse = converse_to(&first_main_character, 0, 0);
     let mut death = vec![Op::Const(Const::Float(0.0))];
     death.extend(tagged("dummy"));
     death.extend([0, 1, 0].map(|value| Op::Const(Const::Int(value))));
@@ -580,7 +692,7 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
     }
     asm.op(Op::StoreState { bp: 0, sp: 0 })
         .to(Op::Jmp, "assign");
-    for op in converse_to(&first_pc, 0, 0) {
+    for op in converse_to(&first_main_character, 0, 0) {
         asm.op(op);
     }
     asm.op(Op::Retn)
@@ -632,10 +744,15 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
                 ]),
             ),
             ("probe_open", program(&open)),
+            ("probe_lock_gate", program(&set_locked(true))),
+            (
+                "probe_unlock_open",
+                program(&[set_locked(false), open.clone()].concat()),
+            ),
             ("probe_assign_open", assign_talker(&open)),
             (
                 "probe_assign_converse",
-                assign_talker(&converse_to(&first_pc, 0, 0)),
+                assign_talker(&converse_to(&first_main_character, 0, 0)),
             ),
             ("probe_wait_4s", program(&wait(4.0))),
             ("probe_blocked", program(&[])),
@@ -658,10 +775,13 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
             ("probe_module_leave", program(&[])),
             ("probe_leave", leave),
             ("probe_converse", converse),
-            ("probe_computer", program(&converse_to(&first_pc, 1, 0))),
+            (
+                "probe_computer",
+                program(&converse_to(&first_main_character, 1, 0)),
+            ),
             (
                 "probe_converse_here",
-                program(&converse_to(&first_pc, 0, 1)),
+                program(&converse_to(&first_main_character, 0, 1)),
             ),
             (
                 "probe_converse_walker",
@@ -703,19 +823,93 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
                     call(36, 3),
                 ]),
             ),
+            (
+                "probe_light_then_talk",
+                // SetLightsaberPowered(OBJECT_SELF, TRUE, TRUE, TRUE);
+                // BeginConversation("probe_talk", GetFirstPC());
+                program(&[
+                    Op::Const(Const::Int(1)),
+                    Op::Const(Const::Int(1)),
+                    Op::Const(Const::Int(1)),
+                    Op::Const(Const::Object(0)),
+                    call(43, 4),
+                    call(3, 0),
+                    Op::Const(Const::String(b"probe_talk".to_vec())),
+                    call(0, 2),
+                ]),
+            ),
+            (
+                "probe_anim_activate",
+                // ActionPlayAnimation(115, 1.0, 0.0)
+                program(&[
+                    Op::Const(Const::Float(0.0)),
+                    Op::Const(Const::Float(1.0)),
+                    Op::Const(Const::Int(115)),
+                    call(12, 3),
+                ]),
+            ),
+            (
+                "probe_anim_ready",
+                // ActionPlayAnimation(19, 1.0, 2.0)
+                program(&[
+                    Op::Const(Const::Float(2.0)),
+                    Op::Const(Const::Float(1.0)),
+                    Op::Const(Const::Int(19)),
+                    call(12, 3),
+                ]),
+            ),
+            (
+                "probe_anim_saber_off",
+                // ActionPlayAnimation(115, 1.0, 0.0); SetLightsaberPowered(OBJECT_SELF, FALSE, FALSE, TRUE)
+                program(&[
+                    Op::Const(Const::Float(0.0)),
+                    Op::Const(Const::Float(1.0)),
+                    Op::Const(Const::Int(115)),
+                    call(12, 3),
+                    Op::Const(Const::Int(1)),
+                    Op::Const(Const::Int(0)),
+                    Op::Const(Const::Int(0)),
+                    Op::Const(Const::Object(0)),
+                    call(43, 4),
+                ]),
+            ),
+            (
+                "probe_fake_combat_on",
+                // SetFakeCombatState(OBJECT_SELF, TRUE)
+                program(&[
+                    Op::Const(Const::Int(1)),
+                    Op::Const(Const::Object(0)),
+                    call(44, 2),
+                ]),
+            ),
             ("probe_cutscene_shot", cutscene(SHOT_ROW, SCENE_DAMAGE)),
             ("probe_cutscene_kill", cutscene(SHOT_ROW, KILLING_DAMAGE)),
             ("probe_cutscene_gate", cutscene_at("gate", SHOT_ROW, 0)),
-            ("probe_push_dummy", program(&push)),
+            ("probe_push_dummy", push(false)),
+            ("probe_hold_push_dummy", push(true)),
             ("probe_face_zero", face_zero),
-            ("probe_lock_turn", lock(7)),
-            ("probe_lock_head", lock(8)),
+            ("probe_lock_turn", lock(7, 1)),
+            ("probe_unlock_turn", lock(7, 0)),
+            ("probe_orient_on", lock(41, 1)),
+            ("probe_orient_off", lock(41, 0)),
+            ("probe_lock_head", lock(8, 1)),
             ("probe_pause", pause),
             ("probe_pause_late", pause_late),
             ("probe_pause_cleared", pause_cleared),
             ("probe_pause_then_clear", pause_then_clear),
             ("probe_pause_long", pause_long),
             ("probe_pause_spar", pause_spar),
+            (
+                "probe_fade_out",
+                program(
+                    &[0.0, 0.0, 0.0, 0.2, 0.0]
+                        .into_iter()
+                        .map(Const::Float)
+                        .map(Op::Const)
+                        .chain([call(42, 5)])
+                        .collect::<Vec<_>>(),
+                ),
+            ),
             ("probe_clear", program(&[call(21, 0)])),
             (
                 "probe_cancel",
@@ -736,6 +930,18 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
                 "probe_sleep_twice",
                 program(&[sleep.clone(), sleep].concat()),
             ),
+            ("probe_jump_mark", {
+                let [x, y, z] = floor_at(JUMP_MARK);
+                program(&[
+                    Op::Const(Const::Float(0.0)),
+                    Op::Const(Const::Float(z)),
+                    Op::Const(Const::Float(y)),
+                    Op::Const(Const::Float(x)),
+                    call(18, 3),
+                    call(19, 2),
+                    call(40, 1),
+                ])
+            }),
         ],
     )
     .with_dialogues(dialogues, voices)
@@ -808,6 +1014,7 @@ struct Stage {
     talk: Dlg,
     dialog: &'static str,
     arc: f32,
+    not_reorienting: bool,
     pc_arc: f32,
     /// The host's persona's appearance's `driveanimwalk` (m/s, row 0 of
     /// the library's `drive_walks`; none where 0).
@@ -877,6 +1084,7 @@ impl Default for Stage {
             talk: crate::script::dialogue_probes::talking(2, ""),
             dialog: "probe_talk",
             arc: 0.0,
+            not_reorienting: false,
             pc_arc: 0.0,
             pc_walk: 0.0,
             voices: BTreeMap::new(),
@@ -991,6 +1199,7 @@ impl Ground {
             [
                 ObjectData {
                     body: (stage.arc > 0.0 || !stage.clips.is_empty()).then(|| body(stage.arc)),
+                    not_reorienting: stage.not_reorienting,
                     ..creature("talker", Sheet::commoner(), stage.dialog)
                 },
                 creature("buddy", companion, ""),
@@ -1682,22 +1891,24 @@ fn turned_hostile_held() -> Found {
     )
 }
 
-/// S4 while the player leads with a companion: the companion made the
-/// party's leader, the talker starts a cinematic conversation with
-/// `GetFirstPC()` (the companion then), and a creature hostile to the
-/// player told to attack the companion does nothing until the end, as with
-/// the player's own character leading (`hostile_held_in_talk`). Darth
-/// Bandon's two Dark Jedi on Manaan (`k_pman_survivex`) fought the party
-/// through his conversation when a companion led.
+/// S4 while a companion leads. The companion is made the party's leader,
+/// and the talker starts a cinematic conversation with `GetFirstPC()`,
+/// which is the main character and not the companion leading. A creature
+/// hostile to the main character is told to attack the companion. It does
+/// nothing until the conversation ends, as when the main character leads
+/// (`hostile_held_in_talk`). Darth Bandon's two Dark Jedi on Manaan
+/// (`k_pman_survivex`) once fought the party through his conversation when
+/// a companion led.
 fn hostile_held_companion_leads() -> Found {
     let (mut ground, buddy) = fight_ground(Stage::default(), Brawler::Hostile)?;
+    let main = ground.body(0)?;
     ground.lead(buddy);
     ground.run_script("probe_assign_converse", TALKER)?;
     ground.idle(1000);
-    let pc = ground.last.talk.party().map(|c| c.pc);
-    if pc != Some(ObjectId(buddy.0)) {
+    let speaker = ground.last.talk.party().map(|c| c.pc);
+    if speaker != Some(ObjectId(main.0)) {
         return Err(format!(
-            "the conversation's PC is {pc:?}, not the companion leading"
+            "the conversation's `GetPCSpeaker` is {speaker:?}, not the main character {main:?}"
         ));
     }
     let held = charge(&mut ground, "probe_attack_buddy", buddy)?;
@@ -2187,6 +2398,56 @@ fn creature_lob_lands_on_target() -> Found {
 /// Spire's blast throwing a soldier) knocks its target down and throws it
 /// away from the centre.
 fn script_push_throws() -> Found {
+    let pushed = pushed_dummy("probe_push_dummy")?;
+    check(pushed.thrown(), pushed.to_string())
+}
+
+/// A script's push applied permanently, linked to a stasis field's look
+/// (Brotherhood of Shadow's last boss on the player), throws its target as
+/// one applied at once does, and the look ends with the push: both
+/// executables end the push, and all linked to it, when the state of being
+/// pushed it brings ends, and that state lasts as long as the push was
+/// applied for (none, applied permanently).
+fn script_push_ends_linked() -> Found {
+    let pushed = pushed_dummy("probe_hold_push_dummy")?;
+    check(pushed.thrown() && !pushed.held, pushed.to_string())
+}
+
+/// What a script's push did to the dummy over half a second: whether it
+/// was knocked down, how far from the centre it stood before and after,
+/// and whether the stasis field's look was still on it at the end.
+struct Pushed {
+    down: bool,
+    before: f32,
+    after: f32,
+    held: bool,
+}
+
+impl Pushed {
+    /// Knocked down and thrown more than a metre away from the centre.
+    fn thrown(&self) -> bool {
+        self.down && self.after > self.before + 1.0
+    }
+}
+
+impl std::fmt::Display for Pushed {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let Pushed {
+            down,
+            before,
+            after,
+            held,
+        } = self;
+        write!(
+            f,
+            "knocked down {down}, {before:.2} m from the centre, then {after:.2} m, \
+             the stasis look still on {held}"
+        )
+    }
+}
+
+/// The dummy pushed away from the talker by `script`, in a cutscene.
+fn pushed_dummy(script: &str) -> Result<Pushed, String> {
     let mut ground = Ground::new(1)?;
     let host = ground.body(0)?;
     ground.put(host, [-6.0, -3.0]);
@@ -2194,20 +2455,29 @@ fn script_push_throws() -> Found {
     let dummy = ground.place(DUMMY, [-4.0, 2.0])?;
     ground.cutscene()?;
     let before = between(ground.at(talker), ground.at(dummy));
-    ground.run_script("probe_push_dummy", TALKER)?;
+    ground.run_script(script, TALKER)?;
     let mut down = false;
+    let mut held = false;
     for _ in 0..steps(500) {
         ground.step();
+        let now = ground.last.time_ms;
         let mut fighters = ground.world.world.query::<(&Id, &Fighting)>();
-        down |= fighters
+        let Some((_, fighting)) = fighters
             .iter(&ground.world.world)
-            .any(|(id, fighting)| id.0 == dummy && fighting.0.saber.floored());
+            .find(|(id, _)| id.0 == dummy)
+        else {
+            continue;
+        };
+        down |= fighting.0.saber.floored();
+        held = (fighting.0.effects.visuals(now)).any(|(row, ..)| i32::from(row) == HOLD_ROW);
     }
     let after = between(ground.at(talker), ground.at(dummy));
-    check(
-        down && after > before + 1.0,
-        format!("knocked down {down}, {before:.2} m from the centre, then {after:.2} m"),
-    )
+    Ok(Pushed {
+        down,
+        before,
+        after,
+        held,
+    })
 }
 
 /// A gunner's assured attack (`EffectAssuredHit`, then `ActionAttack`: Taris's
@@ -2928,6 +3198,70 @@ fn lit_saber_one_act() -> Found {
     ])
 }
 
+/// Calling `SetLightsaberPowered(..., TRUE, ...)` and starting a conversation
+/// in the same script (`ActionStartConversation` / `BeginConversation`, as
+/// Expanded Jedi Training's `m_train_convo` does) must keep the PC's blade lit
+/// across the pending-talk tick and into the conversation.
+fn saber_lit_before_conversation_stays_lit() -> Found {
+    let (mut ground, companion) = jedi_companion()?;
+    ground.run_by("probe_light_then_talk", companion);
+    ground.idle(200);
+    let talking = ground.last.talk.party().is_some();
+    let sheath = ground.fighter(companion, |f| f.sheath);
+    let on = ground.fighter(companion, |f| f.saber.on);
+    check(
+        talking && sheath == Some(crate::combat::Sheath::Lit) && on == Some(true),
+        format!("talking={talking}, sheath={sheath:?}, saber.on={on:?}"),
+    )
+}
+
+/// During a conversation, playing `ANIMATION_FIREFORGET_ACTIVATE` (115,
+/// `a_createpcsaber` in `262tel`) or `ANIMATION_LOOPING_READY` (19, training
+/// cutscenes) ignites an equipped lightsaber, unless the same script explicitly
+/// calls `SetLightsaberPowered(..., FALSE, ...)`. `SetFakeCombatState(TRUE)`
+/// also un-holsters a holstered fighter so their blade can draw.
+fn cutscene_saber_ignites_on_anim_and_fake_combat() -> Found {
+    let run_anim = |script: &str| -> Result<(Option<crate::combat::Sheath>, Option<bool>), String> {
+        let (mut ground, companion) = jedi_companion()?;
+        ground.run_by("probe_begin", companion);
+        ground.idle(200);
+        ground.run_by(script, companion);
+        ground.idle(200);
+        Ok((
+            ground.fighter(companion, |f| f.sheath),
+            ground.fighter(companion, |f| f.saber.on),
+        ))
+    };
+    let activate = run_anim("probe_anim_activate")?;
+    let ready = run_anim("probe_anim_ready")?;
+    let explicit_off = run_anim("probe_anim_saber_off")?;
+
+    let (mut ground, companion) = jedi_companion()?;
+    ground.fighter(companion, |f| {
+        f.sheath = crate::combat::Sheath::Holstered;
+        f.saber.on = false;
+    });
+    ground.run_by("probe_begin", companion);
+    ground.idle(100);
+    ground.run_by("probe_fake_combat_on", companion);
+    ground.idle(100);
+    let fake_sheath = ground.fighter(companion, |f| f.sheath);
+    let fake_on = ground.fighter(companion, |f| f.saber.on);
+
+    let lit = (Some(crate::combat::Sheath::Lit), Some(true));
+    check(
+        activate == lit
+            && ready == lit
+            && explicit_off.1 == Some(false)
+            && fake_sheath == Some(crate::combat::Sheath::Fight)
+            && fake_on == Some(true),
+        format!(
+            "activate={activate:?}, ready={ready:?}, explicit_off={explicit_off:?}, \
+             fake_combat=({fake_sheath:?}, {fake_on:?})"
+        ),
+    )
+}
+
 /// In a conversation holding the world a party member with its blade out
 /// and no fight of its own puts it away and draws it no more while the talk
 /// lasts, though its combat would hold it out (`Arms::at_rest`); out of
@@ -3221,6 +3555,29 @@ fn load_plays_music_as_placed() -> Found {
             && on.battle.day == Some(BATTLE_ROW)
             && after.battle.day == Some(BATTLE_ROW),
         format!("played {on:?}, after the load {after:?}"),
+    )
+}
+
+/// A loaded game's area fades in (`Save::world`). A save made on a black
+/// screen, the module's fade in held for a conversation that never came,
+/// loads showing the area within `LIFT_MS` (issue 645).
+fn load_fades_in() -> Found {
+    use crate::snapshot::{Fade, LIFT_MS, WorldFadeIn};
+    let mut ground = Ground::new(1)?;
+    {
+        let mut module = ground.world.world.resource_mut::<super::super::Module>();
+        module.fade = Some(Fade::level_load(ground.last.time_ms));
+        module.world_fade_in = WorldFadeIn::AtDialog;
+    }
+    ground.idle(u64::from(LIFT_MS));
+    let covered = |last: &Snapshot| last.fade.map_or(0.0, |fade| fade.alpha(last.time_ms));
+    let before = covered(&ground.last);
+    let mut loaded = ground.reloaded()?;
+    loaded.idle(u64::from(LIFT_MS));
+    let after = (covered(&loaded.last), loaded.last.world_fade_in);
+    check(
+        before == 1.0 && after == (0.0, WorldFadeIn::Done),
+        format!("covered {before} before the load, {after:?} after it"),
     )
 }
 
@@ -3543,6 +3900,50 @@ fn solo_click_holds() -> Result<String, String> {
     let party = ground.last.talk.party().is_some();
     let held = ground.held();
     check(!party && held, format!("a party one {party}, held {held}"))
+}
+
+/// A script's move of the party's leader during the leader's own
+/// conversation arrives, with one seat and with two, whether the host's own
+/// character leads or a companion does. Taris's Matrik sends the leader
+/// (`GetPartyMemberByIndex(0)`) out of his apartment before it blows
+/// (`k_ptar_matrik30x`). With two seats the conversation holds no one else,
+/// and the companion the host led never walked: the rubble shut it in.
+fn talk_moves_leader() -> Found {
+    let mut found = Vec::new();
+    for seats in [1, 2] {
+        for companion in [false, true] {
+            let mut ground = Ground::new(seats)?;
+            let host = ground.body(0)?;
+            if seats == 2 {
+                let guest = ground.body(1)?;
+                ground.put(guest, [-7.0, 3.0]);
+            }
+            ground.put(host, WALK_FROM);
+            let leader = if companion {
+                let buddy = ground.befriend(BUDDY)?;
+                ground.put(host, [-7.0, -3.0]);
+                ground.put(buddy, WALK_FROM);
+                ground.lead(buddy);
+                buddy
+            } else {
+                host
+            };
+            ground.place(TALKER, [-1.0, -5.0])?;
+            ground.click_talker(0)?;
+            let held = ground.held();
+            ground.queue(leader, move_to(WALK_TO, true, None));
+            ground.idle(6000);
+            let left = between(ground.at(leader), floor_at(WALK_TO));
+            found.push((seats, companion, held, left));
+        }
+    }
+    let range = crate::script::MOVE_TO_LOCATION_RANGE;
+    check(
+        found.iter().all(|&(.., left)| left <= range + 0.05),
+        format!(
+            "(seats, a companion leads, held, m left of the place, {range} m at most) {found:?}"
+        ),
+    )
 }
 
 /// S1: two seats, the guest in its own conversation: the world is not
@@ -3995,6 +4396,21 @@ fn lock_orientation() -> Found {
     )
 }
 
+/// S2: `SetLockOrientationInDialog(talker, TRUE)` called before a
+/// conversation begins stops the talker from turning on its first line,
+/// while the host still turns toward the talker.
+fn lock_orientation_before_dialog() -> Found {
+    let (mut ground, [talker, host, _]) = placed(Stage::default(), FACING_SOUTH)?;
+    ground.run_script("probe_lock_turn", TALKER)?;
+    begin(&mut ground)?;
+    let turned = apart(ground.yaw(talker), east());
+    let off = ground.off(host, talker);
+    check(
+        turned < 1.0 && off < 1.0,
+        format!("the talker turned {turned:.1}°, the host {off:.1}° off it"),
+    )
+}
+
 /// S2: with a head arc of 30° but on the head-follow lock list
 /// (`SetLockHeadFollowInDialog`), the talker turns the full 90°.
 fn lock_head_turns_fully() -> Found {
@@ -4010,8 +4426,9 @@ fn lock_head_turns_fully() -> Found {
 }
 
 /// S2: the talker locked in one conversation (`SetLockOrientationInDialog`)
-/// is on no list in the next, and its first line turns it.
-fn locks_cleared() -> Found {
+/// stays locked in the next conversation without turning, until explicitly
+/// unlocked (`SetLockOrientationInDialog(..., FALSE)`).
+fn locks_persist() -> Found {
     let (mut ground, [talker, host, _]) = facing(Stage::default(), FACING_SOUTH)?;
     ground.run_script("probe_lock_turn", TALKER)?;
     let locked = |ground: &Ground| {
@@ -4022,10 +4439,70 @@ fn locks_cleared() -> Found {
     ground.turn(talker, east());
     begin(&mut ground)?;
     let second = locked(&ground);
+    let stayed_locked = apart(ground.yaw(talker), east());
+    ground.goodbye()?;
+    ground.run_script("probe_unlock_turn", TALKER)?;
+    ground.turn(talker, east());
+    begin(&mut ground)?;
+    let third = locked(&ground);
     let off = ground.off(talker, host);
     check(
-        first == Some(true) && second == Some(false) && off < 1.0,
-        format!("locked in the first {first:?}, the second {second:?}; {off:.1}° off the host"),
+        first == Some(true)
+            && second == Some(true)
+            && stayed_locked < 1.0
+            && third == Some(false)
+            && off < 1.0,
+        format!(
+            "locked first {first:?}, second {second:?} (turned {stayed_locked:.1}°), \
+             third {third:?} ({off:.1}° off the host)"
+        ),
+    )
+}
+
+/// S2: a talker whose creature file says `NotReorienting` does not turn at
+/// a line's start, while the host does (the medbay body of `treatinj`).
+fn not_reorienting_no_turn() -> Found {
+    let stage = Stage {
+        not_reorienting: true,
+        ..Stage::default()
+    };
+    let (ground, [talker, host, _]) = facing(stage, FACING_SOUTH)?;
+    let turned = apart(ground.yaw(talker), east());
+    let off = ground.off(host, talker);
+    check(
+        turned < 1.0 && off < 1.0,
+        format!("the talker turned {turned:.1}°, the host {off:.1}° off it"),
+    )
+}
+
+/// S2: `SetOrientOnClick(talker, TRUE)` makes a talker whose creature file
+/// says `NotReorienting` turn again.
+fn orient_on_click_over_file() -> Found {
+    let stage = Stage {
+        not_reorienting: true,
+        ..Stage::default()
+    };
+    let (mut ground, [talker, host, _]) = placed(stage, FACING_SOUTH)?;
+    ground.run_script("probe_orient_on", TALKER)?;
+    begin(&mut ground)?;
+    let off = [ground.off(talker, host), ground.off(host, talker)];
+    check(
+        off.iter().all(|off| *off < 1.0),
+        format!("the talker and the host off each other: {}", degrees(&off)),
+    )
+}
+
+/// S2: `SetOrientOnClick(talker, FALSE)` keeps a talker whose file does not
+/// say `NotReorienting` from turning.
+fn orient_off_without_file() -> Found {
+    let (mut ground, [talker, host, _]) = placed(Stage::default(), FACING_SOUTH)?;
+    ground.run_script("probe_orient_off", TALKER)?;
+    begin(&mut ground)?;
+    let turned = apart(ground.yaw(talker), east());
+    let off = ground.off(host, talker);
+    check(
+        turned < 1.0 && off < 1.0,
+        format!("the talker turned {turned:.1}°, the host {off:.1}° off it"),
     )
 }
 
@@ -4365,6 +4842,45 @@ fn next_node_clears_fade() -> Found {
     check(got == [0.0, 1.0], format!("covered {got:?}"))
 }
 
+/// S5: a conversation with no entry to start from still lets go of the
+/// module's fade in held for a conversation (`HoldWorldFadeInForDialog`),
+/// and the area fades in, as both games do. The Ebon Hawk's vision talk
+/// after the last Star Map is such a conversation (issue 645). Without the
+/// hold, the covering fade stays.
+fn empty_talk_lifts_held_fade() -> Found {
+    use crate::snapshot::{Fade, LIFT_MS, WorldFadeIn};
+    let covered_after = |held: bool| {
+        let mut talk = crate::script::dialogue_probes::talking(2, "");
+        talk.starts.clear();
+        let mut ground = Ground::staged(
+            1,
+            Stage {
+                talk,
+                ..Stage::default()
+            },
+        )?;
+        {
+            let mut module = ground.world.world.resource_mut::<super::super::Module>();
+            module.fade = Some(Fade::level_load(ground.last.time_ms));
+            module.world_fade_in = if held {
+                WorldFadeIn::AtDialog
+            } else {
+                WorldFadeIn::Done
+            };
+        }
+        ground.run_script("probe_begin", TALKER)?;
+        ground.idle(u64::from(LIFT_MS));
+        let last = &ground.last;
+        let fade = last.fade.ok_or("no fade")?;
+        Ok::<_, String>((fade.alpha(last.time_ms), last.world_fade_in))
+    };
+    let got = [covered_after(true)?, covered_after(false)?];
+    check(
+        got == [(0.0, WorldFadeIn::Done), (1.0, WorldFadeIn::Done)],
+        format!("covered after the conversation {got:?}"),
+    )
+}
+
 /// S5: wait flag 1 holds a line for its camera model's clip, its own timer
 /// still counted, as the K1 and TSL executables end a line once its timer
 /// and every flagged wait are done: "Hi." (337 ms by its text) with a 2 s
@@ -4418,8 +4934,11 @@ fn cut_clip_outlasts_voice() -> Found {
 /// line before began on (TSL's `kreia_kr`: 1200, then three 1000s under
 /// Kreia's words as the camera pans round Korriban): it films from where
 /// the clip began, and waiting on it (flag 1) it lasts what is left of the
-/// clip, 3 s from the first line's start; a second 1200 begins the clip
-/// afresh, 3 s from its own.
+/// clip, 3 s from the first line's start. A second 1200 while the clip
+/// still plays carries it on too, as the camera model goes on with a clip
+/// it already plays (TSLRCM's `enc_ruin`: Kreia's lines each start
+/// `cut001w`, one flight); a 1201 begins its own clip afresh, 3 s from its
+/// own start.
 fn carried_camera_clip_holds() -> Found {
     let second = |animation: u16| {
         let mut talk = in_turn(&["", ""]);
@@ -4427,11 +4946,12 @@ fn carried_camera_clip_holds() -> Found {
         talk.entries[0].camera_animation = 1200;
         talk.entries[1].camera_animation = animation;
         talk.entries[1].wait_flags = 1;
+        let clip = |name: &str| (("probe_cam".to_string(), name.to_string()), 3000);
         let mut ground = Ground::staged(
             1,
             Stage {
                 talk,
-                camera_clips: [(("probe_cam".to_string(), "cut001w".to_string()), 3000)].into(),
+                camera_clips: [clip("cut001w"), clip("cut002w")].into(),
                 ..Stage::default()
             },
         )?;
@@ -4447,12 +4967,17 @@ fn carried_camera_clip_holds() -> Found {
             c.until_ms - first,
         ])
     };
-    let (carried, afresh) = (second(1000)?, second(1200)?);
+    let (carried, again, afresh) = (second(1000)?, second(1200)?, second(1201)?);
     let shown = carried[0];
     check(
-        shown > 0 && carried == [shown, 0, 3000] && afresh == [shown, shown, shown + 3000],
+        shown > 0
+            && shown < 3000
+            && carried == [shown, 0, 3000]
+            && again == carried
+            && afresh == [shown, shown, shown + 3000],
         format!(
-            "second line [shown, clip from, until] after the first: carried {carried:?}, afresh {afresh:?}"
+            "second line [shown, clip from, until] after the first: carried {carried:?}, \
+             the same clip again {again:?}, another clip {afresh:?}"
         ),
     )
 }
@@ -4638,6 +5163,273 @@ fn resume_behind_an_attack() -> Found {
     )
 }
 
+/// A reply script's `ActionPauseConversation` holds the next entry until
+/// `ActionResumeConversation` runs (`Talk::pending_entry`): after entry 0
+/// finishes (~1 s) and reply 0 runs `probe_pause` (pause, wait 3 s, resume),
+/// entry 1 is still held while paused at 2 s (`(entry=0, shown_ms=0, paused=true)`)
+/// and opens only once the pause lifts (`(entry=1, paused=false)` at 4.3 s).
+fn reply_pause_holds_next_entry() -> Found {
+    let mut talk = in_turn(&["", ""]);
+    talk.replies[0].script.script = "probe_pause".into();
+    let mut ground = Ground::staged(
+        1,
+        Stage {
+            talk,
+            ..Stage::default()
+        },
+    )?;
+    ground.cutscene()?;
+    ground.idle(2000);
+    let mid = ground
+        .last
+        .talk
+        .conversations
+        .first()
+        .map(|c| (c.entry, c.shown_ms, c.paused));
+    ground.idle(2300);
+    let after = ground
+        .last
+        .talk
+        .conversations
+        .first()
+        .map(|c| (c.entry, c.shown_ms > 0, c.paused));
+    check(
+        mid == Some((0, 0, true)) && after == Some((1, true, false)),
+        format!("at 2 s {mid:?}, at 4.3 s {after:?}"),
+    )
+}
+
+/// A conversation whose action script is missing from the module library
+/// lifts an unlocked covering fade when it ends: reply 0 runs
+/// `probe_fade_out`, entry 1 names missing `probe_missing_fadein`, and once
+/// the conversation ends the screen fades back in (`!fade.out`, alpha 0).
+fn missing_script_lifts_fade_on_end() -> Found {
+    use crate::snapshot::LIFT_MS;
+    let mut talk = in_turn(&["", ""]);
+    talk.replies[0].script.script = "probe_fade_out".into();
+    talk.entries[1].script.script = "probe_missing_fadein".into();
+    let mut ground = Ground::staged(
+        1,
+        Stage {
+            talk,
+            ..Stage::default()
+        },
+    )?;
+    ground.cutscene()?;
+    ground.idle(3000 + u64::from(LIFT_MS));
+    let ended = ground.last.talk.conversations.is_empty();
+    let fade = ground
+        .last
+        .fade
+        .map(|fade| (fade.out, fade.alpha(ground.last.time_ms)));
+    check(
+        ended && fade == Some((false, 0.0)),
+        format!("ended={ended}, fade={fade:?}"),
+    )
+}
+
+/// Issue #1112: a conversation that calls an unlocked `SetGlobalFadeOut` and
+/// terminates with no further non-AI story work pending (even if ambient NPCs
+/// still have `ai: true` queued actions) lifts the orphaned black fade rather
+/// than leaving the player permanently on a black screen.
+fn orphaned_fade_lifts_on_end() -> Found {
+    use crate::snapshot::LIFT_MS;
+    let mut talk = in_turn(&["", ""]);
+    talk.replies[0].script.script = "probe_fade_out".into();
+    let mut ground = Ground::staged(
+        1,
+        Stage {
+            talk,
+            ..Stage::default()
+        },
+    )?;
+    // Queue an ambient AI action on an unrelated creature to verify AI work
+    // does not prevent lifting a dead-end story fade.
+    let dummy = ground.object(DUMMY)?;
+    ground
+        .world
+        .world
+        .resource_mut::<crate::world::scripts::Scripts>()
+        .state
+        .actions
+        .entry(dummy.0)
+        .or_default()
+        .push(crate::script::actions::Queued {
+            action: crate::script::actions::Action::Code {
+                script: "probe_wait_4s".into(),
+                deferred: script_ncs::vm::Deferred {
+                    resume: 0,
+                    globals: Vec::new(),
+                    locals: Vec::new(),
+                },
+                ai: true,
+                code: None,
+            },
+            started_ms: None,
+        });
+    ground.cutscene()?;
+    ground.idle(3000 + u64::from(LIFT_MS));
+    let ended = ground.last.talk.conversations.is_empty();
+    let fade = ground
+        .last
+        .fade
+        .map(|fade| (fade.out, fade.alpha(ground.last.time_ms)));
+    check(
+        ended && fade == Some((false, 0.0)),
+        format!("ended={ended}, fade={fade:?}"),
+    )
+}
+
+/// Negative check for `orphaned_fade_lifts_on_end`: if non-AI story work is
+/// still scheduled (e.g. a delayed `SetGlobalFadeIn`), ending the conversation
+/// must NOT lift the fade early.
+fn delayed_story_work_holds_fade_on_end() -> Found {
+    let mut talk = in_turn(&["", ""]);
+    talk.replies[0].script.script = "probe_fade_out".into();
+    let mut ground = Ground::staged(
+        1,
+        Stage {
+            talk,
+            ..Stage::default()
+        },
+    )?;
+    let dummy = ground.object(DUMMY)?;
+    ground
+        .world
+        .world
+        .resource_mut::<crate::world::scripts::Scripts>()
+        .state
+        .delayed
+        .push(crate::script::Delayed {
+            due_ms: 60_000,
+            order: 1,
+            caller: script_ncs::vm::ObjectId(dummy.0),
+            script: "probe_wait_4s".into(),
+            deferred: script_ncs::vm::Deferred {
+                resume: 0,
+                globals: Vec::new(),
+                locals: Vec::new(),
+            },
+            spell: None,
+            talk: None,
+            cue: None,
+            run: None,
+            ai: false,
+            code: None,
+            bench: false,
+        });
+    ground.cutscene()?;
+    ground.idle(3000);
+    let ended = ground.last.talk.conversations.is_empty();
+    let fade = ground
+        .last
+        .fade
+        .map(|fade| (fade.out, fade.alpha(ground.last.time_ms)));
+    check(
+        ended && fade == Some((true, 1.0)),
+        format!("ended={ended}, fade={fade:?}"),
+    )
+}
+
+/// When a destroyed caller drops a non-AI delayed command leaving no story work
+/// behind, an unlocked covering fade lifts only once `world_fade_in == Done`
+/// (never breaking `HoldWorldFadeInForDialog` / `WorldFadeIn::AtDialog`).
+fn dropped_delayed_lifts_orphaned_fade() -> Found {
+    use crate::snapshot::{Fade, LIFT_MS, WorldFadeIn};
+    let run = |held_at_dialog: bool| -> Result<(bool, f32), String> {
+        let mut ground = Ground::new(1)?;
+        let gone_caller = script_ncs::vm::ObjectId(99_999);
+        {
+            let mut module = ground.world.world.resource_mut::<super::super::Module>();
+            module.fade = Some(Fade {
+                start_ms: 0,
+                wait_ms: 0,
+                length_ms: 100,
+                colour: [0.0; 3],
+                out: true,
+                from: 0.0,
+                locked: false,
+                conversation: false,
+            });
+            module.world_fade_in = if held_at_dialog {
+                WorldFadeIn::AtDialog
+            } else {
+                WorldFadeIn::Done
+            };
+        }
+        ground.idle(200);
+        let due_ms = ground.last.time_ms + 8;
+        ground
+            .world
+            .world
+            .resource_mut::<crate::world::scripts::Scripts>()
+            .state
+            .delayed
+            .push(crate::script::Delayed {
+                due_ms,
+                order: 1,
+                caller: gone_caller,
+                script: "probe_wait_4s".into(),
+                deferred: script_ncs::vm::Deferred {
+                    resume: 0,
+                    globals: Vec::new(),
+                    locals: Vec::new(),
+                },
+                spell: None,
+                talk: None,
+                cue: None,
+                run: None,
+                ai: false,
+                code: None,
+                bench: false,
+            });
+        ground.idle(u64::from(LIFT_MS) + 200);
+        let fade = ground.last.fade.ok_or("no fade")?;
+        Ok((fade.out, fade.alpha(ground.last.time_ms)))
+    };
+    let (held, free) = (run(true)?, run(false)?);
+    check(
+        held == (true, 1.0) && free == (false, 0.0),
+        format!("held_at_dialog={held:?}, free={free:?}"),
+    )
+}
+
+/// Clicking a creature whose conversation opens directly without an `OnDialog`
+/// script (`seats::talk_to`) clears any stacked ambient actions on its queue
+/// so a subsequent `ActionPauseConversation` / `ActionWait` / `ActionResumeConversation`
+/// runs promptly instead of queuing behind prior waits.
+fn talk_click_clears_ambient_queue() -> Found {
+    let mut talk = in_turn(&["", ""]);
+    talk.replies[0].script.script = "probe_pause".into();
+    let (mut ground, _) = placed(
+        Stage {
+            talk,
+            ..Stage::default()
+        },
+        FACING_SOUTH,
+    )?;
+    ground.run_script("probe_wait_4s", TALKER)?;
+    ground.click_talker(0)?;
+    ground.idle(2000);
+    let mid = ground
+        .last
+        .talk
+        .conversations
+        .first()
+        .map(|c| (c.entry, c.shown_ms, c.paused));
+    ground.idle(2500);
+    let after = ground
+        .last
+        .talk
+        .conversations
+        .first()
+        .map(|c| (c.entry, c.shown_ms > 0, c.paused));
+    check(
+        mid == Some((0, 0, true)) && after == Some((1, true, false)),
+        format!("at 2 s {mid:?}, at 4.5 s {after:?}"),
+    )
+}
+
 /// What the talker did running an animation script: the animation its body
 /// first played and when, when the walk queued behind the script first led
 /// its queue, and when its body first played nothing after that animation
@@ -4777,6 +5569,130 @@ fn looping_row_plays_on() -> Found {
     )
 }
 
+/// S7: a looping animation played on at once outlives a `ClearAllActions`
+/// on its body, as TSL's executable leaves the body in the animation while
+/// it empties the queue. The talker talks on from 1 s, its queue is cleared
+/// at 1.5 s, and it still talks on at 2.5 s. 3CFD, Peragus's broken droid,
+/// lies slumped so (`k_def_repairsp`) after every conversation's end clears
+/// its actions.
+fn loop_outlives_a_clear() -> Found {
+    let stage = Stage {
+        clips: [((0, TALK), TALK_MS)].into(),
+        ..Stage::default()
+    };
+    let mut ground = Ground::staged(1, stage)?;
+    ground.run_script("probe_talk_on", TALKER)?;
+    let talker = ground.object(TALKER)?;
+    let acting = |ground: &Ground| ground.entity(talker).and_then(|e| e.fighter?.acting);
+    for _ in 0..steps(1500) {
+        ground.step();
+    }
+    let before = acting(&ground);
+    ground.run_script("probe_clear", TALKER)?;
+    for _ in 0..steps(1000) {
+        ground.step();
+    }
+    let after = acting(&ground);
+    let looping = |acting: Option<Acting>| {
+        acting.is_some_and(|acting| acting.animation == TALK && acting.ms == u32::MAX)
+    };
+    check(
+        looping(before) && looping(after),
+        format!("before the clear {before:?}, 1 s after it {after:?}"),
+    )
+}
+
+/// The host, the talker and the companion where the fight probes put them
+/// (`fight_ground`): the host near enough to click the talker, and the
+/// companion near the host, so it stands still. The talker's and the
+/// companion's ids.
+fn near_the_talker(ground: &mut Ground) -> Result<(SimId, SimId), String> {
+    let host = ground.body(0)?;
+    ground.put(host, HOST_AT);
+    let talker = ground.place(TALKER, TALKER_AT)?;
+    let buddy = ground.place(BUDDY, BUDDY_AT)?;
+    Ok((talker, buddy))
+}
+
+/// What the talker and the companion play before the talker's
+/// conversation, 300 ms into it, and after it.
+type Talkers = [(Option<Acting>, Option<Acting>); 3];
+
+/// `Talkers`, both talking on from a script (`probe_talk_on`) before the
+/// conversation. The player starts it by clicking the talker when
+/// `clicked`, else the talker's script does.
+fn talkers_through_a_conversation(clicked: bool) -> Result<Talkers, String> {
+    let mut ground = Ground::staged(
+        1,
+        Stage {
+            talk: line("Hi.", None, 0, None).talk,
+            clips: [((0, TALK), TALK_MS)].into(),
+            ..Stage::default()
+        },
+    )?;
+    let (talker, buddy) = near_the_talker(&mut ground)?;
+    ground.run_script("probe_talk_on", TALKER)?;
+    ground.run_script("probe_talk_on", BUDDY)?;
+    let acting = |ground: &Ground| {
+        let of = |id| ground.entity(id).and_then(|e| e.fighter?.acting);
+        (of(talker), of(buddy))
+    };
+    ground.idle(1500);
+    let before = acting(&ground);
+    match clicked {
+        true => ground.click_talker(0)?,
+        false => ground.cutscene()?,
+    }
+    ground.idle(300);
+    let during = acting(&ground);
+    ground.goodbye()?;
+    ground.step();
+    Ok([before, during, acting(&ground)])
+}
+
+/// A player who clicks a body sitting or meditating in a loop to talk to it
+/// stands it up (`ResetDialogPose`), and a companion beside it keeps its
+/// loop: a seated Ebon Hawk companion stands to talk. A conversation a
+/// script starts leaves its owner in the loop through to its end: Atton
+/// stays at the helm.
+fn dialog_stands_up_speaker_and_keeps_bystander() -> Found {
+    let looping = |act: Option<Acting>| {
+        act.is_some_and(|acting| acting.animation == TALK && acting.ms == u32::MAX)
+    };
+    let clicked = talkers_through_a_conversation(true)?;
+    let scripted = talkers_through_a_conversation(false)?;
+    let [before, during, after] = clicked;
+    let stood = looping(before.0) && during.0.is_none() && after.0.is_none();
+    let kept = scripted.iter().all(|(talker, _)| looping(*talker));
+    let bystander = (clicked.iter().chain(&scripted)).all(|(_, buddy)| looping(*buddy));
+    check(
+        stood && kept && bystander,
+        format!("clicked (before, during, after) {clicked:?}; begun by a script {scripted:?}"),
+    )
+}
+
+/// Resetting a clicked body's ambient pose on its first line runs before
+/// the line's script, so an animation that script starts is kept.
+fn dialog_keeps_entry_script_animation() -> Found {
+    let mut stage = line("Hi.", None, 0, None);
+    stage.talk.entries[0].script.script = "probe_victory".into();
+    stage.clips = [((0, TALK), TALK_MS), ((0, VICTORY), BOW_MS)].into();
+    let mut ground = Ground::staged(1, stage)?;
+    let (talker, _) = near_the_talker(&mut ground)?;
+    ground.run_script("probe_talk_on", TALKER)?;
+    let acting = |ground: &Ground| ground.entity(talker).and_then(|e| e.fighter?.acting);
+    ground.idle(1500);
+    let before = acting(&ground);
+    ground.click_talker(0)?;
+    ground.step();
+    let shown = acting(&ground);
+    check(
+        before.is_some_and(|a| a.animation == TALK && a.ms == u32::MAX)
+            && shown.is_some_and(|a| a.animation == VICTORY),
+        format!("before {before:?}, shown {shown:?}"),
+    )
+}
+
 /// S7: an animation queued for 30 s or more drops the same one queued after
 /// it: two 40 s sleeps queue one.
 fn long_animation_once() -> Found {
@@ -4799,6 +5715,146 @@ fn wait_for_gestures() -> Found {
     stage.gestures = vec![Some(BOW)];
     stage.clips = [((0, BOW), 2000)].into();
     lasts(stage, 2000)
+}
+
+/// A looping `AnimList` gesture, the owner lying dead
+/// (`ANIMATION_LOOPING_DEAD`), loops for as long as its entry is shown. It
+/// goes on past the line's length while the replies wait for the player,
+/// and it ends with the conversation. Brotherhood of Shadow's last scene on
+/// the Orion pauses its conversation between lines that lay the player down,
+/// and the player stood up in each pause.
+fn looping_gesture_holds_its_entry() -> Found {
+    let mut stage = line("Hi.", None, 0, None);
+    stage.talk.entries[0].anims = vec![("OWNER".into(), 10_000)];
+    stage.gestures = vec![Some(DEAD)];
+    let mut ground = Ground::staged(1, stage)?;
+    ground.cutscene()?;
+    let talker = ground.object(TALKER)?;
+    let c = (ground.last.talk.conversations.first()).ok_or("no conversation under way")?;
+    let line_ms = c.until_ms - c.shown_ms;
+    for _ in 0..steps(3000) {
+        ground.step();
+    }
+    let lying = |ground: &Ground| {
+        (ground.entity(talker).and_then(|e| e.fighter?.acting))
+            .is_some_and(|acting| acting.animation == DEAD && acting.playing(ground.last.time_ms))
+    };
+    let held = lying(&ground);
+    ground.goodbye()?;
+    ground.step();
+    let after = lying(&ground);
+    check(
+        line_ms < 3000 && held && !after,
+        format!(
+            "a line of {line_ms} ms: the talker lies 3 s after it began {held}, after the conversation {after}"
+        ),
+    )
+}
+
+/// What the talker and the companion each play at one moment.
+type TalkerAndBuddy = (Option<Acting>, Option<Acting>);
+
+/// What the talker and the companion play before the talker's script
+/// begins its conversation, as each of the conversation's three lines
+/// shows (`in_turn`), and after it ends. Each line lists the gestures that
+/// `anims` names for it, by tag and `dialoganimations.2da` row, and the stage
+/// plays row n as `rows[n]`. The talker runs `script` first, when there is
+/// one.
+fn through_three_lines(
+    anims: [&[(&str, u16)]; 3],
+    rows: &[u16],
+    script: Option<&str>,
+) -> Result<Vec<TalkerAndBuddy>, String> {
+    let mut talk = in_turn(&["", "", ""]);
+    for (entry, listed) in talk.entries.iter_mut().zip(anims) {
+        entry.anims = (listed.iter())
+            .map(|&(tag, row)| (tag.to_string(), 10_000 + row))
+            .collect();
+    }
+    let stage = Stage {
+        talk,
+        gestures: rows.iter().copied().map(Some).collect(),
+        clips: [((0, TALK), TALK_MS), ((0, BOW), BOW_MS)].into(),
+        ..Stage::default()
+    };
+    let mut ground = Ground::staged(1, stage)?;
+    let (talker, buddy) = (ground.object(TALKER)?, ground.object(BUDDY)?);
+    let acting = |ground: &Ground| {
+        let of = |id| ground.entity(id).and_then(|e| e.fighter?.acting);
+        (of(talker), of(buddy))
+    };
+    if let Some(script) = script {
+        ground.run_script(script, TALKER)?;
+        ground.idle(1500);
+    }
+    let mut seen = vec![acting(&ground)];
+    ground.cutscene()?;
+    ground.step();
+    seen.push(acting(&ground));
+    for entry in 1..3 {
+        ground.until_entry(entry)?;
+        seen.push(acting(&ground));
+    }
+    for _ in 0..steps(3000) {
+        if ground.last.talk.conversations.is_empty() {
+            break;
+        }
+        ground.step();
+    }
+    ground.step();
+    seen.push(acting(&ground));
+    Ok(seen)
+}
+
+/// Whether `acting` is `animation`.
+fn shows(acting: Option<Acting>, animation: u16) -> bool {
+    acting.is_some_and(|acting| acting.animation == animation)
+}
+
+/// A lying gesture lasts through the lines that leave its body out, and ends
+/// with the conversation. A looping talk gesture ends with its line. In
+/// Visquis's ambush on Nar Shaddaa (`visquis`), the lines list the shocked
+/// player as lying on some lines only, and the player stood up on the
+/// others.
+fn lying_gesture_lasts_through_lines() -> Found {
+    let anims: [&[(&str, u16)]; 3] = [&[("OWNER", 0), ("buddy", 1)], &[], &[]];
+    let seen = through_three_lines(anims, &[DEAD, FORCEFUL], None)?;
+    let [_, first, second, third, after] = seen[..] else {
+        return Err(format!("not five samples: {seen:?}"));
+    };
+    check(
+        shows(first.0, DEAD)
+            && shows(first.1, FORCEFUL)
+            && shows(second.0, DEAD)
+            && !shows(second.1, FORCEFUL)
+            && shows(third.0, DEAD)
+            && after.0.is_none(),
+        format!("before, at each line and after (talker, companion): {seen:?}"),
+    )
+}
+
+/// A gesture played over a loop that a script left its body in goes back
+/// to that loop. A looping gesture does so when its line has gone, and one
+/// played once when it has played out. The loop goes on after the
+/// conversation. Atton at the Ebon Hawk's helm (`003atton`) sits again
+/// after a line that has him talk forcefully.
+fn gesture_goes_back_to_script_loop() -> Found {
+    let anims: [&[(&str, u16)]; 3] = [&[("OWNER", 0)], &[("OWNER", 1)], &[]];
+    let seen = through_three_lines(anims, &[FORCEFUL, BOW], Some("probe_talk_on"))?;
+    let [before, first, second, third, after] = seen[..] else {
+        return Err(format!("not five samples: {seen:?}"));
+    };
+    let script_loop = before
+        .0
+        .filter(|acting| acting.animation == TALK && acting.ms == u32::MAX);
+    check(
+        script_loop.is_some()
+            && shows(first.0, FORCEFUL)
+            && shows(second.0, BOW)
+            && third.0 == script_loop
+            && after.0 == script_loop,
+        format!("before, at each line and after (talker, companion): {seen:?}"),
+    )
 }
 
 impl Ground {
@@ -4848,6 +5904,8 @@ impl Ground {
             snapshot: self.last.clone(),
             script: self.world.script_state().clone(),
             stances: self.world.stance_ids(),
+            power_labels: self.world.power_labels(),
+            feat_labels: self.world.feat_labels(),
         };
         let save = crate::Save::decode(&save.encode()).map_err(|why| why.to_string())?;
         let world = save.world(level, self.seats, None)?;
@@ -5443,15 +6501,15 @@ fn wall(ground: &mut Ground) -> Result<(), String> {
     Ok(())
 }
 
-/// S3: walled in by three bodies, the walk gives up: its move ends within
-/// 2 s, short of the wall. The wall's brawler and dummy stand neutral
-/// (`wall`): hostile to the player, their waits would be cleared in its
-/// talk and they pushed aside.
+/// S3: walled across y = 0 by three neutral bodies (`wall`), a scripted move
+/// no longer gives up short of the wall: it reroutes around or passes through
+/// in Stage 2 and finishes at `to`; `ActionRandomWalk` against the same wall
+/// never enters Stage 2 and stays on its own side.
 fn gives_up_blocked() -> Found {
     let (mut ground, walker) = walking_ground([-2.0, -3.0], true)?;
     wall(&mut ground)?;
     let (from, to) = ([-2.0, -3.0], [-2.0, 3.0]);
-    let track = walked(&mut ground, walker, move_to(to, false, None), 2000);
+    let track = walked(&mut ground, walker, move_to(to, false, None), 8000);
     let ended = track.ended();
     let reached = track
         .at
@@ -5459,9 +6517,32 @@ fn gives_up_blocked() -> Found {
         .map(|p| along(from, to, *p))
         .fold(f32::MIN, f32::max);
     let bumps = track.bumps.iter().flatten().max().copied();
+
+    let (mut rand_ground, rand_walker) = walking_ground([-2.0, -3.0], false)?;
+    wall(&mut rand_ground)?;
+    rand_ground.queue(
+        rand_walker,
+        Queue::RandomWalk {
+            from: Some(floor_at([-2.0, -2.8])),
+            to: Some(floor_at([-2.0, 3.0])),
+        },
+    );
+    let mut rand_stage2 = false;
+    for _ in 0..steps(4000) {
+        rand_ground.step();
+        if rand_ground
+            .entity(rand_walker)
+            .and_then(|e| e.fighter?.mind.walker)
+            .is_some_and(|w| w.stage == 2)
+        {
+            rand_stage2 = true;
+        }
+    }
     check(
-        ended.is_some() && reached < 3.0 && bumps.is_some_and(|bumps| bumps > 0),
-        format!("ended at step {ended:?}, {reached:.2} m on of the wall's 3, bumps {bumps:?}"),
+        ended.is_some() && reached > 3.5 && bumps.is_some_and(|bumps| bumps > 0) && !rand_stage2,
+        format!(
+            "scripted ended at {ended:?}, {reached:.2} m on, bumps {bumps:?}; random walk stage2={rand_stage2}"
+        ),
     )
 }
 
@@ -5493,8 +6574,11 @@ fn bump_rules() -> Found {
         let body = crate::walk::Met {
             who: SimId(who),
             at: ahead(route),
+            space: 0.35,
             push: None,
             walks: false,
+            hostile: false,
+            still: true,
         };
         crate::walk::kotor_step(
             level,
@@ -5557,8 +6641,11 @@ fn pushes_idle_aside() -> Found {
         let met = crate::walk::Met {
             who: SimId(100),
             at: body,
+            space: push.unwrap_or(0.35),
             push,
             walks: false,
+            hostile: false,
+            still: true,
         };
         let stepped = crate::walk::kotor_step(
             level,
@@ -6111,6 +7198,80 @@ fn routes_round_made_placeable() -> Found {
     )
 }
 
+/// A route does not turn over a placeable's footprint when another way
+/// leads there (`walk::route_round`, `Level::in_placeable`). The floor is
+/// a ring 2 m wide round a hole, 8 m by 8 m, and a placeable's footprint
+/// lies over the hole's corner nearest the start. The mesh's own route
+/// turns at that corner, over the footprint. The planned route turns at no
+/// corner over it. In Taris's Lower City the floor runs on between a
+/// rubble pile and the wall behind it, and a route over that floor wedged
+/// the player there.
+fn route_turns_clear_of_placeable() -> Found {
+    use collision::{Contents, LevelBuilder, Tag};
+    let cells: Vec<[f32; 4]> = (0..8)
+        .flat_map(|y| (0..8).map(move |x| [x as f32, y as f32, x as f32 + 1.0, y as f32 + 1.0]))
+        .filter(|[x, y, ..]| !((2.0..6.0).contains(x) && (2.0..6.0).contains(y)))
+        .collect();
+    let nav = flat_mesh(&squares(&cells));
+    let mut builder = LevelBuilder::new();
+    builder.aabb(
+        [-1.0, -1.0, -1.0],
+        [9.0, 9.0, 0.0],
+        Tag::level(Contents::SOLID, 0),
+    );
+    // The footprint: non-walkable faces flat on the floor, the placeable's.
+    builder.aabb(
+        [1.2, 1.2, 0.0],
+        [2.6, 2.6, 0.02],
+        Tag {
+            entity: Some(0),
+            ..Tag::level(Contents::NONWALK, 0)
+        },
+    );
+    let ground = crate::determinism::proving_ground();
+    let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
+    data.placements = vec![Placement::Own(ObjectData {
+        kind: ObjectKind::Placeable,
+        ..ObjectData::unknown("pile", [1.9, 1.9, 0.0], 0.0)
+    })];
+    let level = crate::world::Level::new(
+        "ring",
+        Arc::new(builder.build()),
+        Arc::new(crate::motion::AnimTable::stand_in()),
+    )
+    .with_module(data)
+    .with_nav(nav);
+    let nav = level.nav().ok_or("the level has no mesh")?;
+    let stand = |[x, y, z]: [f32; 3]| -> [f32; 3] {
+        [
+            x / UNIT,
+            y / UNIT,
+            z / UNIT + rules::walking::walker::LIFT - crate::motion::SOLE_Z,
+        ]
+    };
+    const FROM: [f32; 3] = [0.6, 3.0, 0.0];
+    const TO: [f32; 3] = [3.0, 0.6, 0.0];
+    let over = |corners: &[[f32; 3]]| {
+        let turns = corners.len().saturating_sub(1);
+        corners[..turns]
+            .iter()
+            .filter(|corner| level.in_placeable(**corner))
+            .count()
+    };
+    let plain: Vec<[f32; 3]> = flat_route(nav, FROM, TO)?.into_iter().map(stand).collect();
+    let planned = crate::walk::route(&level, stand(FROM), stand(TO), &|_| Default::default())
+        .ok_or("no route planned")?;
+    check(
+        over(&plain) > 0 && over(&planned) == 0 && planned.len() > 1,
+        format!(
+            "the mesh's own route turns {} times over the footprint, the planned route {} times, by {} corners",
+            over(&plain),
+            over(&planned),
+            planned.len()
+        ),
+    )
+}
+
 /// S3: the walker's rates: a player's the `PLAYER` row, walking at its
 /// appearance's `driveanimwalk` where known; a creature's its own, the `DEFAULT` row where its own reads as nothing, none where `NOMOVE`
 /// (and then no speed); KOTOR's speed with the multiplier clamped to
@@ -6612,7 +7773,12 @@ const HALF_BODY_M: f32 = crate::motion::HALF_WIDTH * UNIT;
 /// gate's panel its front came while the gate was shut (m, negative short
 /// of it), and whether the gate opened.
 fn through_gate(ground: &mut Ground, who: SimId, ms: u64) -> (Track, f32, bool) {
-    ground.queue(who, move_to(PAST_GATE, false, None));
+    toward_gate(ground, who, move_to(PAST_GATE, false, None), ms)
+}
+
+/// `through_gate` with `action` for the walk.
+fn toward_gate(ground: &mut Ground, who: SimId, action: Queue, ms: u64) -> (Track, f32, bool) {
+    ground.queue(who, action);
     let (mut track, mut past_shut, mut opened) = (Track::default(), f32::MIN, false);
     for _ in 0..steps(ms) {
         ground.step();
@@ -6901,6 +8067,157 @@ fn party_waits_for_door() -> Found {
         ),
     )
 }
+
+/// A creature's walk to a creature past the locked gate
+/// (`ActionMoveToObject`), with a conversation holding the world and in free
+/// play, walks up to the gate and waits there, and never crosses its panel
+/// while the gate stays locked. Once a script unlocks and opens the gate,
+/// the walk goes through and arrives. TSL's `ActionMoveToObject` keeps its
+/// move going until the mover is in range. TSLRCM sends Atris into her
+/// meditation chamber this way, 15 s before its locked door opens. A walk
+/// to a place past the locked gate (`ActionMoveToLocation`) ends instead,
+/// short of the panel.
+fn object_walk_waits_for_locked_door() -> Found {
+    // The ground, the conversation ended unless `held`, the walker before
+    // the gate, and the gate locked.
+    let locked = |held: bool| -> Result<(Ground, SimId), String> {
+        let mut ground = through_ground()?;
+        if !held {
+            ground.goodbye()?;
+        }
+        let walker = ground.place(WALKER, BEFORE_GATE)?;
+        ground.run_script("probe_lock_gate", GATE)?;
+        Ok((ground, walker))
+    };
+    let mut found = Vec::new();
+    for held in [true, false] {
+        let (mut ground, walker) = locked(held)?;
+        let goal = ground.place(BUDDY, BEYOND_GATE)?;
+        let to_object = Queue::Move {
+            to: Target::Object(ObjectId(goal.0)),
+            run: false,
+            range: OBJECT_RANGE,
+            force_ms: None,
+        };
+        let (_, past, opened) = toward_gate(&mut ground, walker, to_object, LOCKED_MS);
+        let waiting = ground.queued(walker) > 0;
+        ground.run_script("probe_unlock_open", GATE)?;
+        let arrived = (0..steps(8000)).position(|_| {
+            ground.step();
+            ground.queued(walker) == 0
+        });
+        let off = between(ground.at(walker), ground.at(goal));
+        let (mut place, walker) = locked(held)?;
+        let (track, place_past, _) = through_gate(&mut place, walker, LOCKED_MS);
+        found.push((
+            held,
+            (waiting, past, opened, arrived, off),
+            (track.ended(), place_past),
+        ));
+    }
+    check(
+        found.iter().all(
+            |&(_, (waiting, past, opened, arrived, off), (ended, place_past))| {
+                waiting
+                    && (-AT_GATE_M..=0.0).contains(&past)
+                    && !opened
+                    && arrived.is_some()
+                    && off <= OBJECT_RANGE + 0.1
+                    && ended.is_some()
+                    && place_past <= 0.0
+            },
+        ),
+        format!(
+            "(held, (the walk to the creature still queued at {LOCKED_MS} ms, its front past the locked panel m at most, the gate opened while locked, arrived at step after it opened, m off the creature), (the walk to the place ended at step, its front past the panel m)) {found:?}"
+        ),
+    )
+}
+
+/// A door a script closes waits for a body walking through its doorway,
+/// and shuts on one standing still there with nothing left to do, as
+/// KOTOR's executable shuts it. The gate opened by itself, a creature
+/// walking through it keeps it open until it is past, and a creature then
+/// standing in the doorway does not. Grenn's officer stops a metre short
+/// of his mark outside the Exile's apartment on Citadel Station, in the
+/// doorway, and the apartment's door stayed open for good, so the Exile
+/// could walk out while under arrest (Discord, 2026-11-21).
+fn door_shuts_on_one_standing() -> Found {
+    use crate::script::actions::{Action, Queued};
+    let mut ground = through_ground()?;
+    let gate = ground.object(GATE)?;
+    ground.run_script("probe_open", GATE)?;
+    let opened = (0..steps(2000)).any(|_| {
+        ground.step();
+        !ground.gate_shut()
+    });
+    let close = |ground: &mut Ground| {
+        let mut state = ground.world.script_state().clone();
+        state.actions.entry(gate.0).or_default().push(Queued {
+            action: Action::Door {
+                door: ObjectId(gate.0),
+                open: false,
+            },
+            started_ms: None,
+        });
+        ground.world.set_script_state(state);
+    };
+    // A walker on its way through: the gate waits until it is past.
+    let walker = ground.place(WALKER, BEFORE_GATE)?;
+    ground.step();
+    ground.queue(walker, move_to(PAST_GATE, false, None));
+    // How far on of the gate's panel the walker's middle is (m).
+    let on = |ground: &Ground| along(BEFORE_GATE, PAST_GATE, ground.at(walker)) - 2.0;
+    let reached = (0..steps(3000)).any(|_| {
+        ground.step();
+        on(&ground) >= -HALF_BODY_M
+    });
+    close(&mut ground);
+    let mut shut_on_walker = false;
+    for _ in 0..steps(4000) {
+        ground.step();
+        if ground.gate_shut() {
+            shut_on_walker = on(&ground).abs() < HALF_BODY_M;
+            break;
+        }
+    }
+    let shut_after_walker = ground.gate_shut();
+    // One standing still on the doorway's floor: the gate shuts on it.
+    ground.run_script("probe_open", GATE)?;
+    let reopened = (0..steps(2000)).any(|_| {
+        ground.step();
+        !ground.gate_shut()
+    });
+    ground.run_script("probe_clear", WALKER)?;
+    ground.put(walker, [-HALF_BODY_M, 0.0]);
+    ground.step();
+    let standing = ground.queued(walker) == 0;
+    close(&mut ground);
+    let shut_on_standing = (0..steps(1000)).any(|_| {
+        ground.step();
+        ground.gate_shut()
+    });
+    check(
+        opened
+            && reached
+            && !shut_on_walker
+            && shut_after_walker
+            && reopened
+            && standing
+            && shut_on_standing,
+        format!(
+            "opened {opened}; the walker reached the doorway {reached}, the gate shut on it {shut_on_walker}, shut once it was past {shut_after_walker}; opened again {reopened}, one standing idle {standing}, the gate shut on it {shut_on_standing}"
+        ),
+    )
+}
+
+/// Where the locked gate probe's goal stands (m, the gate's panel 2 m on
+/// from `BEFORE_GATE`), the walk's range to it (m, `ActionMoveToObject`'s
+/// default), how long the gate stays locked (ms), and how near the panel
+/// (m) the waiting walker's front comes.
+const BEYOND_GATE: [f32; 2] = [3.0, 0.0];
+const OBJECT_RANGE: f32 = 1.0;
+const LOCKED_MS: u64 = 3000;
+const AT_GATE_M: f32 = 0.5;
 
 /// The talker's conversation begun, its "Again." running `again` and the
 /// line it leads back to running `line`, "Goodbye." running `goodbye`.
@@ -7213,6 +8530,33 @@ fn saved_mid_walk() -> Found {
         format!(
             "ended at step {saved:?} and {load:?}, {:.5} m apart",
             between(there, here)
+        ),
+    )
+}
+
+/// Where `probe_jump_mark` jumps the walker (m).
+const JUMP_MARK: [f32; 2] = [-3.0, 2.0];
+
+/// A script jumps the walker with `JumpToLocation` while the walker is on
+/// a forced move (`ActionForceMoveToLocation`). The jump ends the forced
+/// move. Without that, the move's timeout would fire after the jump and
+/// put the walker back at the place the move was heading for. Brotherhood
+/// of Shadow's `vision3` jumps creatures that are still on forced moves.
+/// A wait queued behind the forced move stays in the queue, because the
+/// jump goes to the top of the queue and keeps the other actions.
+fn jump_clears_forced_move() -> Found {
+    let (mut ground, walker) = walking_ground(WALK_FROM, true)?;
+    ground.queue(walker, move_to(WALK_TO, false, Some(1000)));
+    walked(&mut ground, walker, Queue::Wait { ms: 60_000 }, 160);
+    ground.run_script("probe_jump_mark", WALKER)?;
+    let queued_after_jump = ground.queued(walker);
+    ground.idle(1500);
+    let off = between(ground.at(walker), floor_at(JUMP_MARK));
+    let queued_later = ground.queued(walker);
+    check(
+        queued_after_jump == 1 && queued_later == 1 && off <= 0.1,
+        format!(
+            "off={off:.3} m, queued_after_jump={queued_after_jump}, queued_later={queued_later}"
         ),
     )
 }

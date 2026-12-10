@@ -80,8 +80,13 @@ impl ObjectKind {
     }
 
     /// The `yaw` that turns an object of this kind to `facing`, the
-    /// reverse of `facing`: a placeable a script makes at a location turns
-    /// its model's +Y to the location's facing.
+    /// reverse of `facing`: a door or placeable a script makes at a
+    /// location (or turns with `SetFacing`) gets a bearing of `facing`
+    /// turned a quarter right, so its model's +Y points at `facing`.
+    /// KOTOR 1's Leviathan torture scene makes the player's cage at a
+    /// marker facing Saul Karath and then calls `SetFacing(180.0)` on it,
+    /// turning its open side (-Y) towards him; a cockpit skybox made at
+    /// facing 90° keeps bearing 0° outside the cockpit.
     pub fn yaw_facing(self, facing: f32) -> f32 {
         if self.borne() {
             facing - QUARTER_TURN
@@ -220,9 +225,8 @@ pub struct Toughness {
 /// `hit_points` now: a door that is not scenery or a placeable, locked, not
 /// `Plot`, with hit points left.
 pub fn bashable(facts: &ObjectData, locked: bool, hit_points: Option<(i32, i32)>) -> bool {
-    let scenery = facts.kind == ObjectKind::Door && facts.opens == Opens::Never;
     matches!(facts.kind, ObjectKind::Door | ObjectKind::Placeable)
-        && !scenery
+        && !facts.is_static_door()
         && locked
         && !facts.toughness.plot
         && hit_points.is_some_and(|(now, _)| now > 0)
@@ -238,6 +242,13 @@ pub struct ObjectData {
     /// otherwise. `GetTag` answers with it for a trigger only, whose tag
     /// the games keep as written; the rest load theirs lowercase.
     pub cased_tag: String,
+    /// A trigger's or a KOTOR 1 door's tag as its GIT entry writes it,
+    /// lowercase, when the template's tag that names it differs. It is
+    /// empty otherwise. Scripts never see a trigger's. The playthrough
+    /// routes name transition triggers by it. Scripts find a door by it as
+    /// well as by `tag` (`script::tagged`), because KOTOR 1's own scripts
+    /// look for some doors by the tag in their GIT entries.
+    pub placed_tag: String,
     pub template: String,
     /// Game space, metres.
     pub position: [f32; 3],
@@ -266,6 +277,13 @@ pub struct ObjectData {
     /// `ActionPlayAnimation` of that constant keeps the placeable's action
     /// queue waiting for this long, as KOTOR's does. Empty for the rest.
     pub transitions: Vec<(u16, u32)>,
+    /// A placeable's drawn meshes, each as the box round it in the
+    /// placeable's own frame (metres, Z up from its origin), as its model
+    /// stands at rest. The crosshair meets the placeable where these boxes
+    /// are (`target::pick`), as KOTOR's executables pick an object by its
+    /// drawn meshes. Empty for other kinds and for a model that does not
+    /// read.
+    pub drawn: std::sync::Arc<[Bulk]>,
     /// Doors: whether a player can open it.
     pub opens: Opens,
     /// A door's state at load (`AnimationState`: 0 closed, 1 and 2 open);
@@ -273,6 +291,8 @@ pub struct ObjectData {
     pub state: u8,
     /// Which ways a door opens (`opening`); `One` for the rest.
     pub ways: Ways,
+    /// How long a door's `opening1` clip runs (ms); 0 when none or not a door.
+    pub open_ms: u16,
     /// Its event scripts (hook, script resref), from the template and the
     /// instance: recorded for the script VM (I16), not run.
     pub scripts: Vec<(String, String)>,
@@ -346,6 +366,14 @@ pub struct ObjectData {
     /// say): a hurt listener's conversation with it is cut short
     /// (`script::dialogue`, R7). The games' scripted captives are not.
     pub interruptable: bool,
+    /// A creature's `NotReorienting` (false where its template does not say).
+    /// The creature does not turn to face whoever talks with it until a
+    /// script calls `SetOrientOnClick(TRUE)` on it (`script::dialogue`, S2).
+    pub not_reorienting: bool,
+    /// A TSL creature's `WillNotRender` (false where its template does not
+    /// say). The creature starts hidden from view and targeting until a script
+    /// calls `EnableRendering(who, TRUE)` on it.
+    pub will_not_render: bool,
     /// A sound object's `PitchVariation` (its UTS;
     /// `SoundObjectGetPitchVariance`); 0 for the rest.
     pub pitch_variation: f32,
@@ -381,7 +409,8 @@ pub struct Body {
     pub walk_mps: f32,
     pub run_mps: f32,
     /// How far its head turns from its body before the body turns too
-    /// (degrees, `head_arc_h`; 0 where blank).
+    /// (degrees, `head_arc_h`; 0 where blank, and 0 for a row whose
+    /// `headtrack` is 0: `asset_odyssey::creature::head_arc_h`).
     pub head_arc_h: f32,
     /// What its death leaves (`world::remains`): the `bodybag.2da` row its
     /// remains are, how long after it the engine takes the body away
@@ -402,11 +431,22 @@ pub struct Body {
 /// where it towers, a hovering droid where it floats. reone picks a
 /// creature by the same box (its model's meshes in their nodes' rest
 /// places); the MDL header's own box is a placeholder in every creature
-/// model of both games.
+/// model of both games. Each drawn mesh of a placeable is kept as such a
+/// box too (`ObjectData::drawn`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bulk {
     pub min: [f32; 3],
     pub max: [f32; 3],
+}
+
+impl From<[f32; 6]> for Bulk {
+    /// A box written as its least corner, then its greatest.
+    fn from(b: [f32; 6]) -> Bulk {
+        Bulk {
+            min: [b[0], b[1], b[2]],
+            max: [b[3], b[4], b[5]],
+        }
+    }
 }
 
 impl Bulk {
@@ -676,6 +716,10 @@ impl ObjectData {
             out.string("cased");
             out.string(&self.cased_tag);
         }
+        if !self.placed_tag.is_empty() {
+            out.string("placed");
+            out.string(&self.placed_tag);
+        }
         // Only an object with a name, a personal space, a strike, items or
         // terms lists them, so a module without keeps its digest.
         if !self.name.is_empty() {
@@ -777,6 +821,12 @@ impl ObjectData {
         if !self.interruptable {
             out.string("uninterruptable");
         }
+        if self.not_reorienting {
+            out.string("not reorienting");
+        }
+        if self.will_not_render {
+            out.string("will not render");
+        }
         if self.pitch_variation != 0.0 {
             out.string("pitch variation");
             out.f32(self.pitch_variation);
@@ -799,6 +849,15 @@ impl ObjectData {
                 out.u16(*animation);
                 out.u32(*ms);
             }
+        }
+        if !self.drawn.is_empty() {
+            out.string("drawn");
+            out.u32(self.drawn.len() as u32);
+            self.drawn.iter().for_each(|drawn| drawn.encode(out));
+        }
+        if self.open_ms != 0 {
+            out.string("open ms");
+            out.u16(self.open_ms);
         }
     }
 }
@@ -843,6 +902,7 @@ impl ObjectData {
             kind: ObjectKind::Creature,
             tag: String::new(),
             cased_tag: String::new(),
+            placed_tag: String::new(),
             template: template.to_string(),
             position,
             yaw,
@@ -850,9 +910,11 @@ impl ObjectData {
             geometry: Vec::new(),
             use_points: Vec::new(),
             transitions: Vec::new(),
+            drawn: Default::default(),
             opens: Opens::Never,
             state: 0,
             ways: Ways::One,
+            open_ms: 0,
             scripts: Vec::new(),
             conversation: String::new(),
             sheet: None,
@@ -877,6 +939,8 @@ impl ObjectData {
             map_note: None,
             trap: None,
             interruptable: true,
+            not_reorienting: false,
+            will_not_render: false,
             pitch_variation: 0.0,
             encounter: None,
             spared_locks: Vec::new(),
@@ -917,6 +981,17 @@ impl ObjectData {
     /// the objects as they are, the party arriving at the tag.
     pub fn exit(&self) -> Option<&Link> {
         self.link.as_ref().filter(|link| !link.module.is_empty())
+    }
+
+    /// Whether this is a static door (`Opens::Never`). Both games' programs
+    /// treat a static door as scenery. The player can never target it or use
+    /// it, even when it names another module. A script can still open it,
+    /// and once it stands open, walking into its doorway leads out as any
+    /// open door's does. K1's Yavin Space Station works this way. Its
+    /// access panel opens the static door `yavinarea`, and the party walks
+    /// through it to the Ebon Hawk.
+    pub fn is_static_door(&self) -> bool {
+        self.kind == ObjectKind::Door && self.opens == Opens::Never
     }
 
     /// Whether a character at `body` (metres: its movement box's origin, as
@@ -967,10 +1042,19 @@ pub const TRIGGER_REACH_M: f32 = rules::world::triggers::REACH_M;
 /// walkmesh this far over the soles is still under them.
 const STEP_M: f32 = rules::world::triggers::STEP_M;
 
-/// Whether `at` is inside `outline` seen from above (both relative to
-/// the trigger's place): a line from it crosses the outline's edges an
-/// odd number of times. Any outline, convex or not (QUIRKS.md Q-0024).
-pub fn inside_outline(outline: &[[f32; 3]], at: [f32; 2]) -> bool {
+/// Whether 2D segments `a..b` and `c..d` properly cross each other.
+fn segments_cross(a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3]) -> bool {
+    let cross = |o: [f32; 3], p: [f32; 3], q: [f32; 3]| {
+        (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0])
+    };
+    let (d1, d2) = (cross(c, d, a), cross(c, d, b));
+    let (d3, d4) = (cross(a, b, c), cross(a, b, d));
+    ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0))
+        && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
+}
+
+/// Even-odd ray-cast test for `at` inside `outline`.
+fn inside_ring(outline: &[[f32; 3]], at: [f32; 2]) -> bool {
     let mut inside = false;
     for (k, a) in outline.iter().enumerate() {
         let b = outline[(k + 1) % outline.len()];
@@ -981,6 +1065,24 @@ pub fn inside_outline(outline: &[[f32; 3]], at: [f32; 2]) -> bool {
         }
     }
     inside
+}
+
+/// Whether `at` is inside `outline` seen from above (both relative to
+/// the trigger's place): a line from it crosses the outline's edges an
+/// odd number of times. Any outline, convex or not (QUIRKS.md Q-0024).
+/// A four-vertex bowtie quad (mod triggers authored in Z-order) is
+/// uncrossed to its simple perimeter so its centre is not treated as a
+/// hole.
+pub fn inside_outline(outline: &[[f32; 3]], at: [f32; 2]) -> bool {
+    if let [v0, v1, v2, v3] = *outline {
+        if segments_cross(v0, v1, v2, v3) {
+            return inside_ring(&[v0, v2, v1, v3], at);
+        }
+        if segments_cross(v1, v2, v3, v0) {
+            return inside_ring(&[v0, v1, v3, v2], at);
+        }
+    }
+    inside_ring(outline, at)
 }
 
 /// A place to stand: soles (metres) and facing (degrees from +X).
@@ -1104,8 +1206,9 @@ pub struct ModuleData {
     /// `script::State::unescapable`), as both executables read the flag
     /// with the area.
     pub unescapable: bool,
-    /// TSL's Force facts (`ForceRules`): its powers' sides and Forms, the
-    /// alignment's cost table, its rooms' Force ratings. Empty in K1.
+    /// The Force facts (`ForceRules`): the powers' sides and TSL's Forms,
+    /// the alignment's cost table, and TSL's rooms' Force ratings. K1 has
+    /// the sides and the cost table but no Forms and no ratings.
     pub force: ForceRules,
 }
 
@@ -1113,9 +1216,10 @@ pub struct ModuleData {
 /// (`context/artifacts/i35/combat-force.md` 2.2, 3): each `spells.2da`
 /// row's side (`goodevil`) and `formmask`, `forceadjust.2da`'s cost
 /// multipliers by alignment tenth (good, evil), and the area's rooms with
-/// their Force ratings (`ForceRoom`). Empty for K1, whose costs are the
-/// rows' own [verify: K1 loads `forceadjust.2da` too; whether its
-/// executable adjusts by it is not mapped].
+/// their Force ratings (`ForceRoom`). K1 loads the sides and
+/// `forceadjust.2da` as well, so a K1 party member's alignment changes
+/// what a power costs (QUIRKS.md Q-0742). Whether K1's executable adjusts
+/// costs by the table is not mapped.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ForceRules {
     pub sides: Vec<crate::combat::sheet::Side>,
@@ -1186,8 +1290,21 @@ impl ForceRules {
         party: bool,
         rating: i32,
     ) -> i32 {
+        self.cost_with_rules(row, base, caster, party, rating, &rules::DEFAULTS)
+    }
+
+    /// [`ForceRules::cost`] reading a live [`rules::RuleBook`].
+    pub fn cost_with_rules(
+        &self,
+        row: u16,
+        base: u16,
+        caster: &crate::combat::Sheet,
+        party: bool,
+        rating: i32,
+        book: &rules::RuleBook,
+    ) -> i32 {
         use crate::combat::sheet::{Ability, Side};
-        use rules::world::force_costs;
+        let force_costs = &book.world.force_costs;
         let mut cost = i32::from(base);
         if cost == 0 {
             return 0;
@@ -1204,18 +1321,18 @@ impl ForceRules {
                 .unwrap_or(1.0);
             let charisma = caster.modifier(Ability::Charisma);
             if factor > 1.0 && charisma > 0 {
-                factor = (factor + charisma as f32 * -force_costs::CHARISMA_EASE).max(1.0);
+                factor = (factor + charisma as f32 * -force_costs.charisma_ease).max(1.0);
             }
             cost = (cost as f32 * factor) as i32;
         }
         match caster.good_evil {
-            good if good >= force_costs::LIGHT_AT_LEAST => {
-                cost -= rating / force_costs::RATING_DIVISOR
+            good if good >= force_costs.light_at_least => {
+                cost -= rating / force_costs.rating_divisor
             }
-            evil if evil < force_costs::DARK_UNDER => cost += rating / force_costs::RATING_DIVISOR,
+            evil if evil < force_costs.dark_under => cost += rating / force_costs.rating_divisor,
             _ => {}
         }
-        crate::combat::forms::cost(caster, cost.max(1))
+        crate::combat::forms::cost_with_rules(caster, cost.max(1), book)
     }
 }
 
@@ -1280,20 +1397,43 @@ impl ModuleData {
     /// What power `row` costs `caster` (whole FP) where it stands at `at`
     /// (metres): its row's cost, as TSL's rules adjust it (`ForceRules::cost`,
     /// a party member's by alignment, every caster's by the room); `None`
-    /// for a row past the table, which cannot be cast.
+    /// for a row past the table, which cannot be cast. A row of the heal
+    /// shape (`shapes`) costs `rules::force::heal::COST_TIMES` its row's
+    /// cost.
     pub fn power_cost(
         &self,
         row: u16,
         caster: &crate::combat::Sheet,
         party: bool,
         at: [f32; 3],
+        shapes: &crate::combat::force::Shapes,
     ) -> Option<i32> {
-        let base = *self.force_costs.get(usize::from(row))?;
+        self.power_cost_with_rules(row, caster, party, at, shapes, &rules::DEFAULTS)
+    }
+
+    /// [`ModuleData::power_cost`] reading a live [`rules::RuleBook`].
+    pub fn power_cost_with_rules(
+        &self,
+        row: u16,
+        caster: &crate::combat::Sheet,
+        party: bool,
+        at: [f32; 3],
+        shapes: &crate::combat::force::Shapes,
+        book: &rules::RuleBook,
+    ) -> Option<i32> {
+        let mut base = *self.force_costs.get(usize::from(row))?;
+        if matches!(
+            shapes.of_row(row),
+            Some((crate::combat::force::Power::Heal, _))
+        ) {
+            base = (f32::from(base) * book.force.heal.cost_times).round() as u16;
+        }
         Some(if self.force.adjust.is_empty() {
             i32::from(base)
         } else {
             let rating = self.force.rating(at);
-            self.force.cost(row, base, caster, party, rating)
+            self.force
+                .cost_with_rules(row, base, caster, party, rating, book)
         })
     }
 
@@ -1523,24 +1663,43 @@ pub struct Side {
 
 /// How `a` stands to `b`, the one rule every system asks (the damage
 /// pipeline, shots, blades, powers, minds, the party's fight): the same
-/// character; hostile by faction (KOTOR's `GetIsEnemy`, `repute.2da` as
-/// scripts adjusted it); one side, both in the party or friends by faction
-/// (`GetIsFriend`); else an outsider (`aimed` false: the caller knows whom
-/// an attack was made at). Without a module's table only the same
-/// character and the party are known. What a side's own attacks may do to
-/// it is the friendly-fire mode's (`FriendlyFire::spares`).
+/// character; one side when both are in the party; hostile by faction
+/// (KOTOR's `GetIsEnemy`, `repute.2da` as scripts adjusted it); one side
+/// when friends by faction (`GetIsFriend`); else an outsider (`aimed`
+/// false: the caller knows whom an attack was made at). Without a module's
+/// table only the same character and the party are known. What a side's own
+/// attacks may do to it is the friendly-fire mode's
+/// (`FriendlyFire::spares`).
+///
+/// A character in the party stands as the player's faction, whatever its
+/// own faction is (`party_faction`). KOTOR 2's executable reads a party
+/// member's reputation this way. This matters for TSL's puppets: Bao-Dur's
+/// Remote keeps the puppets' faction, which `repute.2da` leaves neutral to
+/// the hostile factions, so without the rule the Remote could not harm the
+/// storm beasts on Malachor while the beasts could harm it.
 pub fn relation(standing: Option<Standing<'_>>, a: Side, b: Side) -> crate::combat::Relation {
     use crate::combat::Relation;
+    let (from, to) = (party_faction(a), party_faction(b));
     if a.id == b.id {
         Relation::Itself
-    } else if standing.is_some_and(|standing| standing.hostile(a.faction, b.faction)) {
+    } else if a.party && b.party {
+        Relation::Party
+    } else if standing.is_some_and(|standing| standing.hostile(from, to)) {
         Relation::Hostile
-    } else if (a.party && b.party)
-        || standing.is_some_and(|standing| standing.friendly(a.faction, b.faction))
-    {
+    } else if standing.is_some_and(|standing| standing.friendly(from, to)) {
         Relation::Party
     } else {
         Relation::Outsider { aimed: false }
+    }
+}
+
+/// The faction `side` stands as in `relation`: the player's for a member of
+/// the party, else its own.
+pub fn party_faction(side: Side) -> u8 {
+    if side.party {
+        crate::combat::sheet::factions::PLAYER
+    } else {
+        side.faction
     }
 }
 

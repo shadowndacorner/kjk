@@ -292,29 +292,110 @@ impl Fingerprint {
 
 /// The world group of what KOTOR 2 lends KOTOR 1's data (`crate::lent`).
 pub const LENT_GROUP: &str = crate::lent::LENT;
+/// The world group of active virtual profile mod overlays (`crate::profile`).
+pub const PROFILE_GROUP: &str = "profile";
+/// The world group of the WASM modules of all the profile's mods.
+pub const WASM_GROUP: &str = "wasm";
+/// The world group that takes in game folders and files when the groups
+/// are full (`WorldData::make_room`). Its label is no folder's name, so a
+/// refusal that names it never names one folder for another.
+pub const MORE_GROUPS: &str = "more/data";
+
+/// The groups that `WorldData::with_group` adds, which `make_room` never
+/// takes in.
+const OWN_GROUPS: [&str; 4] = [LENT_GROUP, PROFILE_GROUP, WASM_GROUP, MORE_GROUPS];
 
 impl WorldData {
-    /// This world with what another game lent its data (`lent_digest`):
-    /// its digest takes it in, and it is a group of its own, so a refusal
-    /// names it. Where the groups are full, the last group takes it in.
-    pub fn with_lent(mut self, lent: Option<[u8; 32]>) -> WorldData {
-        let Some(lent) = lent else {
+    /// This world with the group `group`, whose digest is `extra`, mixed
+    /// into `digest` and named on its own. When the groups are full,
+    /// `make_room` takes in game folders first, so the new group is never
+    /// counted under another group's name.
+    fn with_group(mut self, group: &str, extra: Option<[u8; 32]>) -> WorldData {
+        let Some(extra) = extra else {
             return self;
         };
-        let mixed = |digest: &[u8; 32]| {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&self.digest);
+        hasher.update(group.as_bytes());
+        hasher.update(&extra);
+        self.digest = *hasher.finalize().as_bytes();
+        self.make_room();
+        self.groups.push((group.to_string(), extra));
+        self
+    }
+
+    /// Frees one place in a full list of groups. The last game folder or
+    /// file is taken into the group `MORE_GROUPS`, which is made from the
+    /// last two when it is not there yet. The groups of `OWN_GROUPS` are
+    /// never taken in. At most 4 of the 8 groups are such groups, so there
+    /// is always a folder to take in.
+    fn make_room(&mut self) {
+        let fold = |more: &[u8; 32], (name, digest): &(String, [u8; 32])| {
             let mut hasher = blake3::Hasher::new();
+            hasher.update(more);
+            hasher.update(name.as_bytes());
+            hasher.update(b"\n");
             hasher.update(digest);
-            hasher.update(LENT_GROUP.as_bytes());
-            hasher.update(&lent);
             *hasher.finalize().as_bytes()
         };
-        self.digest = mixed(&self.digest);
-        if self.groups.len() < MAX_WORLD_GROUPS {
-            self.groups.push((LENT_GROUP.to_string(), lent));
-        } else if let Some((_, last)) = self.groups.last_mut() {
-            *last = mixed(last);
+        while self.groups.len() >= MAX_WORLD_GROUPS {
+            let folder = |groups: &[(String, [u8; 32])]| {
+                groups
+                    .iter()
+                    .rposition(|(name, _)| !OWN_GROUPS.contains(&name.as_str()))
+            };
+            let Some(at) = folder(&self.groups) else {
+                return;
+            };
+            let taken = self.groups.remove(at);
+            match self.groups.iter_mut().find(|(name, _)| name == MORE_GROUPS) {
+                Some((_, more)) => *more = fold(more, &taken),
+                None => {
+                    let Some(before) = folder(&self.groups) else {
+                        self.groups.insert(at, taken);
+                        return;
+                    };
+                    let other = self.groups.remove(before);
+                    let more = fold(&fold(&[0; 32], &other), &taken);
+                    self.groups.insert(before, (MORE_GROUPS.to_string(), more));
+                }
+            }
         }
-        self
+    }
+
+    /// This world with what another game lent its data (`lent_digest`):
+    /// its digest takes it in, and it is a group of its own, so a refusal
+    /// names it. Where the groups are full, game folders make room for it
+    /// (`make_room`).
+    pub fn with_lent(self, lent: Option<[u8; 32]>) -> WorldData {
+        self.with_group(LENT_GROUP, lent)
+    }
+
+    /// This world with the active virtual mod profile overlay digest
+    /// (`ProfileMount::content_digest`): mixed into `digest` and tracked in
+    /// the `"profile"` group so mismatched virtual mod layers fail handshake.
+    pub fn with_profile(self, profile: Option<[u8; 32]>) -> WorldData {
+        self.with_group(PROFILE_GROUP, profile)
+    }
+
+    /// This world with the WASM modules of a profile's mods, each a mod's ID
+    /// and the digest of its module's bytes, in load order. All of them are
+    /// one group, `WASM_GROUP`, whose digest takes in every ID and digest. A
+    /// refusal then says that the WASM modules differ without naming a
+    /// mod, so it never blames the wrong one, and any number of WASM mods
+    /// takes one of the 8 places.
+    pub fn with_wasm_mods(self, mods: &[(String, [u8; 32])]) -> WorldData {
+        let digest = (!mods.is_empty()).then(|| {
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(format!("{VERSION}\nwasm {}\n", mods.len()).as_bytes());
+            for (id, digest) in mods {
+                hasher.update(id.as_bytes());
+                hasher.update(b"\n");
+                hasher.update(digest);
+            }
+            *hasher.finalize().as_bytes()
+        });
+        self.with_group(WASM_GROUP, digest)
     }
 }
 
@@ -405,6 +486,57 @@ pub fn fingerprint_cached(
     compute(game, index, Some(cache), Scope::Cached, &mut |_, _| {})
 }
 
+fn resolve_meta(path: &Path, size: u64, modified: Option<u128>) -> io::Result<(u64, u128)> {
+    if let Some(modified) = modified {
+        return Ok((size, modified));
+    }
+    let meta = std::fs::metadata(path)?;
+    let modified = meta
+        .modified()?
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    Ok((meta.len(), modified))
+}
+
+/// Fast metadata-only digest of an install's world files (`path`, `size`,
+/// `mtime`), reading no file contents and skipping voice/movie/music folders.
+/// Used as a local disk-cache key when the full content-hashed fingerprint
+/// cache is cold or incomplete.
+pub fn fast_world_digest(game: Game, index: &DirIndex) -> io::Result<[u8; 32]> {
+    let items = index.workshop().iter().flat_map(|item| {
+        let label = item.label();
+        item.files
+            .iter_with_meta()
+            .filter(|(key, _, _, _)| covered_in_item(key))
+            .map(move |(key, path, size, modified)| {
+                (format!("{label}/{key}"), path, size, modified)
+            })
+    });
+    let mut entries: Vec<(String, u64, u128)> = Vec::new();
+    for (key, path, size, modified) in index
+        .iter_with_meta()
+        .filter(|(key, _, _, _)| covered(game, key))
+        .map(|(key, path, size, modified)| (key.to_string(), path, size, modified))
+        .chain(items)
+        .filter(|(key, _, _, _)| in_world(game, key))
+    {
+        let (size, modified) = resolve_meta(path, size, modified)?;
+        entries.push((key, size, modified));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"kjk-fast-world-v1");
+    hasher.update(game.key().as_bytes());
+    hasher.update(&(entries.len() as u64).to_le_bytes());
+    for (key, size, modified) in entries {
+        hasher.update(&(key.len() as u64).to_le_bytes());
+        hasher.update(key.as_bytes());
+        hasher.update(&size.to_le_bytes());
+        hasher.update(&modified.to_le_bytes());
+    }
+    Ok(*hasher.finalize().as_bytes())
+}
+
 /// Which files a fingerprint reads, and whether it hashes the ones the
 /// cache does not hold.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -445,31 +577,29 @@ fn compute(
     let items = index.workshop().iter().flat_map(|item| {
         let label = item.label();
         item.files
-            .iter()
-            .filter(|(key, _)| covered_in_item(key))
-            .map(move |(key, path)| (format!("{label}/{key}"), path))
+            .iter_with_meta()
+            .filter(|(key, _, _, _)| covered_in_item(key))
+            .map(move |(key, path, size, modified)| {
+                (format!("{label}/{key}"), path, size, modified)
+            })
     });
     let mut files = Vec::new();
-    for (key, path) in index
-        .iter()
-        .filter(|(key, _)| covered(game, key))
-        .map(|(key, path)| (key.to_string(), path))
+    for (key, path, size, modified) in index
+        .iter_with_meta()
+        .filter(|(key, _, _, _)| covered(game, key))
+        .map(|(key, path, size, modified)| (key.to_string(), path, size, modified))
         .chain(items)
-        .filter(|(key, _)| scope != Scope::World || in_world(game, key))
+        .filter(|(key, _, _, _)| scope != Scope::World || in_world(game, key))
     {
-        let meta = std::fs::metadata(path)?;
-        let modified = meta
-            .modified()?
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_nanos());
+        let (size, modified) = resolve_meta(path, size, modified)?;
         let hash = old
             .get(&key)
-            .filter(|row| row.size == meta.len() && row.modified == modified)
+            .filter(|row| row.size == size && row.modified == modified)
             .map(|row| row.hash.clone());
         if hash.is_none() && scope == Scope::Cached {
             return Ok(None);
         }
-        files.push((key, path, meta.len(), modified, hash));
+        files.push((key, path, size, modified, hash));
     }
     let to_hash: u64 = files
         .iter()

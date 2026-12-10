@@ -3,8 +3,9 @@
 //! everything the character can use that is not on the action bar
 //! (`sim::combat::bar::wheel`), on a ring round the middle of the screen
 //! (`ui::screens::wheel`). An item kind on the bar stays on the wheel while
-//! the character carries two or more different items of that kind, and its
-//! entry shows a stack of frames behind it.
+//! the character carries any item of that kind. An item kind of which the
+//! character carries two or more different items shows a stack of frames
+//! behind its entry.
 //!
 //! The mouse and the right stick move a pointer from the wheel's centre
 //! instead of turning the camera. The entry the pointer points at is
@@ -437,13 +438,13 @@ impl Wheel {
 }
 
 /// Whether the character can start `content` now, so a use in the queue
-/// may go ahead. A Force power, an item other than a grenade, and a mine
+/// may go ahead. A Force power, an item other than a grenade, a device and a mine
 /// wait until the character has a free hand (`Fighter::hand_free`): no
 /// power cast is still under way, and no item is in use. A feat attack,
 /// stealth mode and the grenades go ahead at once.
 pub(crate) fn ready(content: Content, fighter: &Fighter, now_ms: u64) -> bool {
     match content {
-        Content::Power(_) | Content::Mine => fighter.hand_free(now_ms, false),
+        Content::Power(_) | Content::Mine | Content::Device(_) => fighter.hand_free(now_ms, false),
         Content::Item(shelf) if shelf != Shelf::Grenade => fighter.hand_free(now_ms, false),
         Content::Item(_) | Content::Feat(_) | Content::Stealth => true,
     }
@@ -573,6 +574,12 @@ impl Due {
     }
 }
 
+/// The wheel keeps an item kind on the list while this is true, even when
+/// the kind is on the bar.
+fn carries(kinds: &[Vec<Kind>; Shelf::ALL.len()], shelf: Shelf) -> bool {
+    !kinds[shelf as usize].is_empty()
+}
+
 /// What the wheel offers the character now: the list, the items of each
 /// kind, and which of them the character uses now.
 struct Listed {
@@ -596,11 +603,7 @@ impl Listed {
             let pending = picking.and_then(|picking| picking.pending(shelf));
             crate::pick_view::chosen(&kinds, sheet, fighter, shelf, pending, snapshot.time_ms)
         });
-        // An item kind on the bar stays on the wheel while the character
-        // carries two or more different items of it, so its arc still
-        // reaches them.
-        let several = |shelf: Shelf| kinds[shelf as usize].len() >= 2;
-        let list = bar::wheel(sheet, rules, fighter.hand, &several);
+        let list = bar::wheel(sheet, rules, fighter.hand, &|shelf| carries(&kinds, shelf));
         Listed {
             groups: list
                 .iter()
@@ -834,6 +837,7 @@ fn let_go(
     }
     bar_use.force = bar_use.force.or(used.force);
     bar_use.buttons |= used.buttons;
+    bar_use.holds |= used.holds;
     bar_use.still |= used.still;
     if due.done() {
         wheel.queue.pop_front();
@@ -854,6 +858,11 @@ fn entries(
         listed.chosen[at].and_then(|chosen| listed.kinds[at].get(chosen).cloned())
     });
     let mine = library.and_then(|library| sim::traps::laid_kit(&snapshot.goods, library.items()));
+    let stock = crate::hud::Stock {
+        chosen: &chosen,
+        mine: mine.as_ref(),
+        devices: &means.devices,
+    };
     let shown = listed
         .list
         .iter()
@@ -866,7 +875,7 @@ fn entries(
             ui::vm::WheelEntry {
                 group: *group,
                 kinds: kinds.min(usize::from(u8::MAX)) as u8,
-                ..crate::hud::bar_entry(ui, *content, means, &chosen, mine.as_ref())
+                ..crate::hud::bar_entry(ui, *content, means, stock)
             }
         })
         .collect();
@@ -912,7 +921,11 @@ fn show(
         Option<Res<SceneSwap>>,
         Option<Res<Picking>>,
     ),
-    (actions, mut facts): (Option<Res<Actions>>, ResMut<console::DumpFacts>),
+    (actions, pad_map, mut facts): (
+        Option<Res<Actions>>,
+        Option<Res<crate::pad::PadMap>>,
+        ResMut<console::DumpFacts>,
+    ),
 ) {
     let Some(mut ui) = ui else {
         return;
@@ -957,7 +970,8 @@ fn show(
         arc_at: wheel.arc_at.filter(|_| !arc.is_empty()),
         arc,
         pointer: wheel.pointer.into(),
-        bumpers: crate::pad::wheel_badges(actions.as_deref()),
+        stick_in_arc: wheel.by_stick && wheel.in_arc,
+        bumpers: crate::pad::wheel_badges(actions.as_deref(), pad_map.as_deref()),
     });
 }
 

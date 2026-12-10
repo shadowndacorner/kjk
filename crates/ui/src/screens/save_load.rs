@@ -13,7 +13,7 @@ use fmt_odyssey::gui::{Control, Gui};
 use crate::draw::Textures;
 use crate::edit::EditBox;
 use crate::intent::{Intent, SessionIntent};
-use crate::paint::{ControlState, ListView, Row};
+use crate::paint::{ControlState, ListView, Look, Row};
 use crate::screen::{Screen, ScreenId};
 use crate::screens::message::Message;
 use crate::screens::tab::{enabled, hidden, image, text};
@@ -32,7 +32,10 @@ const OVERWRITE: u32 = 1591;
 pub(crate) fn list(first: Option<&str>, saves: &[SaveView], pointed: usize) -> ControlState {
     let row = |words: &str, dimmed: bool| Row {
         text: strings::bytes(words),
-        dimmed,
+        look: Look {
+            dimmed,
+            ..Look::default()
+        },
         ..Row::default()
     };
     let mut rows: Vec<Row> = first.map(|first| row(first, false)).into_iter().collect();
@@ -50,6 +53,15 @@ pub(crate) fn list(first: Option<&str>, saves: &[SaveView], pointed: usize) -> C
             ..ListView::default()
         }),
         ..ControlState::default()
+    }
+}
+
+/// KOTOR 2's time played label, which kjk does not fill: "Cheats used" for
+/// a save that a console command changed, hidden for any other.
+pub(crate) fn cheats(save: Option<&SaveView>) -> ControlState {
+    match save.is_some_and(|save| save.cheats) {
+        true => text(strings::CHEATS_USED),
+        false => hidden(),
     }
 }
 
@@ -150,8 +162,10 @@ impl Screen for SaveLoad {
                 save.or(vm.here.as_ref().filter(|_| self.saving))
                     .map_or("", |save| save.area.as_str()),
             ),
-            "LBL_PM1" | "LBL_PM2" | "LBL_PM3" | "LBL_PCNAME" | "LBL_TIMEPLAYED"
-            | "CB_CLOUDSAVE" | "BTN_FILTER" => hidden(),
+            "LBL_TIMEPLAYED" => cheats(save),
+            "LBL_PM1" | "LBL_PM2" | "LBL_PM3" | "LBL_PCNAME" | "CB_CLOUDSAVE" | "BTN_FILTER" => {
+                hidden()
+            }
             "LBL_AREANAME" => match (save, &vm.here) {
                 (Some(save), _) => text(&save.when),
                 (None, Some(here)) if self.saving => text(&here.area),
@@ -192,13 +206,13 @@ impl Screen for SaveLoad {
         }
     }
 
-    /// A row clicked is pointed at; Save (Load), or a double click
+    /// A row clicked is selected; Save (Load), or a double click
     /// (`primary`), acts on it.
     fn row(&mut self, _: &str, index: usize, _: &ViewModel, _: &mut Vec<Intent>) {
         self.pointed = index;
     }
 
-    fn pointed(&mut self, _: &str, index: usize, _: &ViewModel) {
+    fn select(&mut self, _: &str, index: usize, _: &ViewModel) {
         self.pointed = index;
     }
 

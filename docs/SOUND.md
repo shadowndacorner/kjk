@@ -9,14 +9,16 @@ the mixer starts each then. What plays when: the fight's in `COMBAT.md`,
 - **Files** through `vfs`, decoded once at load; nothing is copied out.
   Names are JA's code's; one missing as a WAV is read as the MP3 of that
   name, as JA does (most of JA's sounds are MP3s). KOTOR's are `k1/<resref>`
-  (`sound::kotor_file`, `Resolver::sound`: a WAV of the install's layers,
-  else of any stream folder, there a WAV or an MP3 of the name (a mod's
-  new tracks, TSLRCM's), as the games look them up; one that does not read
-  is warned of once, as is a music row `ambientmusic.2da` lacks;
-  `audio::Clip::kotor`: bytes before a `RIFF` passed over (the ambience's
-  whole MP3 frame, `FF F3 60 C4`), an
-  MP3 behind an empty `data` chunk taken out, IMA ADPCM decoded block by
-  block by `fmt_odyssey::wav::Ima`).
+  (`sound::kotor_file`, `Resolver::sound`: `override/` and mod overlays
+  first — WAV or MP3 — then `streamsounds/`, then the lower archive layers,
+  then `streammusic` and `streamwaves`/`streamvoice`, each stream folder
+  accepting a WAV or an MP3 of the name (a mod's new tracks, TSLRCM's);
+  one that does not read is warned of once, as is a music row
+  `ambientmusic.2da` lacks; `audio::Clip::kotor`: bytes before a `RIFF`
+  passed over (the ambience's whole MP3 frame, `FF F3 60 C4`), an MP3
+  behind an empty `data` chunk taken out while a plain empty-data PCM WAV
+  decodes as silence, IMA ADPCM decoded block by block by
+  `fmt_odyssey::wav::Ima`).
 - **Beds are streamed** (`audio::Stream`): music, ambience and a movie's
   sound are kept as their coded bytes (MP3, IMA ADPCM, PCM) and decoded as
   they play, through the same decoder a clip is decoded whole with (an
@@ -44,8 +46,9 @@ the mixer starts each then. What plays when: the fight's in `COMBAT.md`,
   out, a new gain is glided to, each over its fade; one played to its end
   stays silent while held (`Sounding` says which beds sound).
 - **KOTOR's range** (`Falloff::Range`, a sound object's): full within its
-  near distance, falling straight to nothing at its far one (xoreos's
-  linear model); placed, or in both ears alike.
+  near distance, falling by normalized inverse-distance rolloff
+  (`near / d` tapered to silence at `far`) to nothing at its far one;
+  placed, or in both ears alike.
 - **Slots.** A character's sound in a slot (`Channel::Weapon`, …) cuts off
   its last there; `Auto` adds. 32 at once; past that the oldest gives way,
   never the player's own for another's. The mix at 0.5 (`s_volume`), then
@@ -211,7 +214,11 @@ the view's:
   soon as its file is read (dropped if not read within 2 s): at the object
   that played it and moving with it (a ronto's bellow, a tach's cry), in
   the scripts' sounds' group ("Placed sounds by group" below); the
-  module's or area's heard alike everywhere. `dump`'s `ambience.scripted` counts them.
+  module's or area's heard alike everywhere. Placed `c_`, `p_` and `n_`
+  resrefs share a single global `Channel::OneShot` slot (`m_pOneShotStream`
+  in both K1 and TSL): a different one-shot replaces the active one, while
+  a duplicate of the same sound still playing is dropped rather than
+  restarted. `dump`'s `ambience.scripted` counts them.
 - **Sound-set lines** the engine has a character say (Security: begun
   "No problem.", failed "Didn't work.", done "Got it." for K1's male
   player; slots 22, 23, 24, `fmt_odyssey::ssf::slots`): a `Sound` named
@@ -357,14 +364,26 @@ stops is logged (`sound: plays` / `stops`), so a run's log and trace
 
 ## Movies
 
-KOTOR's movies are Bink. `ffmpeg` (with `ffprobe`, from the `PATH`) makes
-each one ours once (`movie`, `kjk movie import`): its frames as JPEGs
-(`-q:v 6`, about 370 KB a second at 640 wide) and its sound as one MP3
-(FLAC where `ffmpeg` has no MP3 encoder), in the store, keyed by the Bink's
-bytes (`import/<game>/movies`). A movie not there yet is made when first
-played (the 2-minute crawl in about 3 s); `kjk movie import k1` makes
-every one up front (about 600 MB for K1's 27 minutes). Without `ffmpeg`
-a movie is skipped, with a warning.
+KOTOR's and TSL's movies are Bink 1, revision "i". This includes the
+high-resolution movies that mods ship, such as TSL movies at 1600 × 680 and
+1600 × 1200. kjk decodes them itself (the `bink` crate), so a player does
+not need `ffmpeg`. A thread decodes the pictures a few frames ahead of the
+one shown and turns each into RGBA (`movie::player`). The whole sound
+track is decoded when the movie starts, which takes less than a second
+for the 6-minute credits, and it plays as a 16-bit WAV. Nothing goes into
+the store. The decoder's output matches `ffmpeg`'s exactly on every frame
+of all 123 movies of both games, and its sound is within 0.00002 of
+`ffmpeg`'s. `kjk movie compare k1` (or `tsl`, with movie names or
+`--frames N` to compare less) runs that comparison on the install's
+movies. It needs `ffmpeg`.
+
+A movie that is not Bink 1 revision "i" (a Bink 2 movie, say) still goes
+through `ffmpeg` (with `ffprobe`, from the `PATH`), which makes it ours
+once (`movie`, `kjk movie import`): its frames as JPEGs (`-q:v 6`, about
+370 KB a second at 640 wide) and its sound as one MP3 (FLAC where `ffmpeg`
+has no MP3 encoder), in the store, keyed by the movie's bytes
+(`import/<game>/movies`). Without `ffmpeg`, such a movie is skipped, with a
+warning.
 
 - **What plays them**: `PlayMovie` and `StartNewModule`'s `sMovie1..6`
   (which play over the load), and TSL's `PlayMovieQueue` (the movies
@@ -378,8 +397,9 @@ a movie is skipped, with a warning.
 - **How** (`game::movie_view`): one after another, over everything,
   black to the window's edges from the first movie to the end of the last
   one queued (the menu under the logos never shows between two of them,
-  and its music waits for the last), the picture fitted within 640 × 480
-  keeping its shape, its sound a bed at full gain. Escape, Space, Enter or a click
+  and its music waits for the last), the picture as large as the window
+  allows, keeping its shape (on an ultrawide window, a wide movie fills
+  the width), its sound a bed at full gain. Escape, Space, Enter or a click
   skips it, unless it was queued unskippable (`QueueMovie`'s flag; a skip
   of a skippable queued one drops the rest of its run, as TSL's player
   drops the rest of its list: QUIRKS Q-0237) (a press, taken: the conversation and screens under it get no

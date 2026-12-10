@@ -150,16 +150,15 @@ fn icons(data: &Data) -> Result<String, String> {
     check(missing.is_empty(), format!("rows without an icon: {missing:?}"))
 }
 
-/// The effect icons KOTOR 2's script shows on a character past KOTOR 1's
-/// `effecticon.2da` (Force Barrier's 64 to 66, Battle Meditation's 67 to 69
-/// and its enemies' 107 to 109, Force Body's 76, Master Energy Resistance's
-/// 104 and Breath Control's 111) are KOTOR 2's rows, at KOTOR 2's numbers,
-/// their icons served wherever KOTOR 2 has them (Battle Meditation's
-/// enemies' icon, `ip_resistenergy`, is in neither game). KOTOR 1's own rows are as before. The script's
-/// feedback lines (`feedbacktext.2da` rows 0 to 2: resisted, immune,
-/// saved) read the same in both games.
+/// Every row of KOTOR 2's `effecticon.2da` past KOTOR 1's own is lent, at
+/// KOTOR 2's number, its icon served wherever KOTOR 2 has it (Battle
+/// Meditation's enemies' icon, `ip_resistenergy`, is in neither game).
+/// KOTOR 2's script works out many of the rows it shows: Improved and
+/// Master Force Body show 77 and 78 (76 plus the rank), and Force Scream
+/// keeps its 79 to 81 in a variable. KOTOR 1's own rows are as before. The
+/// script's feedback lines (`feedbacktext.2da` rows 0 to 2: resisted,
+/// immune, saved) read the same in both games.
 fn effect_icons(data: &Data) -> Result<String, String> {
-    const SHOWN: [usize; 12] = [64, 65, 66, 67, 68, 69, 76, 104, 107, 108, 109, 111];
     let table = |resolver: &Resolver, name: &str| resolver.two_da(name).ok_or(format!("no {name}.2da"));
     let (lent, plain, tsl) = (
         table(&data.lent, "effecticon")?,
@@ -167,8 +166,7 @@ fn effect_icons(data: &Data) -> Result<String, String> {
         table(&data.tsl, "effecticon")?,
     );
     let kept = lent.cells[..plain.cells.len()] == plain.cells[..];
-    let wrong: Vec<usize> = SHOWN
-        .into_iter()
+    let wrong: Vec<usize> = (plain.cells.len()..tsl.cells.len())
         .filter(|&row| {
             let icon = lent.resref(row, "iconresref");
             let served = |resolver: &Resolver| {
@@ -202,7 +200,10 @@ fn effect_icons(data: &Data) -> Result<String, String> {
 /// The rulebook's paragraphs a row's description goes on with (its
 /// `applies`), the same in both games since they follow the row's label:
 /// none of Affect Mind's and Dominate Mind's reaches Mind Trick or Force
-/// Confusion, and each Force Scream row tells of the ear covering.
+/// Confusion, and each Force Scream row tells of the ear covering (its
+/// paragraph `force.crowd.ears_ms` gives both the time and the immunity
+/// after it; the immunity's own rule no longer applies to the rows since
+/// the in-game descriptions were shortened, PR 688).
 fn rule_notes(data: &Data) -> Result<String, String> {
     let Some(spells) = data.tsl.two_da("spells") else {
         return Err("no spells.2da".into());
@@ -227,10 +228,9 @@ fn rule_notes(data: &Data) -> Result<String, String> {
         sim::combat::spells::FORCE_POWER_IMPROVED_FORCE_SCREAM,
         sim::combat::spells::FORCE_POWER_MASTER_FORCE_SCREAM,
     ];
-    let ears = ["force.crowd.ears_ms", "force.crowd.ears_immune_ms"];
     let deaf: Vec<u16> = screams
         .into_iter()
-        .filter(|&row| !ears.iter().all(|ear| paths(&label(row)).contains(ear)))
+        .filter(|&row| !paths(&label(row)).contains(&"force.crowd.ears_ms"))
         .collect();
     check(
         wrong.is_empty() && deaf.is_empty(),
@@ -336,6 +336,7 @@ pub(crate) fn lent_with_mods_row(data: &Data, table: &str, label: &[u8]) -> Resu
         name: "override".into(),
         rank: Rank::Directory,
         resources: [((table.to_string(), ResType::TWO_DA), location)].into(),
+        hidden: Default::default(),
     }));
     let lent = resolver.lend(&data.tsl);
     let after = resolver.two_da(table).map(|parsed| parsed.cells.len());

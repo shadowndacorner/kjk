@@ -17,7 +17,7 @@
 use fmt_odyssey::gui::Control;
 
 use crate::intent::{GameAction, Intent};
-use crate::paint::{ControlState, ListView, Row};
+use crate::paint::{ControlState, ListView, Look, Row};
 use crate::screen::{Screen, ScreenId};
 use crate::screens::filter::{self, Filter};
 use crate::screens::pages::description;
@@ -69,6 +69,7 @@ pub struct Workbench {
     group: u8,
     filter: Filter,
     chosen: Option<usize>,
+    anew: bool,
 }
 
 impl Workbench {
@@ -81,6 +82,7 @@ impl Workbench {
             group: if lab { 0 } else { 4 },
             filter: Filter::new(filter::BREAKDOWN),
             chosen: None,
+            anew: false,
         }
     }
 
@@ -133,7 +135,10 @@ impl Workbench {
             .map(|recipe| Row {
                 text: recipe.entry.name.clone(),
                 icon: recipe.entry.icon.clone(),
-                dimmed: !recipe.open,
+                look: Look {
+                    dimmed: !recipe.open,
+                    ..Look::default()
+                },
                 ..Row::default()
             })
             .collect();
@@ -163,6 +168,10 @@ impl Workbench {
             return ControlState {
                 hidden: self.breaking,
                 selected: self.group == group,
+                look: Look {
+                    tab: true,
+                    ..Look::default()
+                },
                 ..ControlState::default()
             };
         }
@@ -258,6 +267,7 @@ impl Screen for Workbench {
             "BTN_Examine" => {
                 self.breaking = !self.breaking;
                 self.chosen = None;
+                self.anew = true;
                 return;
             }
             _ => {}
@@ -265,8 +275,10 @@ impl Screen for Workbench {
         if let Some(group) = self.group_of(tag) {
             self.group = group;
             self.chosen = None;
+            self.anew = true;
         } else if !self.lab && self.filter.press(tag) {
             self.chosen = None;
+            self.anew = true;
         } else if tag == "BTN_Accept"
             && let Some(action) = vm.workbench.as_ref().and_then(|bench| self.action(bench))
         {
@@ -274,12 +286,15 @@ impl Screen for Workbench {
         }
     }
 
-    fn row(&mut self, list: &str, index: usize, vm: &ViewModel, _: &mut Vec<Intent>) {
-        self.pointed(list, index, vm);
+    fn lists_anew(&mut self) -> bool {
+        std::mem::take(&mut self.anew)
     }
 
-    /// The row the pointer or the cursor comes to is chosen, as in KOTOR 2.
-    fn pointed(&mut self, list: &str, index: usize, _: &ViewModel) {
+    fn row(&mut self, list: &str, index: usize, vm: &ViewModel, _: &mut Vec<Intent>) {
+        self.select(list, index, vm);
+    }
+
+    fn select(&mut self, list: &str, index: usize, _: &ViewModel) {
         if matches!(list, RECIPES | CARRIED) {
             self.chosen = Some(index);
         }
@@ -296,4 +311,22 @@ impl Screen for Workbench {
     fn first_focus(&self) -> Option<&str> {
         Some(if self.breaking { CARRIED } else { RECIPES })
     }
+}
+
+/// The workbench a script opens and what it can make.
+pub fn stand_in(
+    source: &mut dyn crate::catalogue::Source,
+    vm: &mut crate::vm::ViewModel,
+) -> Result<(), String> {
+    vm.workbench = Some(source.workbench(false));
+    Ok(())
+}
+
+/// The lab station and what it can make.
+pub fn lab_stand_in(
+    source: &mut dyn crate::catalogue::Source,
+    vm: &mut crate::vm::ViewModel,
+) -> Result<(), String> {
+    vm.workbench = Some(source.workbench(true));
+    Ok(())
 }

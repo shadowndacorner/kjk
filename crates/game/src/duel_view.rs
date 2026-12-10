@@ -32,13 +32,12 @@ use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
 use crate::ui_view::Ui;
 
 /// The Stamina bar's colours, from few points to many (`hud::GAUGE_BANDS`
-/// between them). All four are shades of green. The brightest is the HUD's
-/// confirm green, and each lower band is darker.
+/// between them). All four are shades of gray, brighter with more Stamina.
 const POINTS: [[f32; 3]; 4] = [
-    [0.08, 0.32, 0.04],
-    [0.14, 0.50, 0.06],
-    [0.20, 0.70, 0.08],
-    [0.28, 0.92, 0.11],
+    [0.32, 0.32, 0.32],
+    [0.50, 0.50, 0.50],
+    [0.68, 0.68, 0.68],
+    [0.86, 0.86, 0.86],
 ];
 /// What is left of a bar flashing off.
 const FLASH_OFF: f32 = 0.3;
@@ -54,7 +53,7 @@ fn lit(now_ms: f64, period_ms: u32) -> bool {
     (now_ms / f64::from(period_ms)).fract() < 0.5
 }
 
-fn bar(share: f32, [r, g, b]: [f32; 3], on: bool) -> Bar {
+pub(crate) fn bar(share: f32, [r, g, b]: [f32; 3], on: bool) -> Bar {
     Bar {
         share,
         color: [r, g, b, if on { 1.0 } else { FLASH_OFF }],
@@ -89,12 +88,34 @@ pub(crate) fn bars(fighter: &Fighter, level: u8, now_ms: f64) -> DuelBars {
 
 /// Whether `entity` holds a blade that a block can be held with: a
 /// lightsaber, or a melee blade such as a sword, a vibroblade or a staff.
-/// Only such a character can block. Every character has Stamina.
+/// Only such a character can block.
 pub(crate) fn blade_user(entity: &sim::EntityState, objects: &Instances) -> bool {
     matches!(
         crate::cast::weapon(entity, objects).delivery,
         Delivery::Saber(_) | Delivery::Melee
     )
+}
+
+/// Whether an enemy `entity` spends Stamina in combat and so shows an
+/// overhead Stamina bar: blade wielders (`blade_user`: lightsabers, swords,
+/// vibroblades, staffs) block, swing and kick with Stamina, and bare-handed
+/// humanoids (unarmed, not a beast with its own `Strike`) spend Stamina on
+/// grabs. Gunners, stun-baton wielders and beasts do not spend Stamina.
+pub(crate) fn uses_stamina(entity: &sim::EntityState, objects: &Instances) -> bool {
+    uses_stamina_for(
+        crate::cast::weapon(entity, objects).delivery,
+        objects
+            .of_entity(entity)
+            .is_some_and(|object| object.strike.is_some()),
+    )
+}
+
+fn uses_stamina_for(delivery: Delivery, beast: bool) -> bool {
+    match delivery {
+        Delivery::Saber(_) | Delivery::Melee => true,
+        Delivery::Unarmed => !beast,
+        Delivery::Baton | Delivery::Blaster(_) => false,
+    }
 }
 
 pub struct DuelViewPlugin;
@@ -180,7 +201,7 @@ fn facts(presented: Res<PresentedSnapshot>, mut facts: ResMut<console::DumpFacts
 /// (`floaty::BARS_OVER` is a few pixels more).
 const OVER_M: f32 = 0.05;
 /// The health bar's red.
-const HEALTH: [f32; 3] = [0.86, 0.16, 0.12];
+pub(crate) const HEALTH: [f32; 3] = [0.86, 0.16, 0.12];
 
 /// What the bars' decision knows of the fight, as plain data.
 struct Fight {
@@ -192,14 +213,27 @@ struct Fight {
     aimed: Option<SimId>,
     /// Whom the player fights, while the player is in combat.
     fought: Option<SimId>,
+    /// Whether the player sees invisible creatures.
+    sees_invisible: bool,
 }
 
 impl Fight {
+    #[cfg(feature = "probes")]
     fn new(
         (now_ms, me, bodies): (u64, Option<SimId>, &[Body]),
         party: Vec<SimId>,
         aimed: Option<SimId>,
         me_fighter: Option<&Fighter>,
+    ) -> Fight {
+        Self::with_sight((now_ms, me, bodies), party, aimed, me_fighter, false)
+    }
+
+    fn with_sight(
+        (now_ms, me, bodies): (u64, Option<SimId>, &[Body]),
+        party: Vec<SimId>,
+        aimed: Option<SimId>,
+        me_fighter: Option<&Fighter>,
+        true_seeing_gear: bool,
     ) -> Fight {
         Fight {
             now_ms,
@@ -210,6 +244,8 @@ impl Fight {
             fought: me_fighter
                 .filter(|fighter| fighter.in_combat(now_ms))
                 .and_then(|fighter| fighter.target),
+            sees_invisible: true_seeing_gear
+                || me_fighter.is_some_and(|fighter| fighter.effects.sees_invisible(now_ms)),
         }
     }
 
@@ -223,7 +259,13 @@ impl Fight {
         aimed: Option<u32>,
     ) -> Fight {
         let (bodies, _) = crate::battle_music::bodies_and_blows(snapshot, objects);
-        Fight::new(
+        let me_entity = me.and_then(|me| snapshot.entities.iter().find(|entity| entity.id == me));
+        let true_seeing_gear = me_entity.is_some_and(|entity| {
+            crate::cast::sheet(entity, objects)
+                .gear
+                .has(sim::combat::gear::traits::TRUE_SEEING)
+        });
+        Fight::with_sight(
             (snapshot.time_ms, me, &bodies),
             snapshot
                 .entities
@@ -232,15 +274,19 @@ impl Fight {
                 .map(|entity| entity.id)
                 .collect(),
             aimed.and_then(|number| Some(sim::target::entity(snapshot, number)?.id)),
-            me.and_then(|me| snapshot.entities.iter().find(|entity| entity.id == me))
-                .and_then(|entity| entity.fighter.as_ref()),
+            me_entity.and_then(|entity| entity.fighter.as_ref()),
+            true_seeing_gear,
         )
     }
 
     /// Whether bars show over `id`: a living enemy, hostile to the player by
     /// `hostile`, that the player has targeted or fights, or that is in
     /// combat with one of the party. Never a companion, a neutral or a
-    /// civilian, nor one whose fight is over.
+    /// civilian, nor one whose fight is over. Never an enemy the player
+    /// cannot see either. That is one hidden by `EnableRendering(FALSE)` or
+    /// `WillNotRender`, or an invisible one when the player does not see
+    /// invisible creatures. An enemy in stealth mode keeps its bars, because
+    /// the player sees its shimmer and can aim at it.
     fn shows_bars(
         &self,
         id: SimId,
@@ -259,7 +305,10 @@ impl Fight {
                 && fighter
                     .target
                     .is_some_and(|target| self.party.contains(&target)));
+        let unseen =
+            fighter.hidden || (fighter.effects.invisible(self.now_ms).0 && !self.sees_invisible);
         fighter.hp > 0
+            && !unseen
             && foe.id != player.id
             && !foe.party
             && foe.alive
@@ -342,7 +391,7 @@ fn overhead(
     let snapshot = presented.0.current();
     let rules = snapshot.saber_rules;
     let (true, Some(swap), Ok(camera)) = (
-        options.bars && rules.duel(),
+        options.bars && rules.block_points(),
         swap.as_ref(),
         cameras.single(),
     ) else {
@@ -388,13 +437,15 @@ fn overhead(
             at.y = follow(followed.get(&entity.id).copied(), at.y, time.delta_secs());
             followed.insert(entity.id, at.y);
             let over = on_screen(at, camera)?;
-            let health = fighter.hp as f32 / (f32::from(sheet.max_hp).max(1.0) * 100.0);
+            let most = sim::combat::effects::sheet_now(sheet, fighter, snapshot.time_ms).max_hp;
+            let health = fighter.hp as f32 / (f32::from(most).max(1.0) * 100.0);
             Some((
                 entity.id,
                 OverheadView {
                     over,
                     alpha,
-                    bars: bars(fighter, sheet.level, now_ms),
+                    bars: uses_stamina(entity, &objects)
+                        .then(|| bars(fighter, sheet.level, now_ms)),
                     health: bar(health.clamp(0.0, 1.0), HEALTH, true),
                 },
             ))
@@ -429,15 +480,23 @@ fn warning(
     let snapshot = presented.0.current();
     let seat = seat.map_or(sim::Seat(0), |seat| seat.0);
     let me = crate::cast::me(snapshot, seat);
-    let shown = options.warning && snapshot.saber_rules.duel() && snapshot.talk_for(seat).is_none();
+    let shown =
+        options.warning && snapshot.saber_rules.block_points() && snapshot.talk_for(seat).is_none();
+    let sees_invisible = me
+        .and_then(|me| snapshot.get(me))
+        .and_then(|entity| entity.fighter.as_ref())
+        .is_some_and(|fighter| fighter.effects.sees_invisible(snapshot.time_ms));
     let swinging: Vec<SimId> = snapshot
         .entities
         .iter()
         .filter(|entity| shown && Some(entity.id) != me)
         .filter(|entity| {
-            entity
-                .fighter
-                .is_some_and(|fighter| fighter.saber.duel.warn && !fighter.covert.stealth)
+            entity.fighter.is_some_and(|fighter| {
+                fighter.saber.duel.warn
+                    && !fighter.hidden
+                    && !fighter.covert.stealth
+                    && (!fighter.effects.invisible(snapshot.time_ms).0 || sees_invisible)
+            })
         })
         .map(|entity| entity.id)
         .collect();
@@ -646,6 +705,52 @@ pub fn probes() -> sim::probe::Checks {
             calm.shows_bars(SimId(7), &fighter(Some(2), true), &hostile),
             true,
         ));
+        let mut hidden_foe = fighter(Some(2), true);
+        hidden_foe.hidden = true;
+        rows.push((
+            "a hidden enemy hitting a companion",
+            calm.shows_bars(SimId(4), &hidden_foe, &hostile),
+            false,
+        ));
+        let mut stealthed_foe = fighter(Some(2), true);
+        stealthed_foe.covert.stealth = true;
+        rows.push((
+            "a stealthed enemy hitting a companion",
+            calm.shows_bars(SimId(4), &stealthed_foe, &hostile),
+            true,
+        ));
+        let mut invis_foe = fighter(Some(2), true);
+        invis_foe.effects.add(
+            sim::combat::effects::Lasting {
+                id: 1,
+                modifies: sim::combat::effects::Modifies::Invisibility,
+                amount: sim::combat::effects::INVISIBLE_NORMAL,
+                of: 0,
+                spell: 0,
+                by: 4,
+                at: 0,
+                until: now + 5_000,
+                third: 0,
+            },
+            now,
+        );
+        rows.push((
+            "an invisible enemy hitting a companion",
+            calm.shows_bars(SimId(4), &invis_foe, &hostile),
+            false,
+        ));
+        let ts_fight = Fight::with_sight(
+            (now, Some(SimId(1)), &bodies),
+            vec![SimId(1), SimId(2)],
+            None,
+            Some(&idle),
+            true,
+        );
+        rows.push((
+            "an invisible enemy seen with True Seeing",
+            ts_fight.shows_bars(SimId(4), &invis_foe, &hostile),
+            true,
+        ));
         rows
     };
     let wrong_who: Vec<&str> = rows
@@ -732,16 +837,36 @@ pub fn probes() -> sim::probe::Checks {
             ),
         ),
         (
-            "stamina_bar_is_green",
+            "stamina_bar_is_gray",
             check(
-                bands.iter().all(|[r, g, b]| g > r && g > b)
-                    && bands.windows(2).all(|pair| pair[0][1] > pair[1][1]),
+                bands.iter().all(|[r, g, b]| r == g && g == b)
+                    && bands.windows(2).all(|pair| pair[0][0] > pair[1][0]),
                 format!(
-                    "the bands from 100 Stamina down to 10 are {bands:?}, each greenest, and \
-                     brighter green with more Stamina"
+                    "the bands from 100 Stamina down to 10 are {bands:?}, each neutral gray, and \
+                     brighter with more Stamina"
                 ),
             ),
         ),
+        ("enemy_stamina_bar_only_when_used", {
+            use sim::combat::sheet::{Blaster, SaberShape};
+            let cases = [
+                ("saber", Delivery::Saber(SaberShape::Single), false, true),
+                ("melee blade", Delivery::Melee, false, true),
+                ("humanoid fists", Delivery::Unarmed, false, true),
+                ("beast", Delivery::Unarmed, true, false),
+                ("stun baton", Delivery::Baton, false, false),
+                ("blaster", Delivery::Blaster(Blaster::Rifle), false, false),
+            ];
+            let bad: Vec<&str> = cases
+                .iter()
+                .filter(|(_, delivery, beast, want)| uses_stamina_for(*delivery, *beast) != *want)
+                .map(|(name, ..)| *name)
+                .collect();
+            check(
+                bad.is_empty(),
+                format!("enemy stamina bar visibility wrong for {bad:?}"),
+            )
+        }),
         (
             "bar_share_by_cap",
             check(
@@ -796,6 +921,7 @@ fn real_fight() -> Result<String, String> {
         yaw: entry.yaw,
         pit: -3.0,
         respawn_ms: 500,
+        terminal: None,
     };
     let mut foe = ObjectData::creature(FOE, FOE, [0.0; 3], Sheet::dev_soldier());
     if let Some(sheet) = foe.sheet.as_mut() {

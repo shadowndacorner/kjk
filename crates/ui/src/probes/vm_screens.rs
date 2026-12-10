@@ -455,6 +455,71 @@ fn upgrade_tells(assets: &mut Fake) -> Check {
     )
 }
 
+/// A lightsaber's crystal slot holds a Krayt dragon pearl, and the party
+/// carries an Opila crystal.
+/// - Once the Opila crystal is chosen for the slot, the slot's list offers
+///   the pearl again, below the Opila crystal.
+/// - Choosing the pearl puts the saber back as it was, so Assemble is greyed.
+/// - The same holds after the pearl is taken out with the empty row.
+fn upgrade_back(assets: &mut Fake) -> Check {
+    let part = |name: &str, row| UpgradePart {
+        entry: named(name, "", None),
+        row: Some(row),
+        ..UpgradePart::default()
+    };
+    let vm = ViewModel {
+        upgrades: vec![UpgradeItem {
+            id: 7,
+            item: named("Lightsaber", "", None),
+            kind: UpgradeKind::Lightsaber,
+            slots: vec![UpgradeSlot {
+                fitted: Some((Some(3), part("Krayt Dragon Pearl", 3))),
+                choices: vec![UpgradeChoice {
+                    id: 41,
+                    part: part("Opila", 4),
+                    fits: true,
+                }],
+                ..UpgradeSlot::default()
+            }],
+            ..UpgradeItem::default()
+        }],
+        ..ViewModel::default()
+    };
+    let mut bench = opened("upgrade:7", assets, &vm);
+    let slot = "BTN_UPGRADE31_LS";
+    // From the slot's list, `row` chosen, then the list shown again.
+    let mut again = |row| {
+        pick(&mut bench, assets, &vm, (slot, row));
+        presses(&mut bench, assets, &vm, &[slot]);
+        let rows = listed(&bench, &vm, "LB_ITEMS");
+        presses(&mut bench, assets, &vm, &["BTN_BACK"]);
+        rows
+    };
+    let swapped = again(2);
+    let put_back = again(2);
+    let taken_out = again(0);
+    pick(&mut bench, assets, &vm, (slot, 1));
+    let unchanged = disabled(&bench, &vm, "BTN_ASSEMBLE");
+    check(
+        "upgrade_back",
+        expect(
+            &format!(
+                "swapped {swapped:?}; put back {put_back:?}; taken out {taken_out:?}; Assemble \
+                 greyed at the end {unchanged}"
+            ),
+            swapped == ["", "Opila", "Krayt Dragon Pearl"]
+                && put_back == ["", "Krayt Dragon Pearl", "Opila"]
+                && taken_out == ["", "Krayt Dragon Pearl", "Opila"]
+                && unchanged,
+        )
+        .map(|()| {
+            "a slot's list offers again the upgrade the slot held when the bench opened, and \
+             choosing it puts the item back as it was"
+                .into()
+        }),
+    )
+}
+
 /// An upgrade slot chosen and its list's row `row` (by the cursor, from
 /// the list's top): what was raised.
 fn pick(
@@ -641,7 +706,7 @@ pub(super) fn all() -> Vec<Check> {
         .state_of("LB_ITEMS", &vm)
         .and_then(|state| state.list)
         .map_or(Vec::new(), |list| {
-            list.rows.iter().map(|row| row.dimmed).collect()
+            list.rows.iter().map(|row| row.look.dimmed).collect()
         });
     presses(&mut bench, &mut assets, &vm, &["BTN_BACK"]);
     pick(&mut bench, &mut assets, &vm, ("BTN_UPGRADE33_LS", 2));
@@ -789,6 +854,7 @@ pub(super) fn all() -> Vec<Check> {
     vec![
         benches(&mut assets),
         upgrade_tells(&mut assets),
+        upgrade_back(&mut assets),
         unbraced,
         check("script_screens", {
             expect(
@@ -825,7 +891,7 @@ pub(super) fn all() -> Vec<Check> {
                 &format!("Show Sell List shows the party's, to sell: {selling:?}"),
                 // KOTOR 2's "Selling Items", "Sell Item", "Show Buy List"
                 // and "Item Value".
-                selling == (true, [32130, 125553, 41937, 41945].map(Some), true),
+                selling == (true, [32130, 125553, 41937, 41945].map(Some), false),
             )
         })
         .and_then(|()| {
@@ -960,5 +1026,76 @@ pub(super) fn all() -> Vec<Check> {
         })
         .map(|()| "journal, store and its filters, upgrades, message box, level-up".into())
         }),
+        weapon_damage_types(),
     ]
+}
+
+/// Checks `assets::format_weapon_damage` across physical, energy, ion, sonic,
+/// K1/TSL disruptor, multi-flag, custom mod bit, and fallback cases.
+fn weapon_damage_types() -> Check {
+    let tlk = |unstoppable: bool, id: u32| -> Option<Vec<u8>> {
+        let word = match id {
+            31385 => "Damage",
+            38552 => "Physical",
+            38553 => "Universal",
+            38554 => {
+                if unstoppable {
+                    "Unstoppable"
+                } else {
+                    "Acid"
+                }
+            }
+            38555 => "Cold",
+            38556 => "Light Side",
+            38557 => "Electrical",
+            38558 => "Fire",
+            38559 => "Dark Side",
+            38560 => "Sonic",
+            38561 => "Ion",
+            38562 => "Energy",
+            _ => return None,
+        };
+        Some(word.as_bytes().to_vec())
+    };
+    let fmt = |flags, dice, sides, unstoppable| {
+        String::from_utf8_lossy(&crate::assets::format_weapon_damage(
+            flags,
+            dice,
+            sides,
+            |id| tlk(unstoppable, id),
+            |bit| (bit == 13).then(|| b"Custom".to_vec()),
+        ))
+        .into_owned()
+    };
+    let cases = [
+        (fmt(4096, 2, 8, false), "Damage: Energy, 2-16"),
+        (fmt(4096, 1, 10, false), "Damage: Energy, 1-10"),
+        (fmt(2048, 1, 4, false), "Damage: Ion, 1-4"),
+        (fmt(1024, 1, 4, false), "Damage: Sonic, 1-4"),
+        (fmt(1, 1, 6, false), "Damage: Physical, 1-6"),
+        (fmt(2, 1, 10, false), "Damage: Physical, 1-10"),
+        (fmt(4, 1, 12, false), "Damage: Physical, 1-12"),
+        (fmt(7, 1, 4, false), "Damage: Physical, 1-4"),
+        (fmt(16, 1, 6, true), "Damage: Unstoppable, 1-6"),
+        (fmt(7 | 4096, 1, 8, false), "Damage: Physical, Energy, 1-8"),
+        (fmt(1 << 13, 1, 6, false), "Damage: Custom, 1-6"),
+        (fmt(0, 1, 6, false), "Damage: 1-6"),
+        (
+            String::from_utf8_lossy(&crate::assets::format_weapon_damage(
+                4096,
+                2,
+                8,
+                |_| None,
+                |_| None,
+            ))
+            .into_owned(),
+            "Damage: 2-16",
+        ),
+    ];
+    let ok = cases.iter().all(|(got, want)| got == want);
+    check(
+        "weapon_damage_types",
+        expect(&format!("weapon damage cases: {cases:?}"), ok)
+            .map(|()| "base damage types formatted before weapon damage range".into()),
+    )
 }

@@ -146,9 +146,9 @@ pub(crate) enum Progress {
 struct Flow {
     job: Option<Mutex<Receiver<Progress>>>,
     launch: bool,
-    /// The session being prepared restores a save's story
-    /// (`sim_host::FromStory` once it is in).
-    restoring: bool,
+    /// The session being prepared loads a save or restores a save's story
+    /// (`sim_host::FromSave` once it is in).
+    from_save: bool,
     /// A save's story offered (`story_restore`), its question the
     /// session's error until the box closes.
     asking: bool,
@@ -224,19 +224,61 @@ impl Plugin for SessionFlowPlugin {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         if let Some(Launch { receiver, module }) = launch {
-            app.insert_resource(Flow {
-                job: Some(Mutex::new(receiver)),
-                launch: true,
-                ..Flow::default()
-            })
+            app.insert_resource(crate::warmup::WarmupModule(module.clone()))
+                .insert_resource(Flow {
+                    job: Some(Mutex::new(receiver)),
+                    launch: true,
+                    ..Flow::default()
+                })
             .insert_resource(console::Hold(true))
             .add_systems(Startup, move |mut ui: ResMut<Ui>| {
                 show_loading(&mut ui, module.as_ref().map(|module| format!("load_{module}")));
             })
             // After the screen's camera is made, which it draws into.
             .add_systems(PostStartup, crate::warmup::prewarm);
+        } else {
+            // Desktop launch into splash / main menu: wait until the main menu
+            // has shown (so we never delay `hold_menu`), then silently prewarm
+            // the last-played (or new-game) module's pipelines in the
+            // background while the player is in the menu.
+            app.insert_resource(crate::warmup::WarmupModule(menu_prewarm_module()))
+                .insert_resource(MenuPrewarmPending)
+                .add_systems(
+                    Update,
+                    (crate::warmup::prewarm, |mut commands: Commands| {
+                        commands.remove_resource::<MenuPrewarmPending>();
+                    })
+                        .chain()
+                        .run_if(resource_exists::<MenuPrewarmPending>)
+                        .run_if(|headless: Res<crate::scene::Headless>| !headless.0)
+                        .run_if(|scenes: Option<Res<crate::gui_scene::GuiScenes>>| {
+                            scenes.is_some_and(|scenes| scenes.menu_shown())
+                        })
+                        .run_if(
+                            |flow: Res<Flow>, warmup: Option<Res<crate::warmup::Warmup>>| {
+                                flow.job.is_none() && warmup.is_none()
+                            },
+                        ),
+                );
         }
     }
+}
+
+/// Marker cleared once desktop main-menu background pipeline prewarming has started.
+#[derive(Resource)]
+struct MenuPrewarmPending;
+
+/// Module whose remembered pipeline pairs should be prewarmed during the
+/// desktop splash / main menu: the last played module if recorded, else the
+/// default new-game module.
+fn menu_prewarm_module() -> Option<String> {
+    if let Some(root) = crate::save_view::folder()
+        && let Ok(Some(played)) = saves::read_played(&root)
+        && !played.module.is_empty()
+    {
+        return Some(played.module);
+    }
+    Some(new_game(None).to_string())
 }
 
 /// The loading screen alone, with `image`.
@@ -251,7 +293,7 @@ fn show_loading(ui: &mut Ui, image: Option<String>) {
 }
 
 /// `kjk play`'s options on `stage`, the new game's module, alone.
-fn solo_options(stage: &'static str) -> Result<play::Options<'static>, String> {
+fn solo_options(stage: &str) -> Result<play::Options<'_>, String> {
     Ok(play::Options {
         aim: None,
         stage,
@@ -282,6 +324,7 @@ fn solo_options(stage: &'static str) -> Result<play::Options<'static>, String> {
         inexact: None,
         story: None,
         made: None,
+        profile: None,
     })
 }
 
@@ -343,13 +386,17 @@ fn prepare(intent: SessionIntent, player: bool) -> Receiver<Progress> {
                 let inexact = |why: &str| offer(&id, why);
                 read(save).inspect_err(|why| inexact(why)).and_then(|save| {
                     let stage = new_game(campaign);
-                    if save.is_none() {
+                    let globals = if save.is_none() {
                         status(format!("Loading {stage}"));
-                    }
+                        crate::menu_figure::new_game_globals(campaign)
+                    } else {
+                        Vec::new()
+                    };
                     let options = play::Options {
                         save: save.as_ref(),
                         inexact: Some(&inexact),
                         made: character.as_ref().map(crate::persona::Made::Desc),
+                        globals: &globals,
                         ..solo_options(stage)?
                     };
                     play::load(&discovery, &options)
@@ -407,6 +454,7 @@ fn prepare(intent: SessionIntent, player: bool) -> Receiver<Progress> {
                             trace: None,
                             remember: player,
                             status: &status,
+                            profile: None,
                         },
                     )
                 })
@@ -416,6 +464,16 @@ fn prepare(intent: SessionIntent, player: bool) -> Receiver<Progress> {
                 solo_options(crate::arena::SANDBOX).and_then(|options| {
                     let options = play::Options {
                         sheet: crate::arena::sheet(),
+                        ..options
+                    };
+                    play::load(&discovery, &options)
+                })
+            }
+            SessionIntent::Warp { module, arrival } => {
+                status(format!("Loading {module}"));
+                solo_options(&module).and_then(|options| {
+                    let options = play::Options {
+                        arrive: arrival.as_deref(),
                         ..options
                     };
                     play::load(&discovery, &options)
@@ -445,6 +503,11 @@ pub(crate) fn host_from_lobby(
             let _ = sender.send(Progress::Status(text));
         };
         status(ui::strings::LOBBY_LOADING_HOST.to_string());
+        let globals = if save.is_none() {
+            crate::menu_figure::new_game_globals(Some(game))
+        } else {
+            Vec::new()
+        };
         let result = crate::netem_conditions(None).and_then(|conditions| {
             crate::host_session(
                 &discovery,
@@ -463,12 +526,16 @@ pub(crate) fn host_from_lobby(
                     aim: None,
                     sim_blades: false,
                     save: save.as_ref(),
-                    party: crate::ByHandParty::default(),
+                    party: crate::ByHandParty {
+                        globals: &globals,
+                        ..crate::ByHandParty::default()
+                    },
                     password: None,
                     made: character.as_ref(),
                     steam: true,
                     status: &status,
                     lobby: Some(net),
+                    profile: None,
                 },
             )
         });
@@ -520,7 +587,10 @@ fn start(
         Option<Res<crate::sim_host::OwnSeat>>,
         Option<Res<crate::sim_host::WorldHere>>,
     ),
-    mut reload: ResMut<crate::sim_host::ReloadRequest>,
+    (mut reload, mut warp_mark): (
+        ResMut<crate::sim_host::ReloadRequest>,
+        Option<ResMut<crate::console_view::WarpMark>>,
+    ),
 ) {
     // The story's question goes with its box: Cancel or Back leaves no
     // stale error behind.
@@ -539,14 +609,22 @@ fn start(
             // During play a save is loaded in place, as the reload after
             // the party fell is (`sim_host::ReloadRequest`): its module
             // planned behind the loading screen, the world made from the
-            // save at the commit; the program and its window go on. Alone
-            // only (a host's guests would be dropped: it loads from the
-            // main menu). The screens' Load, quick load and the console's
-            // `ui load` all come here.
+            // save at the commit; the program and its window go on. A host
+            // loads for everyone, as that reload does: the server keeps
+            // its guests and their seats. A host loads only its own saves,
+            // never a copy of another host's game. The screens' Load,
+            // quick load and the console's `ui load` all come here.
             Intent::Session(SessionIntent::Solo { save: Some(id), .. }) if playing.is_some() => {
+                let copy = || {
+                    ui.vm
+                        .saves
+                        .iter()
+                        .any(|save| save.id == id && save.from.is_some())
+                };
                 let refused = match here.as_deref() {
                     Some(here) if here.alone => None,
-                    Some(_) => Some("A hosted game loads from the main menu."),
+                    Some(_) if copy() => Some("A hosted game loads only the host's own saves."),
+                    Some(_) => None,
                     None => Some("Only the host loads a save."),
                 };
                 if let Some(why) = refused {
@@ -571,7 +649,17 @@ fn start(
             }
             Intent::Session(session) if flow.job.is_none() => {
                 info!(target: "session", ?session, "starting");
-                flow.restoring = matches!(session, SessionIntent::Restore { .. });
+                if !matches!(session, SessionIntent::Warp { .. })
+                    && let Some(mark) = warp_mark.as_mut()
+                {
+                    mark.0 = false;
+                }
+                flow.from_save = matches!(
+                    session,
+                    SessionIntent::Restore { .. }
+                        | SessionIntent::Solo { save: Some(_), .. }
+                        | SessionIntent::Host { save: Some(_), .. }
+                );
                 // A guest keeps what the host gives: nothing made here.
                 made.0 = match &session {
                     SessionIntent::Solo { character, .. }
@@ -586,6 +674,7 @@ fn start(
                     SessionIntent::Sandbox => {
                         Some(format!("load_{}", crate::arena::SANDBOX_MODULE))
                     }
+                    SessionIntent::Warp { module, .. } => Some(format!("load_{module}")),
                     SessionIntent::Solo { save, campaign, .. }
                     | SessionIntent::Host { save, campaign, .. } => {
                         let module = save.as_ref().and_then(|id| {
@@ -661,13 +750,13 @@ fn finish(world: &mut World) {
         return;
     };
     let launch = std::mem::take(&mut world.resource_mut::<Flow>().launch);
-    let restoring = std::mem::take(&mut world.resource_mut::<Flow>().restoring);
+    let from_save = std::mem::take(&mut world.resource_mut::<Flow>().from_save);
     world.resource_mut::<Flow>().job = None;
     match result.and_then(|loaded| install(world, loaded)) {
         Ok(()) => {
             world.resource_mut::<console::Hold>().0 = false;
-            if restoring {
-                world.insert_resource(crate::sim_host::FromStory);
+            if from_save {
+                world.insert_resource(crate::sim_host::FromSave);
             }
         }
         Err(why) if launch => {
@@ -678,6 +767,9 @@ fn finish(world: &mut World) {
         }
         // The guest left the co-op lobby: the main menu, without a message.
         Err(why) if why.ends_with(crate::lobby_guest::LEFT) => {
+            if let Some(mut mark) = world.get_resource_mut::<crate::console_view::WarpMark>() {
+                mark.0 = false;
+            }
             info!(target: "session", "left the co-op lobby");
             let mut ui = world.resource_mut::<Ui>();
             let ui = &mut *ui;
@@ -686,6 +778,9 @@ fn finish(world: &mut World) {
             ui.stack.open("main_menu", &ui.vm);
         }
         Err(why) => {
+            if let Some(mut mark) = world.get_resource_mut::<crate::console_view::WarpMark>() {
+                mark.0 = false;
+            }
             warn!(target: "session", %why, "the session did not start");
             let mut ui = world.resource_mut::<Ui>();
             let ui = &mut *ui;

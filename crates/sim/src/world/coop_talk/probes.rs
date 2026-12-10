@@ -22,6 +22,8 @@ use fmt_odyssey::ncs::{Const, Ncs, Op, Pair, Ty};
 use script_ncs::vm::ObjectId;
 use std::collections::BTreeMap;
 
+mod shared;
+
 /// A probe's name and what it found.
 type Case = (&'static str, Result<String, String>);
 /// One part of the scenario; each starts and ends with no conversation.
@@ -72,8 +74,10 @@ const CONSOLE: u32 = 11;
 const CUTTER: u32 = 12;
 const LEVER: u32 = 13;
 const CAPTIVE: u32 = 14;
-/// The one no hurt listener interrupts (`Interruptable` 0).
+/// The one no hurt listener interrupts (`Interruptable` 0), and where a
+/// user stands to use it.
 const CAPTIVE_AT: [f32; 2] = [2.0, 3.0];
+const CAPTIVE_FROM: [f32; 2] = [1.0, 3.0];
 const BUDDY2_AT: [f32; 2] = [-3.0, 3.5];
 const AIDE_AT: [f32; 2] = [-1.0, 4.5];
 /// The console, and where a user stands to use it.
@@ -196,6 +200,7 @@ pub fn probes() -> Vec<Case> {
         Ok(ran) => ran,
         Err(why) => return vec![("coop_talk_scenario", Err(why))],
     };
+    cases.extend(shared::shared().unwrap_or_else(|why| vec![("shared_talk", Err(why))]));
     cases.extend(one_seat_as_before().unwrap_or_else(|why| vec![("one_seat_as_before", Err(why))]));
     cases.extend(one_seat_leading().unwrap_or_else(|why| vec![("one_seat_leading", Err(why))]));
     cases.extend(led_back_to_talk().unwrap_or_else(|why| vec![("led_back_to_talk", Err(why))]));
@@ -215,7 +220,13 @@ pub fn probes() -> Vec<Case> {
         trigger_call_gathers_there()
             .unwrap_or_else(|why| vec![("trigger_call_gathers_there", Err(why))]),
     );
+    cases.extend(
+        trigger_call_waits_for_host()
+            .unwrap_or_else(|why| vec![("trigger_call_waits_for_host", Err(why))]),
+    );
     cases.push(("click_pattern_kept", click_pattern_kept()));
+    cases.push(("unspoken_begins_nothing", unspoken_begins_nothing()));
+    cases.push(("ending_begins_nothing", ending_begins_nothing()));
     cases.push((
         "first_seat_away_in_talk_answers_once",
         first_seat_away_in_talk(),
@@ -342,6 +353,14 @@ impl Run {
         };
         let mut world =
             super::super::SimWorld::new(config, level).map_err(|error| error.to_string())?;
+        // The phases test the rules of co-op conversations one at a time:
+        // every seat's player has "Join nearby conversations" off, and the
+        // host "Show chosen replies" off. `shared` tests both, and turns
+        // them on (`Run::share`).
+        let mut state = world.script_state().clone();
+        state.talk.quiet = (0..seats).collect();
+        world.set_script_state(state);
+        world.set_show_replies(false);
         let last = world.snapshot();
         let mut run = Run {
             world,
@@ -483,9 +502,10 @@ impl Run {
         self.step_with(input);
     }
 
-    /// Steps until no line under way is still playing: its replies are
-    /// chosen as it ends (`Step::offer_replies`), and an answer counts from
-    /// then.
+    /// Steps until no line under way is still playing, and no reply taken
+    /// is still shown before it runs (`Conversation::chosen`): its replies
+    /// are chosen as it ends (`Step::offer_replies`), and an answer counts
+    /// from then.
     fn replies_up(&mut self) {
         for _ in 0..REPLIES_UP_STEPS {
             let playing = self
@@ -493,7 +513,7 @@ impl Run {
                 .talk
                 .conversations
                 .iter()
-                .any(|c| c.until_ms != u64::MAX && !c.on_hold());
+                .any(|c| c.until_ms != u64::MAX && !c.on_hold() || c.chosen.is_some());
             if !playing {
                 return;
             }
@@ -626,10 +646,10 @@ impl Run {
     }
 
     /// A script of the one whose dialogue hook begins its conversation
-    /// begins it: a party conversation, with the host's character as its
-    /// PC.
+    /// begins it, naming the first PC (`probe_scene`): a party
+    /// conversation, with the host's character as its PC.
     fn cutscene(&mut self) -> Result<(), String> {
-        self.run_script("probe_begin")
+        self.run_script("probe_scene")
     }
 
     /// The one whose dialogue hook begins its conversation runs `script`,
@@ -710,6 +730,7 @@ impl Run {
             dialog: dialog.into(),
             bark: false,
             cue: None,
+            after_talk: None,
         });
         self.world.set_script_state(state);
         self.step(&[]);
@@ -756,10 +777,11 @@ impl Run {
         let barker = object(&self.last, BARKER)?;
         let mut state = self.world.script_state().clone();
         let war = crate::module::cell(HOSTILE_1, PLAYER);
+        let rep = std::sync::Arc::make_mut(&mut state.reputation);
         if on {
-            state.reputation.insert(war, -50);
+            rep.insert(war, -50);
         } else {
-            state.reputation.remove(&war);
+            rep.remove(&war);
         }
         self.world.set_script_state(state);
         let now = self.now();
@@ -908,6 +930,8 @@ impl Run {
             snapshot: self.last.clone(),
             script: self.world.script_state().clone(),
             stances: self.world.stance_ids(),
+            power_labels: self.world.power_labels(),
+            feat_labels: self.world.feat_labels(),
         };
         let save = crate::Save::decode(&save.encode()).map_err(|why| why.to_string())?;
         Ok(Run {
@@ -1189,7 +1213,8 @@ fn program(ops: &[Op]) -> Ncs {
 /// - `probe_aborted` sets `ABORT_TOKEN` to 1;
 /// - `probe_console` queues `probe_talk` with the first PC
 ///   (`ActionStartConversation`), `probe_lever` begins it with whoever
-///   used it (`BeginConversation`);
+///   used it (`BeginConversation`), `probe_scene` begins `probe_talk`
+///   with the first PC (`BeginConversation` naming it);
 /// - `probe_global` sets a global (the story's);
 /// - `probe_busy` sets `BUSY_TOKEN` to `GetIsInConversation(GetFirstPC())`;
 /// - `probe_pause` pauses the PC speaker's conversation
@@ -1317,6 +1342,13 @@ int GetSkillRank(int nSkill, object oTarget=OBJECT_SELF);
     // `BeginConversation("probe_talk")`, as the games' dialogue hooks do.
     let begin = program(&[
         Op::Const(Const::Object(1)),
+        Op::Const(Const::String(b"probe_talk".to_vec())),
+        call(6, 2),
+    ]);
+    // `BeginConversation("probe_talk", GetFirstPC())`: a scene's script,
+    // run by no dialogue event, names the PC.
+    let scene = program(&[
+        call(9, 0),
         Op::Const(Const::String(b"probe_talk".to_vec())),
         call(6, 2),
     ]);
@@ -1540,8 +1572,15 @@ int GetSkillRank(int nSkill, object oTarget=OBJECT_SELF);
     // script, which runs before its replies are offered.
     let mut opened = talking(2, "probe_global");
     opened.entries[0].links[usize::from(AGAIN)].active.script = "probe_set".into();
+    // A computer's screen, as K1's and TSL's terminals are
+    // (`ConversationType` 1).
+    let screen = Dlg {
+        kind: fmt_odyssey::dlg::Kind::Computer,
+        ..talking(2, "")
+    };
     let dialogues: BTreeMap<String, Dlg> = [
         ("probe_talk", talk),
+        ("probe_screen", screen),
         ("probe_bark", talking(0, "")),
         ("probe_shop", talking(2, "probe_store")),
         ("probe_deal", talking(2, "probe_deal")),
@@ -1565,6 +1604,7 @@ int GetSkillRank(int nSkill, object oTarget=OBJECT_SELF);
             ("probe_who", who),
             ("probe_store", store),
             ("probe_begin", begin),
+            ("probe_scene", scene),
             ("probe_dark", dark),
             ("probe_deal", deal),
             ("probe_aborted", aborted),
@@ -2045,6 +2085,7 @@ fn store_for_running_conversation(run: &mut Run) -> Result<Vec<Case>, String> {
         dialog: "probe_shop".into(),
         bark: false,
         cue: None,
+        after_talk: None,
     });
     run.world.set_script_state(state);
     run.step(&[]);
@@ -4779,23 +4820,7 @@ fn use_while_paused() -> Result<Vec<Case>, String> {
 /// the trigger. Standing there again once it ends sets nothing off: the
 /// call was made once.
 fn trigger_call_gathers_there() -> Result<Vec<Case>, String> {
-    let mut run = Run::on_ground(SEATS, Some(Seat(1)), |data| {
-        let entry = data.entry.position;
-        let [x, y] = TALKER_AT;
-        let corner = |sx: f32, sy: f32| [sx * CALL_HALF_M, sy * CALL_HALF_M, 0.0];
-        data.placements.push(Placement::Own(ObjectData {
-            kind: ObjectKind::Trigger,
-            tag: "probe_call".into(),
-            geometry: vec![
-                corner(-1.0, -1.0),
-                corner(1.0, -1.0),
-                corner(1.0, 1.0),
-                corner(-1.0, 1.0),
-            ],
-            scripts: vec![("ScriptOnEnter".into(), "probe_call".into())],
-            ..ObjectData::unknown("", [entry[0] + x, entry[1] + y, entry[2]], 0.0)
-        }));
-    })?;
+    let mut run = Run::on_ground(SEATS, Some(Seat(1)), call_trigger)?;
     let (host, buddy, talker) = (run.body(0)?, run.body(1)?, object(&run.last, TALKER)?);
     let calls = |run: &Run| {
         run.world
@@ -4833,6 +4858,78 @@ fn trigger_call_gathers_there() -> Result<Vec<Case>, String> {
             ),
         ),
     ])
+}
+
+/// The square trigger round the one who talks that calls the host's
+/// character to it when a PC comes in (`probe_call`).
+fn call_trigger(data: &mut crate::module::ModuleData) {
+    let entry = data.entry.position;
+    let [x, y] = TALKER_AT;
+    let corner = |sx: f32, sy: f32| [sx * CALL_HALF_M, sy * CALL_HALF_M, 0.0];
+    data.placements.push(Placement::Own(ObjectData {
+        kind: ObjectKind::Trigger,
+        tag: "probe_call".into(),
+        geometry: vec![
+            corner(-1.0, -1.0),
+            corner(1.0, -1.0),
+            corner(1.0, 1.0),
+            corner(-1.0, 1.0),
+        ],
+        scripts: vec![("ScriptOnEnter".into(), "probe_call".into())],
+        ..ObjectData::unknown("", [entry[0] + x, entry[1] + y, entry[2]], 0.0)
+    }));
+}
+
+/// Taris's Upper City cantina (Bendak Starkiller): the trigger whose call
+/// begins the arena's opening scene (`probe_call`, as K1's
+/// `k_ptar_strdue_en`) is entered by the guest's companion while the host
+/// talks: in its own conversation (a use), and in a scene holding the
+/// world (a script's). The call waits for the host's conversation to end,
+/// then begins with the host listening, as it would have begun had the
+/// host walked in. Refused, the scene never played, and Bendak, whom one
+/// of its lines makes, never came.
+type BusyHost = (&'static str, fn(&mut Run) -> Result<(), String>);
+
+fn trigger_call_waits_for_host() -> Result<Vec<Case>, String> {
+    let busy: [BusyHost; 2] = [
+        ("trigger_call_waits_for_host_talk", |run| {
+            run.click(0, CAPTIVE_FROM, 0.0)
+        }),
+        ("trigger_call_waits_for_scene", Run::cutscene),
+    ];
+    busy.into_iter()
+        .map(|(name, talks)| {
+            let mut run = Run::on_ground(SEATS, Some(Seat(1)), call_trigger)?;
+            let (host, buddy, talker) = (run.body(0)?, run.body(1)?, object(&run.last, TALKER)?);
+            talks(&mut run)?;
+            let first = run.talk().map(|c| c.id);
+            run.put(buddy, TALK_FROM);
+            run.idle(steps(1000));
+            let waited = run.last.talk.conversations.len();
+            run.answers(&[(0, Pick::Reply(GOODBYE))]);
+            run.idle(steps(100));
+            let call = run.talk().map(|c| {
+                (
+                    c.party,
+                    c.owner.0 == talker.0,
+                    c.listener.0 == host.0,
+                    Some(c.id) != first,
+                )
+            });
+            let refused = refusals(&run, "already talking");
+            run.goodbye();
+            let found = check(
+                first.is_some()
+                    && waited == 1
+                    && call == Some((true, true, true, true))
+                    && refused == 0,
+                format!(
+                    "the host's first {first:?}, conversations while it talked {waited}; then (party, the caller's, the host listening, another) {call:?}; refused {refused}"
+                ),
+            );
+            Ok((name, found))
+        })
+        .collect()
 }
 
 /// Anchorhead's Ganda (issue 126): a trigger that destroys itself on a PC's
@@ -4892,6 +4989,57 @@ fn click_pattern_kept() -> Result<String, String> {
     check(
         read.as_deref() == Some("-1"),
         format!("GetListenPatternNumber() in the click's OnUserDefined {read:?}"),
+    )
+}
+
+/// `BeginConversation` naming no one talks to its caller's last speaker.
+/// The dialogue hook run by no click and no line heard (an end-of-
+/// conversation script that is a dialogue script, as two of TSL's restored
+/// Handmaiden sisters have) has no one to talk to and begins nothing. The
+/// same hook run by a click begins the conversation with the one who
+/// clicked.
+fn unspoken_begins_nothing() -> Result<String, String> {
+    let mut run = Run::on_ground(1, None, |_| {})?;
+    run.run_script("probe_begin")?;
+    let unspoken = run.last.talk.conversations.len();
+    run.click(0, HOOK_FROM, 0.0)?;
+    let host = run.body(0)?;
+    let clicked = run.talk().map(|c| c.listener.0);
+    check(
+        unspoken == 0 && clicked == Some(host.0),
+        format!("conversations begun unspoken {unspoken}, clicked with {clicked:?}"),
+    )
+}
+
+/// A conversation's end begins no conversation again. The hooked creature
+/// has its dialogue hook as its end-of-conversation script too, as the
+/// HK-50s in TSLRCM's HK factory and two of the Handmaiden's sisters have
+/// (`k_def_dialogue01`, whose `k_ai_master` branch calls
+/// `BeginConversation()`). The host clicks it and talks, so the host is its
+/// last speaker, and says goodbye. The end script's `BeginConversation` is
+/// refused, as TSL's executable refuses one while a conversation is still
+/// on screen, and no conversation follows.
+fn ending_begins_nothing() -> Result<String, String> {
+    let mut run = Run::on_ground(1, None, |data| {
+        for placement in &mut data.placements {
+            if let Placement::Own(object) = placement
+                && object.tag == "hooked"
+            {
+                (object.scripts).push(("ScriptEndDialogu".into(), "probe_begin".into()));
+            }
+        }
+    })?;
+    run.click(0, HOOK_FROM, 0.0)?;
+    let begun = run.talk().is_some();
+    run.goodbye();
+    run.idle(USE_GAP);
+    let after = run.last.talk.conversations.len();
+    let refused = refusals(&run, "a conversation is ending");
+    check(
+        begun && after == 0 && refused >= 1,
+        format!(
+            "clicked begun {begun}, conversations after its end {after}, ends refused {refused}"
+        ),
     )
 }
 

@@ -179,10 +179,16 @@ where they part, the choice is ours and named.
   less the arc and 1°, and not at all within the arc (its head follows,
   view side); a body on the head-follow lock list, or with no arc
   ([verify] a 0 arc read as a head that can't follow), turns fully; one
-  on the lock-orientation list does not turn. Between starts nothing turns them, so a script's
-  `SetFacing` holds until the next line. In every conversation, holding
-  the world or not (a body turned short of its listener leaves the rest
-  to its head), the pair's heads turn toward each other within their
+  on the lock-orientation list does not turn. A creature turns by default.
+  A script's `SetOrientOnClick(FALSE)` stops it, and so does a
+  `NotReorienting` of 1 in its creature file
+  (`ObjectData::not_reorienting`). Both games use one flag for the file
+  field and the routine, so `SetOrientOnClick(TRUE)` turns it on again,
+  even for a creature whose file says 1. A script's last call wins over
+  the file (`State::orient_on_click`). Between starts nothing turns them,
+  so a script's `SetFacing` holds until the next line. In every
+  conversation, holding the world or not (a body turned short of its
+  listener leaves the rest to its head), the pair's heads turn toward each other within their
   arcs, view side (`game::cast`'s `Head`): eased at 10 rad/s
   [verify the exe's "10"], after the body's pose, back ahead once the
   line's pair changes; not on the head-follow lock list, nor in an
@@ -193,9 +199,12 @@ where they part, the choice is ours and named.
   no int, does not hold (xoreos; reone holds it): K1's `end_trask01`
   names `k_pend_carth11`, which no archive holds.
 - **One-liners.** A start whose single reply says nothing and leads
-  nowhere is a bark over the speaker, not a conversation (reone); its
-  line's and its reply's scripts run as a conversation's would (Dantooine's
-  courtyard droid opens the Enclave's door so). A `SpeakOneLinerConversation`
+  nowhere — or whose starting entry has zero active replies (either
+  statically or with all replies gated out) — is a bark over the speaker,
+  not a conversation (reone); its line's, its reply's (if any), and the
+  dialogue's end scripts run as a conversation's would (Dantooine's
+  courtyard droid opens the Enclave's door so; a 0-reply DLG never locks
+  the player in an empty dialog box). A `SpeakOneLinerConversation`
   bark only speaks. A bark lasts as long as its voice plays, else 4 s; a
   `BarkString`'s always 4 s (K1's talk table gives no line's voice a
   length) [verify]. Drawn and voiced: `UI.md`, "Barks".
@@ -295,6 +304,18 @@ where they part, the choice is ours and named.
   Spire's reinforcements, made hostile in the conversation, attack as it
   ends (`k_def_endconv` → `k_ai_master`); the Leviathan's brig computer
   takes back the spikes it lent (`k_plev_resspikes`).
+- **`BeginConversation` naming no one** talks to the caller's last
+  speaker (`GetLastSpeaker`): the one whose click or heard line ran its
+  dialogue script. With none, it talks to whoever set the script off (a
+  pazaak player, through the match's end script). A caller nobody has
+  spoken to and no one set off has no one to talk to, and nothing begins
+  (the transcript notes it). TSL's restored Handmaiden
+  fight (TSLRCM) gives two of the sisters `k_def_dialogue01` as their
+  end-of-conversation script. As the sisters' conversation ends, its
+  `k_ai_master` dialogue branch calls `BeginConversation()`. When the
+  first PC stood in for the missing speaker, the sisters' own
+  conversation began again after every ending, and the player could not
+  leave it.
 - **Routines bound:** `ActionStartConversation`, `BeginConversation`,
   `SpeakOneLinerConversation`, `BarkString`, `GetIsInConversation` (its
   owner, a body standing in it, its speaker; the host's character also
@@ -309,9 +330,10 @@ where they part, the choice is ours and named.
   `HoldWorldFadeInForDialog` (`SCRIPTS.md`, "Fades"),
   `SetDialogPlaceableCamera` (the camera, below),
   `SetLockOrientationInDialog` and `SetLockHeadFollowInDialog` (an object
-  put on or taken off the lock lists, `Conversation::lock_turn` and
-  `lock_head`, of the conversation whose script runs, else the caller's;
-  a conversation starts with both empty). A node's `Quest` moves
+  put on or taken off the persistent dialog lock lists in
+  `script::State`, `lock_turn` and `lock_head`, mirrored onto active
+  conversations; they persist across conversations even when called
+  before one starts, until explicitly cleared with `FALSE`). A node's `Quest` moves
   the journal (`WORLD-STATE.md`, "The journal"). Not yet: the scripts'
   `bPrivateConversation` (a player's own conversation in co-op is
   another thing, below), `bUseLeader`, the ignore list.
@@ -345,8 +367,11 @@ where they part, the choice is ours and named.
   on the participant's own body (`fmt_odyssey::dlg::cut_clip`; the `l`
   runs looped for the line, the others once): TSL's player afloat, sinking,
   lying and getting up in `101awake` (no stunt models), Atton's and
-  Kreia's lines elsewhere. Both executables' tables name each run's 29th
-  clip as its 39th (`cut039`; neither holds a `cut029`), as played here (QUIRKS Q-0360).
+  Kreia's lines elsewhere. Camera animations (`CameraAnimation`) go
+  through `camera_cut_clip`, where both executables'
+  `GetCameraAnimationName` tables map each run's 29th clip to its 39th
+  (`cut039*`; `QUIRKS.md` Q-0360), while creature `AnimList` clips use
+  `CSWCAnimBase::GetAnimationName` (`cut029*`).
 - **Talking** (render only; outside animated cutscenes and staged
   conversations): a conversation's speaker (`Conversation::speaker`, the
   entry's; never the PC for its replies) loops its chain's `tlknorm`
@@ -454,10 +479,10 @@ restored when it ends.
   fighting as the talk begins, or turned hostile by a line, stands too
   (Taris's Sith base turrets and assault droid, `tar09_trap_dlg`). A bolt
   in flight still lands. A script's `CutsceneAttack` is no action and
-  plays; one not commandable keeps its queue and its fight. The player
-  is the character it controls. While a companion leads, a conversation
-  a script starts with `GetFirstPC()` is that companion's, and it holds
-  the hostiles the same way (Darth Bandon's on Manaan, `k_pman_survivex`).
+  plays; one not commandable keeps its queue and its fight. While a
+  companion leads, a conversation a script starts with the main character
+  (`GetFirstPC()`) still holds the hostiles, in the same way as when the
+  main character leads (Darth Bandon's on Manaan, `k_pman_survivex`).
 - **Walks**: a body walking a route moves on KOTOR's walker at its
   `creaturespeed.2da` rates (`MOVEMENT.md`, `NAV.md`).
 - **Spaces**: the party keeps its personal spaces, as KOTOR's creatures
@@ -597,7 +622,8 @@ The checks:
    slot's model on `lhand` whatever the creature wields (its wield is the
    right hand's, fists).
 6. The dead stay down: no body rises from death, and a looping lying pose
-   (dead, sleep, prone) does not end to idle where it lay.
+   (dead, sleep, prone, TSL's talking prone; `sim::combat::gesture::lying`)
+   does not end to idle where it lay.
 7. Jumps land: a script's jump lands within 0.5 m of its mark, else the
    body that stood on the mark is named (`sim::script::Jumped`, probes
    only); one that finds no place stays, which is no fault where it stands
@@ -825,12 +851,65 @@ kjk play --stage end_m01ab --arrive end_explode04 --skill computer=8 \
     it cuts every conversation a seat's body stands in short ("a cutscene
     began"), locked or not; a start refused (already talking, nothing to
     say) cuts nothing. A bark holds nobody.
+    A trigger's call that a guest's body set off (its `Cue`) is never
+    refused for the host being busy (`View::guest_call`). When the host
+    stands in another conversation, the call waits and asks again each
+    step until the host is free. A scene that holds the world does not
+    refuse it either: it is queued and waits the same way. With one
+    player only the host's character sets such a call off, and it is never
+    talking as it walks in. In co-op the guest's companion can walk in
+    while the host talks, and the refused call was lost for good, because
+    the trigger had already marked itself done. K1's Upper City cantina
+    then never played the arena's opening scene, and Bendak Starkiller,
+    whom one of its lines makes, never came (probes
+    `trigger_call_waits_for_host_talk`, `trigger_call_waits_for_scene`).
   - **Joining**: a player who uses anyone taking part in another player's
     own conversation (its owner, its speaker, its listener or a body joined)
     joins it (`joined`): held, shown it, marking and answering its free
     replies. No dialogue hook or `OnUsed` runs for that use (Start, above);
     a use of one in a party conversation is refused. Two seats using one
     NPC in one step: the lower seat starts it and the other joins.
+  - **Joining nearby** (issue 636): when the first seat (the main
+    character's player) starts a conversation of its own, every other
+    seat's body that is free, stands within 10 m of its listener
+    (`dialogue.coop.gather_beyond_m`, the range of watching a pazaak match)
+    and can see it joins it at once, in seat order, as if it walked up
+    (`Step::bring_near`). A guest's own conversation brings nobody in. A
+    body is not free while it is down, fights (its own fight, or a hostile
+    one near it), takes part in a conversation, trades, plays or watches a
+    pazaak match, or holds a container open; nor while its player has a
+    screen open on its own machine (a menu, the level-up screen, the
+    workbench: `Action::Screen`, wire code 73, `Talk::screens`) or turned
+    the option "Join nearby conversations" off (`Action::JoinTalks`, wire
+    code 72, `Talk::quiet`). Both are kept per seat in the scripts' state,
+    so a recording replays the same. A save keeps the option but no screen
+    open. A computer's screen (a DLG of `ConversationType` 1) brings nobody
+    in, because one player uses a computer at a time. While more than one
+    player plays, each player's game sends both again as play starts or
+    becomes shared, after every load or level change, and each time it
+    joins the host (`game::dialogue_view::talk_options`). So the value a
+    save kept never stands in for a player's setting now. A game played
+    alone sends neither.
+  - **The chosen reply** (issue 637): while more than one player is in a
+    conversation (a party one holds every seat; a player's own its listener
+    and those joined), the reply a player takes is shown before it runs
+    (`Conversation::chosen`, `Line::Shown`, `Step::choose`). Every player
+    in it sees it in the bottom bar as "Name: words", the chooser too.
+    Nothing of it runs meanwhile: not its scripts, its quest or XP, nor the
+    next line. A story reply locks the conversation at once. No other reply
+    is taken or pointed at. It shows for KOTOR's reading time of a line
+    with no voice (`dialogue.lines.read_tenths_ms_per_char`, as scene mode
+    times one), at most `dialogue.coop.shown_reply_most_ms` (4 s), then it
+    runs as a reply always has (`Step::run_chosen`). Any player in the
+    conversation skips it once `SKIP_AFTER_MS` has passed, in a
+    conversation whose lines cannot be skipped too: it has no voice and
+    only shows for the other players. Cut short meanwhile (its listener
+    hurt or gone, a party conversation starting, its listener's Leave), it
+    runs at once, and the cut goes on with what it left. A reply with no
+    words, and any reply of a player alone in a conversation, runs at once
+    as before. The host turns it off with the lobby's "Show chosen
+    replies" (`Talk::hide_replies`, `SimWorld::set_show_replies`; on by
+    default, fixed for a session, as the saber rules are).
   - **Markers**: any seat points (`Pick::Point`, the reply its screen
     highlights): `Conversation::marks` (seat → reply place), shown to
     everyone in it beside the reply with that seat's character's name;
@@ -883,12 +962,14 @@ kjk play --stage end_m01ab --arrive end_explode04 --skill computer=8 \
     quest or its plot XP). A party conversation the host accepted locks the
     same way. `Pick::Leave` (byte 62): the listener's ends it cut short
     (`EndConverAbort`), a joined player steps out, its mark and request
-    going with it. Refused, noted `Line::Refused`, while it is locked
-    ("locked", a joined player's too: so in a game-started party
-    conversation, locked from its first line, everyone is told
-    "locked"), and in a party conversation the host accepted that is
-    still unlocked, from anyone but its listener ("the host's"); one
-    paused or waiting takes no Leave.
+    going with it. A joined player steps out of a player's own
+    conversation even when it is locked (issue 636): only its listener's
+    leaving could cut the story short. Refused, noted `Line::Refused`,
+    while it is locked for its listener, and for anyone in a party one
+    ("locked": so in a game-started party conversation, locked from its
+    first line, everyone is told "locked"), and in a party conversation
+    the host accepted that is still unlocked, from anyone but its listener
+    ("the host's"); one paused or waiting takes no Leave.
   - **Interjections**: in a player's own or a party conversation, a
     line said by a seat's body that does not stand in it is said where
     that body stands, never walked or moved, and the body joins. Its own
@@ -966,7 +1047,8 @@ row"): the names of the seats pointing at each reply beside it; the
 story's replies faded on a screen whose player does not take them
 (`Snapshot::takes_story`), a click on one asking the host in where the
 sim would (`Snapshot::asks_host`), else pointing; a Leave row under the
-replies while more than one seat plays a body, faded while locked, and
+replies while more than one seat plays a body, faded while locked (but
+for a player who joined a player's own conversation), and
 its key (key mapping "Leave a
 conversation", L by default, which is saber style's default too: it
 leaves only in a conversation); on the host's screen, while a guest asks
@@ -999,7 +1081,13 @@ conversation).
   when the line that began it showed (`Conversation::clip_from_ms`; TSL
   only: 33 lines in 11 DLGs, `kreia_kr`'s pan round Korriban, the
   prologue's, `851medit`'s; K1 has none) [verify in the exe; reone names
-  it `cut-199w`, no clip, so its camera plays on too]. The camera looks
+  it `cut-199w`, no clip, so its camera plays on too]. TSL's executable
+  names 1000 + n `cut%03d` (no `w`), a clip the camera models lack, so
+  the clip playing goes on. A line that starts the clip the camera still
+  plays carries it on as well: the model's play of a clip it already runs
+  keeps the run where it is, read from TSL's Mac executable (TSLRCM's
+  `enc_ruin`, whose Kreia lines each start `cut001w`, is one flight). A
+  clip that has ended starts again [verify]. The camera looks
   down the hook's −z; the line's `CamFieldOfView`, else 55 (Q-0141: reone
   keeps 55). A line that waits on its clip (`WaitFlags` 1) lasts its own
   timer (its voice or text, `Delay` and other waits) raised to what is
@@ -1070,10 +1158,16 @@ conversation).
     each frame: one a node's script jumps away is followed to where it
     lands (`a_262imprison`'s cell, under its own fade). Each line cuts.
   - *Heads*: a body's `camerahook` as last drawn (its model's, else its
-    head's, `Cast::fit`), else its soles raised by its model's height, the
-    top of its meshes and its head's at rest (`Cast::model_height`;
-    KOTOR raises the body's position by 0.1 m and a height of the model's
-    own [verify]), else 1.7 m.
+    head's, `Cast::fit`). A model's own `camerahook` hangs off the root, so
+    no pose moves it. The camera therefore lowers the aim by how far the
+    posed head node has dropped below its height at rest. A crouching,
+    sitting or kneeling character is framed by its head this way, for
+    example one in the Jedi saber stance. A standing character keeps the
+    hook's height, and the aim is never raised above it. A body with no
+    `camerahook` is aimed at its soles raised by its model's height, the
+    top of its meshes and its head's at rest (`Cast::model_height`; KOTOR
+    raises the body's position by 0.1 m and a height of the model's own
+    [verify]), else by 1.7 m.
   - *Side* (`Sides::side`): chosen as a pair first appears, and remembered
     for four pairs a conversation, the first slot overwritten. The pair
     reversed takes the other side, which keeps the camera on the same

@@ -15,7 +15,11 @@ with a voice shorter than {dialogue.lines.min_voice_ms:s}, lasts as long as
 its text takes to read. A line with its own delay lasts for that delay
 instead. If such a line also has its wait flag set, it lasts at least as long
 as its voice. In an animated cutscene, a line with no wait flag and no delay
-lasts only as long as its animation.
+lasts only as long as its animation. On a computer screen, a line with no
+voice, no delay, no wait flag and no placed camera shows its replies after
+{dialogue.lines.least_line_ms:s}, if at least one of its replies has words and
+no condition. Such a line stays on screen with its replies until the player
+picks one.
 """
 
 [lines.read_tenths_ms_per_char]
@@ -104,6 +108,11 @@ sequence. The conversation's name decides where in the sequence it starts.
 Angle 1 is a close-up of the speaker. Angle 2 is a shot over the listener's
 shoulder. Angle 3 is a wide shot of both. A speaker turns its head toward the
 listener. It turns its body only as far as its head cannot turn.
+
+Only some characters can turn their heads: the player, the party and a few
+named characters. Their row in `appearance.2da` sets `headtrack` to 1. Every
+other character keeps its head still and turns its whole body to face the
+listener.
 """
 
 [cameras.default_angles]
@@ -189,7 +198,7 @@ name = "Gathering the Party"
 value = 10.0
 unit = "m"
 range = [0.0, 100.0]
-summary = "When a conversation begins, party members who are farther away than {dialogue.coop.gather_beyond_m:bare} meters are brought to it. When a Pazaak match begins, other players within {dialogue.coop.gather_beyond_m:bare} meters watch it."
+summary = "When a conversation begins, party members who are farther away than {dialogue.coop.gather_beyond_m:bare} meters are brought to it. When the main character's player starts a conversation of their own, every other player who is free, can see it and stands within {dialogue.coop.gather_beyond_m:bare} meters joins it. When a Pazaak match begins, other players within {dialogue.coop.gather_beyond_m:bare} meters watch it."
 source = "ours [verify against KOTOR's scene staging]"
 see = "sim::world::coop_talk::gather"
 
@@ -202,6 +211,16 @@ range = [0, 60000]
 summary = "A line spoken by another player's character waits up to {dialogue.coop.interjection_wait_ms:s} for that player's own conversation to end. After that, the line plays without that player."
 source = "ours"
 see = "sim::script::dialogue"
+
+[coop.shown_reply_most_ms]
+name = "Shown Reply"
+type = "u64"
+value = 4000
+unit = "ms"
+range = [1000, 20000]
+summary = "When more than one player is in a conversation, the reply a player takes is shown to every player in it before it runs. It stays on screen as long as a line with no voice would, and at most {dialogue.coop.shown_reply_most_ms:s}. Any player in the conversation can skip it once it has been on screen for the skip delay."
+source = "ours"
+see = "sim::script::dialogue::answers"
 
 [coop.story_depth]
 name = "Story Replies"

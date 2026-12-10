@@ -1,22 +1,20 @@
 //! The options pages (`optionsmain`, `optgameplay`, `optmouse`,
-//! `optgraphics`, `optgraphicsadv`, `optsound`, `optfeedback`), each a
+//! `optsound`, `optfeedback`), each a
 //! table of what its controls do: a check box, slider or stepped button
 //! bound to a setting, a button that opens another page, or greyed where
-//! the game has nothing behind it yet (texture quality, saves
-//! and levels for the world state). A page can also be a
-//! list of option rows (`Line`). The feedback page is such a list, a check
-//! box for each of KOTOR 2's feedback options (`feedback`). KOTOR 2's
-//! pages (the skin) have two more check boxes, hidden. The controller's
-//! page is ours, on the graphics page's layout, opened from the gameplay
-//! page in its unused difficulty button's place. The Interface page is
-//! ours too. It is a list on the feedback page's layout, opened from the
-//! graphics page in its unused force speed box's place. The sabers' page is
+//! the game has nothing behind it yet. A page can also be a
+//! list of option rows (`Line`). The feedback page is such a list. The
+//! graphics menu is a screen of its own (`screens::graphics`). The
+//! controller's page is ours, on KOTOR 2's graphics page's layout, opened
+//! from the gameplay page in its unused difficulty button's place. The
+//! Interface page is ours too, a list on the feedback page's layout opened
+//! by a button of its own on the main options page. The sabers' page is
 //! ours as well, another list on the feedback page's layout, opened from
 //! the gameplay page in its unused "reverse" box's place. Its rows are the
 //! saber rules a session played here plays by (`docs/SABER-RULES.md`), the
-//! duel options and the hilts KOTOR's lightsabers are drawn with. The main
-//! page's unused auto-pause button is Debug: the
-//! combat sandbox (only the main menu opens this page; play has its own,
+//! duel options, the hilts KOTOR's lightsabers are drawn with, and co-op
+//! conversation joining. The main page's unused auto-pause button is Debug:
+//! the combat sandbox (only the main menu opens this page; play has its own,
 //! `options_in_game`).
 
 use fmt_odyssey::gui::Control;
@@ -27,8 +25,8 @@ use crate::draw::{
 use crate::feedback::{self, Choice};
 use crate::input::Key;
 use crate::intent::{GuiSound, Intent};
-use crate::paint::{ControlState, ListView, Row};
-use crate::screen::{Screen, ScreenId};
+use crate::paint::{ControlState, ListView, Look, Row};
+use crate::screen::{ListMode, Screen, ScreenId};
 use crate::screens::key_mapping;
 use crate::skin::Source;
 use crate::strings;
@@ -47,8 +45,8 @@ enum Role {
     /// A slider: the setting is 0 to 1.
     Slider(&'static str),
     /// A setting stepped through its choices (value, label): the button
-    /// shows the chosen one's label and steps on, its arrows back and on.
-    Cycle(&'static str, &'static [(&'static str, &'static str)], Step),
+    /// shows the chosen one's label and steps on.
+    Cycle(&'static str, &'static [(&'static str, &'static str)]),
     Open(&'static str),
     /// The same, labelled ours.
     OpenAs(&'static str, &'static str),
@@ -61,9 +59,6 @@ enum Role {
     Greyed,
     Hidden,
     Back,
-    /// The page's settings put back as they were when it opened, then
-    /// back.
-    Cancel,
     /// The page's settings to their defaults (the launcher knows them).
     Defaults,
     /// A list of option rows (`Line`), as KOTOR 2's Feedback page lists
@@ -102,8 +97,8 @@ enum LineKind {
     /// has KOTOR 2's minus and plus arrows at its ends, and a click on one
     /// steps back or on.
     Step(&'static str, Values, Arrows),
-    /// A row that opens another page. No page of the game has such a row
-    /// yet, so only the probes' page makes one (`SAMPLE`).
+    /// A row that opens another page. Only the probes' sample page has
+    /// one now (`SAMPLE`).
     #[cfg_attr(not(feature = "probes"), allow(dead_code))]
     Open(&'static str),
 }
@@ -117,9 +112,12 @@ enum Arrows {
 
 /// The values a stepped row goes through, in order.
 #[derive(Clone, Copy)]
-enum Values {
+pub(crate) enum Values {
     /// Each value with its words. An unset setting shows the first.
     Named(&'static [(&'static str, &'static str)]),
+    /// Each value with its words, and the setting value used when unset
+    /// (with numeric/legacy normalization).
+    Choice(&'static [(&'static str, &'static str)], &'static str),
     /// Percentages, each shown with a percent sign ("100%"). An unset
     /// setting shows the second field's value.
     Percents(&'static [&'static str], &'static str),
@@ -128,35 +126,83 @@ enum Values {
     /// not. A rate between two listed ones steps on to the higher and back
     /// to the lower.
     Rates(&'static [&'static str]),
+    /// Gamma fraction `0.00`..`1.00` mapped to `50%`..`150%` in 5% steps (`0.50` -> `100%`).
+    Gamma,
+}
+
+pub(crate) const GAMMA_VALUES: [&str; 21] = [
+    "0.00", "0.05", "0.10", "0.15", "0.20", "0.25", "0.30", "0.35", "0.40", "0.45", "0.50", "0.55",
+    "0.60", "0.65", "0.70", "0.75", "0.80", "0.85", "0.90", "0.95", "1.00",
+];
+
+fn choice_index(vm: &ViewModel, key: &str, choices: &[(&str, &str)], default: &str) -> usize {
+    let find_val = |wanted: &str| {
+        let trimmed = wanted.trim();
+        let exact = choices.iter().position(|(c, _)| *c == trimmed);
+        if exact.is_some() {
+            return exact;
+        }
+        if key == AO_KEY && trimmed.eq_ignore_ascii_case("on") {
+            return choices.iter().position(|(c, _)| *c == "high");
+        }
+        if key == ANTIALIAS && trimmed.eq_ignore_ascii_case("off") {
+            return choices.iter().position(|(c, _)| *c == "1");
+        }
+        if let Ok(num) = trimmed.parse::<f32>()
+            && num.is_finite()
+        {
+            return choices.iter().position(|(c, _)| {
+                c.parse::<f32>()
+                    .is_ok_and(|candidate| (candidate - num).abs() < 1e-4)
+            });
+        }
+        None
+    };
+    kept_by_session(vm, key)
+        .or_else(|| {
+            vm.settings
+                .get(key)
+                .map(String::as_str)
+                .filter(|value| movie_duels_offers(vm, key, value))
+        })
+        .and_then(find_val)
+        .or_else(|| find_val(default))
+        .unwrap_or(0)
 }
 
 impl Values {
-    fn count(self) -> usize {
+    pub(crate) fn count(self) -> usize {
         match self {
-            Values::Named(choices) => choices.len(),
+            Values::Named(choices) | Values::Choice(choices, _) => choices.len(),
             Values::Percents(percents, _) => percents.len(),
             Values::Rates(rates) => rates.len(),
+            Values::Gamma => GAMMA_VALUES.len(),
         }
     }
 
     /// The value at `index`, as the setting holds it.
-    fn value(self, index: usize) -> &'static str {
+    pub(crate) fn value(self, index: usize) -> &'static str {
         match self {
-            Values::Named(choices) => choices[index].0,
+            Values::Named(choices) | Values::Choice(choices, _) => choices[index].0,
             Values::Percents(percents, _) => percents[index],
             Values::Rates(rates) => rates[index],
+            Values::Gamma => GAMMA_VALUES[index],
         }
     }
 
     /// `key`'s value as the row shows it.
-    fn shown(self, vm: &ViewModel, key: &str) -> String {
+    pub(crate) fn shown(self, vm: &ViewModel, key: &str) -> String {
         match self {
             Values::Named(choices) => choices[chosen(vm, key, choices)].1.to_string(),
+            Values::Choice(choices, default) => choices[choice_index(vm, key, choices, default)]
+                .1
+                .to_string(),
             Values::Percents(percents, _) => strings::percent(percents[self.chosen(vm, key).0]),
             Values::Rates(_) => match frame_limit(setting(vm, key)) {
                 Some(rate) => strings::fps(&rate.to_string()),
                 None => strings::FRAME_LIMIT_OFF.to_string(),
             },
+            Values::Gamma => format!("{}%", 50 + self.chosen(vm, key).0 * 5),
         }
     }
 
@@ -165,7 +211,7 @@ impl Values {
     /// offered, as the saber rules have none without Movie Duels. A frame
     /// rate that is not listed sits just above the listed rate below it, so
     /// a step back comes to that listed rate.
-    fn stepped(self, vm: &ViewModel, key: &str, back: bool) -> Option<usize> {
+    pub(crate) fn stepped(self, vm: &ViewModel, key: &str, back: bool) -> Option<usize> {
         let count = self.count();
         let by = if back { count - 1 } else { 1 };
         let (at, listed) = self.chosen(vm, key);
@@ -182,9 +228,10 @@ impl Values {
     /// Where `key`'s value is among these values, and whether it is one of
     /// them. A frame rate that is not listed is placed at the highest listed
     /// rate below it.
-    fn chosen(self, vm: &ViewModel, key: &str) -> (usize, bool) {
+    pub(crate) fn chosen(self, vm: &ViewModel, key: &str) -> (usize, bool) {
         match self {
             Values::Named(choices) => (chosen(vm, key, choices), true),
+            Values::Choice(choices, default) => (choice_index(vm, key, choices, default), true),
             Values::Percents(percents, unset) => {
                 let value = vm.settings.get(key).map_or(unset, String::as_str);
                 let at = |wanted: &str| percents.iter().position(|percent| *percent == wanted);
@@ -196,6 +243,17 @@ impl Values {
                 let below = rates.iter().rposition(|value| listed(value) <= rate);
                 let at = below.unwrap_or(0);
                 (at, listed(rates[at]) == rate)
+            }
+            Values::Gamma => {
+                let frac = vm
+                    .settings
+                    .get(key)
+                    .and_then(|v| v.trim().parse::<f32>().ok())
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(0.5)
+                    .clamp(0.0, 1.0);
+                let idx = ((frac * 20.0).round() as usize).min(GAMMA_VALUES.len() - 1);
+                (idx, true)
             }
         }
     }
@@ -232,27 +290,8 @@ impl LineKind {
 }
 
 /// `key`'s value, empty while it is unset.
-fn setting<'a>(vm: &'a ViewModel, key: &str) -> &'a str {
+pub(crate) fn setting<'a>(vm: &'a ViewModel, key: &str) -> &'a str {
     vm.settings.get(key).map_or("", String::as_str)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Step {
-    Shown,
-    Back,
-    On,
-}
-
-impl Role {
-    /// The setting it changes.
-    fn key(self) -> Option<&'static str> {
-        match self {
-            Toggle(key) | ToggleAs(key, _) | Stepped(key, _) | Slider(key) | Cycle(key, ..) => {
-                Some(key)
-            }
-            _ => None,
-        }
-    }
 }
 
 /// What the description box (`LB_DESC`) says while a control has the
@@ -275,8 +314,6 @@ struct Spec {
 
 pub struct Page {
     spec: &'static Spec,
-    /// The page's settings when it opened (`Cancel`).
-    before: Vec<(&'static str, String)>,
     /// The control with the focus (`Help`).
     focus: Option<String>,
     /// The row of the page's list last pointed at (`List`). It starts at
@@ -289,8 +326,8 @@ pub struct Page {
 
 use Help::{Ours, Told};
 use Role::{
-    Back, Cancel, Cycle, Defaults, Greyed, Hidden, List, Open, OpenAs, Sandbox, Slider, Stepped,
-    Text, Toggle, ToggleAs,
+    Back, Cycle, Defaults, Greyed, Hidden, List, Open, OpenAs, Sandbox, Slider, Stepped, Text,
+    Toggle, ToggleAs,
 };
 
 /// The combat rules (`sim::combat::saber::SaberRules::name`), as the
@@ -366,14 +403,23 @@ fn without_movie_duels(vm: &ViewModel, key: &str) -> bool {
 }
 
 /// The anti-aliasing setting (`game::temporal`).
-const ANTIALIAS: &str = "display.msaa";
+pub(crate) const ANTIALIAS: &str = "display.msaa";
 
 /// The shadows setting, and its value that needs a card that traces rays.
-const SHADOWS_KEY: &str = "display.shadows";
-const ULTRA: &str = "ultra";
+pub(crate) const SHADOWS_KEY: &str = "display.shadows";
+pub(crate) const ULTRA: &str = "ultra";
+
+/// The lighting setting, its value that needs the lighting download.
+pub(crate) const LIGHTING_KEY: &str = "display.lighting";
+pub(crate) const BAKED: &str = "baked";
 
 /// The ambient occlusion setting (`game::ambient_occlusion`).
-const AO_KEY: &str = "display.ambient_occlusion";
+pub(crate) const AO_KEY: &str = "display.ambient_occlusion";
+
+/// The anisotropic filtering setting (`game::scene`).
+pub const ANISOTROPY_KEY: &str = "display.anisotropy";
+/// The cloth physics setting (`game::loose_parts::ClothPhysics`).
+pub const CLOTH_KEY: &str = "display.cloth";
 
 /// Whether `value` of `key` may be chosen as far as Movie Duels goes:
 /// every value with Movie Duels installed, and without it only those
@@ -388,17 +434,31 @@ fn movie_duels_offers(vm: &ViewModel, key: &str, value: &str) -> bool {
 
 /// Whether a step comes to `value` of `key`. An anti-aliasing choice is
 /// offered when this machine has it (DLSS needs its card). Shadows at Ultra
-/// is offered when the card traces rays (`ViewModel::ultra_shadows`). A
+/// is offered when the card traces rays (`ViewModel::ultra_shadows`).
+/// Lighting at Enhanced Lightmaps is offered when the lighting download is
+/// installed for the game (`ViewModel::baked_lighting`). A
 /// choice of Movie Duels' own is offered with Movie Duels installed
 /// (`movie_duels_offers`).
-fn offered(vm: &ViewModel, key: &str, value: &str) -> bool {
+pub(crate) fn offered(vm: &ViewModel, key: &str, value: &str) -> bool {
     if key == ANTIALIAS {
         return vm.antialias.is_empty() || vm.antialias.iter().any(|offered| offered == value);
     }
     if key == SHADOWS_KEY && value == ULTRA {
         return vm.ultra_shadows;
     }
+    if key == LIGHTING_KEY && value == BAKED {
+        return vm.baked_lighting;
+    }
     movie_duels_offers(vm, key, value)
+}
+
+/// The anti-aliasing row's words for the setting's value `value`: "TAA
+/// Quality" for `taa_quality`. An unknown value shows as it is.
+pub fn antialias_label(value: &str) -> &str {
+    SAMPLES
+        .iter()
+        .find(|(own, _)| *own == value)
+        .map_or(value, |(_, label)| label)
 }
 
 /// Anti-aliasing: the samples a pixel takes, temporal anti-aliasing, kjk's
@@ -424,38 +484,14 @@ const SAMPLES: &[(&str, &str)] = &[
         "dlss_ultra_performance",
         strings::ANTI_ALIASING_DLSS_ULTRA_PERFORMANCE,
     ),
-];
-
-/// How far a pad's stick is pushed before it counts (a share of its
-/// reach; worn sticks drift further).
-/// Shadows: what casts them (`display.shadows`). Ultra is offered only on
-/// a card that traces rays (`offered`).
-const SHADOWS: &[(&str, &str)] = &[
-    ("off", strings::SHADOWS_OFF),
-    ("low", strings::SHADOWS_LOW),
-    ("high", strings::SHADOWS_HIGH),
-    (ULTRA, strings::SHADOWS_ULTRA),
-];
-
-/// Lighting: the original game's lighting, or kjk's own with glow
-/// (`display.lighting`).
-const LIGHTING: &[(&str, &str)] = &[
-    ("classic", strings::LIGHTING_CLASSIC),
-    ("enhanced", strings::LIGHTING_ENHANCED),
-];
-
-/// Effects Quality: particles drawn at the frame's size, or at half its
-/// width and height (`display.effects`).
-const EFFECTS: &[(&str, &str)] = &[
-    ("low", strings::EFFECTS_LOW),
-    ("high", strings::EFFECTS_HIGH),
-];
-
-/// Ambient Occlusion: the room's light darkened where something stands
-/// close to a surface, under Enhanced lighting (`display.ambient_occlusion`).
-const AMBIENT_OCCLUSION: &[(&str, &str)] = &[
-    ("off", strings::AMBIENT_OCCLUSION_OFF),
-    ("on", strings::AMBIENT_OCCLUSION_ON),
+    ("fsr_native", strings::ANTI_ALIASING_FSR_NATIVE),
+    ("fsr_quality", strings::ANTI_ALIASING_FSR_QUALITY),
+    ("fsr_balanced", strings::ANTI_ALIASING_FSR_BALANCED),
+    ("fsr_performance", strings::ANTI_ALIASING_FSR_PERFORMANCE),
+    (
+        "fsr_ultra_performance",
+        strings::ANTI_ALIASING_FSR_ULTRA_PERFORMANCE,
+    ),
 ];
 
 const DEAD_ZONES: &[(&str, &str)] = &[
@@ -548,10 +584,6 @@ pub fn frame_limit(value: &str) -> Option<u32> {
     value.trim().parse().ok().filter(|fps| *fps > 0)
 }
 
-/// The frame rate limits offered, from none up to the refresh rates of
-/// common screens.
-const FRAME_LIMITS: &[&str] = &["0", "30", "60", "90", "120", "144", "165", "240"];
-
 /// How a page changes its layout.
 enum Reshape {
     /// Copies of a button (`style`) stacked under a control (`after`).
@@ -560,15 +592,16 @@ enum Reshape {
     Under(&'static str, &'static str),
     /// A control drawn as another is.
     Like(&'static str, &'static str),
+    /// A copy of a control, one button's pitch below it (`copy_below`).
+    Below(&'static str, &'static str),
 }
 
 /// Each page's changes to its layout: the camera page's three buttons under
 /// its sliders, inside their box; the guns' page's preset there too, so it
 /// reads as the guns' own; the gameplay page's ways to the camera page and
-/// to the sabers' page and the graphics page's way to the Interface page
-/// framed buttons, as Mouse Settings and Advanced Options are, not check
-/// boxes.
+/// to the sabers' page framed buttons, as Mouse Settings is, not check boxes.
 const RESHAPED: [(&str, Reshape); 5] = [
+    ("options", Reshape::Below("BTN_SOUND", INTERFACE_BUTTON)),
     (
         "options_camera",
         Reshape::Stack(
@@ -585,15 +618,15 @@ const RESHAPED: [(&str, Reshape); 5] = [
         Reshape::Like("CB_REVERSE_INGAME", "BTN_MOUSE"),
     ),
     ("options_gameplay", Reshape::Like("CB_REVERSE", "BTN_MOUSE")),
-    (
-        "options_graphics",
-        Reshape::Like("CB_FORCESPEED", "BTN_ADVANCED"),
-    ),
 ];
+/// The main options page's button to the Interface page, which kjk adds
+/// under Sound, during play as well (`options_in_game`).
+pub const INTERFACE_BUTTON: &str = "BTN_INTERFACE";
+
 /// The gap between a moved or added control and the one above it (pixels).
 const RESHAPE_GAP: i32 = 5;
 
-const PAGES: [Spec; 12] = [
+const PAGES: [Spec; 10] = [
     Spec {
         name: "options",
         layout: "optionsmain",
@@ -602,6 +635,10 @@ const PAGES: [Spec; 12] = [
             ("BTN_FEEDBACK", Open("options_feedback")),
             ("BTN_GRAPHICS", Open("options_graphics")),
             ("BTN_SOUND", Open("options_sound")),
+            (
+                INTERFACE_BUTTON,
+                OpenAs("options_interface", strings::INTERFACE),
+            ),
             ("BTN_AUTOPAUSE", Sandbox(strings::DEBUG)),
             ("BTN_BACK", Back),
         ],
@@ -671,10 +708,7 @@ const PAGES: [Spec; 12] = [
             ("LBL_TITLE", Text(strings::CONTROLLER_OPTIONS)),
             ("SLI_GAMMA", Slider("pad.sensitivity")),
             ("LBL_GAMMA", Text(strings::LOOK_SPEED)),
-            (
-                "BTN_RESOLUTION",
-                Cycle("pad.deadzone", DEAD_ZONES, Step::Shown),
-            ),
+            ("BTN_RESOLUTION", Cycle("pad.deadzone", DEAD_ZONES)),
             ("CB_SHADOWS", ToggleAs("pad.invert", strings::INVERT_LOOK)),
             ("CB_GRASS", ToggleAs("pad.rumble", strings::VIBRATION)),
             ("CB_FORCESPEED", Hidden),
@@ -688,90 +722,6 @@ const PAGES: [Spec; 12] = [
             ("BTN_RESOLUTION", Ours(strings::DEAD_ZONE_HELP)),
             ("CB_SHADOWS", Told(42453)),
             ("CB_GRASS", Told(42290)),
-        ],
-    },
-    Spec {
-        name: "options_graphics",
-        layout: "optgraphics",
-        roles: &[
-            ("SLI_GAMMA", Slider("display.gamma")),
-            ("BTN_RESOLUTION", Open("options_resolution")),
-            ("CB_SHADOWS", Stepped(SHADOWS_KEY, SHADOWS)),
-            ("CB_GRASS", Toggle("display.grass")),
-            // KOTOR 2's force speed box, unused: the Interface page.
-            (
-                "CB_FORCESPEED",
-                OpenAs("options_interface", strings::INTERFACE),
-            ),
-            ("BTN_ADVANCED", Open("options_graphics_advanced")),
-            ("BTN_DEFAULT", Defaults),
-            ("BTN_BACK", Back),
-        ],
-        first: "SLI_GAMMA",
-        help: &[
-            ("SLI_GAMMA", Told(42310)),
-            ("BTN_RESOLUTION", Told(48707)),
-            ("CB_SHADOWS", Ours(strings::SHADOWS_HELP)),
-            ("CB_GRASS", Told(48709)),
-            ("BTN_ADVANCED", Ours(strings::ADVANCED_GRAPHICS_HELP)),
-            ("CB_FORCESPEED", Ours(strings::INTERFACE_HELP)),
-        ],
-    },
-    Spec {
-        name: "options_graphics_advanced",
-        layout: "optgraphicsadv",
-        roles: &[
-            ("BTN_ANTIALIAS", Cycle("display.msaa", SAMPLES, Step::Shown)),
-            (
-                "BTN_ANTIALIASLEFT",
-                Cycle("display.msaa", SAMPLES, Step::Back),
-            ),
-            (
-                "BTN_ANTIALIASRIGHT",
-                Cycle("display.msaa", SAMPLES, Step::On),
-            ),
-            // V-Sync sits in the row of KOTOR 2's Soft Shadows box, which
-            // kjk does not use (Shadows has a Low and a High), so the page
-            // has no empty row above it. The layout's own V-Sync box, the
-            // last row, is Effects Quality.
-            ("CB_VSYNC", Stepped("display.effects", EFFECTS)),
-            // Lighting sits in KOTOR 2's Frame Buffer Effects box. That box
-            // turned the game's own glow on and off.
-            ("CB_FRAMEBUFF", Stepped("display.lighting", LIGHTING)),
-            ("BTN_TEXQUAL", Greyed),
-            ("BTN_TEXQUALLEFT", Greyed),
-            ("BTN_TEXQUALRIGHT", Greyed),
-            // Ambient Occlusion sits in KOTOR 2's Anisotropy row, which kjk
-            // does not use, just above Lighting.
-            (
-                "BTN_ANISOTROPY",
-                Cycle(AO_KEY, AMBIENT_OCCLUSION, Step::Shown),
-            ),
-            (
-                "BTN_ANISOTROPYLEFT",
-                Cycle(AO_KEY, AMBIENT_OCCLUSION, Step::Back),
-            ),
-            (
-                "BTN_ANISOTROPYRIGHT",
-                Cycle(AO_KEY, AMBIENT_OCCLUSION, Step::On),
-            ),
-            ("CB_SOFTSHADOWS", ToggleAs("display.vsync", strings::V_SYNC)),
-            ("BTN_DEFAULT", Defaults),
-            ("BTN_CANCEL", Cancel),
-            ("BTN_BACK", Back),
-        ],
-        first: "BTN_ANTIALIAS",
-        help: &[
-            ("BTN_ANTIALIAS", Ours(strings::ANTI_ALIASING_HELP)),
-            ("BTN_ANTIALIASLEFT", Ours(strings::ANTI_ALIASING_HELP)),
-            ("BTN_ANTIALIASRIGHT", Ours(strings::ANTI_ALIASING_HELP)),
-            ("BTN_TEXQUAL", Told(48712)),
-            ("CB_FRAMEBUFF", Ours(strings::LIGHTING_HELP)),
-            ("BTN_ANISOTROPY", Ours(strings::AMBIENT_OCCLUSION_HELP)),
-            ("BTN_ANISOTROPYLEFT", Ours(strings::AMBIENT_OCCLUSION_HELP)),
-            ("BTN_ANISOTROPYRIGHT", Ours(strings::AMBIENT_OCCLUSION_HELP)),
-            ("CB_SOFTSHADOWS", Told(48716)),
-            ("CB_VSYNC", Ours(strings::EFFECTS_HELP)),
         ],
     },
     // Ours, a list on the feedback page's layout: how the menus are drawn,
@@ -837,19 +787,13 @@ const PAGES: [Spec; 12] = [
             ("SLI_FX", Slider("camera.shoulder")),
             ("LBL_MOVIE", Text(strings::CAMERA_FOV)),
             ("SLI_MOVIE", Slider("camera.fov")),
-            (
-                "BTN_FOLLOW",
-                Cycle("camera.tracking", CAMERA_FOLLOW, Step::Shown),
-            ),
-            ("BTN_FADE", Cycle("camera.body_fade", ON_OFF, Step::Shown)),
+            ("BTN_FOLLOW", Cycle("camera.tracking", CAMERA_FOLLOW)),
+            ("BTN_FADE", Cycle("camera.body_fade", ON_OFF)),
             (
                 "BTN_GUN",
                 OpenAs("options_camera_guns", strings::GUN_CAMERA),
             ),
-            (
-                "BTN_ADVANCED",
-                Cycle("camera.preset", CAMERA_PRESETS, Step::Shown),
-            ),
+            ("BTN_ADVANCED", Cycle("camera.preset", CAMERA_PRESETS)),
             ("BTN_DEFAULT", Defaults),
             ("BTN_BACK", Back),
         ],
@@ -879,10 +823,7 @@ const PAGES: [Spec; 12] = [
             ("SLI_FX", Slider("camera.gun.shoulder")),
             ("LBL_MOVIE", Text(strings::CAMERA_FOV)),
             ("SLI_MOVIE", Slider("camera.gun.fov")),
-            (
-                "BTN_ADVANCED",
-                Cycle("camera.gun", GUN_CAMERAS, Step::Shown),
-            ),
+            ("BTN_ADVANCED", Cycle("camera.gun", GUN_CAMERAS)),
             ("BTN_DEFAULT", Defaults),
             ("BTN_BACK", Back),
         ],
@@ -913,9 +854,9 @@ const PAGES: [Spec; 12] = [
 
 /// The Interface page's rows: the menu width, whether pictures keep their
 /// shape, the text size, the text scale, the notifications in the corner,
-/// the target block at the top centre and the frame rate limit. Each one is
-/// off or at KOTOR 2's value while its setting is unset.
-const INTERFACE: [Line; 7] = [
+/// and the target block at the top centre. Each one is off or at KOTOR 2's
+/// value while its setting is unset.
+const INTERFACE: [Line; 6] = [
     stepped(
         strings::MENU_WIDTH,
         strings::MENU_WIDTH_HELP,
@@ -945,25 +886,44 @@ const INTERFACE: [Line; 7] = [
         strings::CORNER_NOTICES_HELP,
     ),
     ticked_by(TARGET_TOP, strings::TARGET_TOP, strings::TARGET_TOP_HELP),
-    stepped(
-        strings::FRAME_LIMIT,
-        strings::FRAME_LIMIT_HELP,
-        FRAME_LIMIT,
-        Values::Rates(FRAME_LIMITS),
-    ),
 ];
+
+/// The key of Sharpening (`game::sharpen`): the strength from 0 to 1, 0.35
+/// while unset.
+pub const SHARPENING: &str = "display.sharpening";
+
+/// The key of "Join nearby conversations" (`game::dialogue_view`): `true`
+/// or `false`, true while unset.
+pub const JOIN_TALKS: &str = "game.join_talks";
+
+/// The key of the lobby's Cheats row: who may use the console's commands
+/// that change the game in co-op (`sim::cheats::Rule`), and its default.
+pub const CHEATS: &str = "game.cheats";
+pub const CHEATS_DEFAULT: &str = "host";
+
+/// The Cheats row's values, as the settings file names them.
+pub const CHEAT_RULES: &[(&str, &str)] = &[
+    ("off", strings::CHEATS_OFF),
+    ("host", strings::CHEATS_HOST),
+    ("all", strings::CHEATS_ALL),
+];
+
+/// The key of the host's "Show chosen replies" (`game::lobby_host`): `true`
+/// or `false`, true while unset.
+pub const SHOW_REPLIES: &str = "game.show_replies";
 
 /// The combat page's rows: the saber rules a session played here plays by,
 /// the three duel options, the hilts KOTOR's single- and double-bladed
 /// lightsabers are drawn with, whether characters use Movie Duels'
-/// stances, and the damage the party and the enemies take. Each one is off
-/// or at its first value while its setting is unset, and the damage rows
-/// at 100%. All nine are kjk's own. KOTOR 2 has no such options. The rows
-/// with choices of Movie Duels' own are greyed or offer fewer values
+/// stances, the damage the party and the enemies take, and whether the player
+/// joins nearby conversations in co-op. Each one is off or at its first
+/// value while its setting is unset, the damage rows at 100%, and joining
+/// nearby conversations on. All ten are kjk's own. KOTOR 2 has no such options.
+/// The rows with choices of Movie Duels' own are greyed or offer fewer values
 /// without it installed (`JA_OWN`). The combat rules' row is greyed while a
 /// session runs (`FIXED_IN_SESSION`). Targeted blocks are switched off, so
 /// the page has no row for them (`Settings::targeted_blocks`).
-const SABERS: [Line; 9] = [
+const SABERS: [Line; 10] = [
     stepped(
         strings::SABER_RULES,
         strings::SABER_RULES_HELP,
@@ -1014,6 +974,7 @@ const SABERS: [Line; 9] = [
         DAMAGE_ENEMIES,
         Values::Percents(&DAMAGE_PERCENTS, DAMAGE_NORMAL),
     ),
+    ticked_on_by(JOIN_TALKS, strings::JOIN_TALKS, strings::JOIN_TALKS_HELP),
 ];
 
 /// A stepped row of kjk's own, with its name and its help.
@@ -1145,21 +1106,22 @@ pub fn page(name: &str, vm: &ViewModel) -> Option<Box<dyn Screen>> {
 }
 
 /// The page `spec` describes, its settings as `vm` has them now.
-fn opened(spec: &'static Spec, vm: &ViewModel) -> Box<dyn Screen> {
-    let mut before: Vec<(&'static str, String)> = spec
-        .roles
-        .iter()
-        .filter_map(|(_, role)| role.key())
-        .filter_map(|key| Some((key, vm.settings.get(key)?.clone())))
-        .collect();
-    before.dedup();
+fn opened(spec: &'static Spec, _vm: &ViewModel) -> Box<dyn Screen> {
     Box::new(Page {
         spec,
-        before,
         focus: None,
         row: 0,
         part: 0,
     })
+}
+
+/// Whether `line` is currently greyed/disabled and cannot be changed.
+fn row_greyed(vm: &ViewModel, line: &Line) -> bool {
+    match line.kind {
+        LineKind::Open(_) => false,
+        LineKind::Check { live: false, .. } => true,
+        _ => line.kind.needs_movie_duels(vm) || line.kind.fixed(vm),
+    }
 }
 
 impl Page {
@@ -1226,25 +1188,28 @@ impl Page {
         let Some(List(lines)) = self.role(list) else {
             return false;
         };
-        match lines.get(index).map(|line| line.kind) {
-            Some(LineKind::Check {
+        let Some(line) = lines.get(index) else {
+            return false;
+        };
+        if row_greyed(vm, line) {
+            return false;
+        }
+        match line.kind {
+            LineKind::Check {
                 key,
                 default,
                 live: true,
-            }) if !back && !without_movie_duels(vm, key) && session_note(vm, key).is_none() => {
+            } if !back => {
                 let now = set_or(vm, key, default);
                 out.push(Intent::Setting(key.into(), (!now).to_string()));
             }
-            Some(LineKind::Step(key, values, _)) => {
-                if session_note(vm, key).is_some() {
-                    return false;
-                }
+            LineKind::Step(key, values, _) => {
                 let Some(next) = values.stepped(vm, key, back) else {
                     return false;
                 };
                 out.push(Intent::Setting(key.into(), values.value(next).into()));
             }
-            Some(LineKind::Open(screen)) if !back => out.push(Intent::Open(screen)),
+            LineKind::Open(screen) if !back => out.push(Intent::Open(screen)),
             _ => return false,
         }
         true
@@ -1307,7 +1272,7 @@ fn on(vm: &ViewModel, key: &str) -> bool {
 /// Whether the setting `key` is on. `true` and `false` say so. Any other
 /// value, or none, gives `default`. A value a running session keeps is the
 /// session's (`kept_by_session`).
-fn set_or(vm: &ViewModel, key: &str, default: bool) -> bool {
+pub(crate) fn set_or(vm: &ViewModel, key: &str, default: bool) -> bool {
     let value = kept_by_session(vm, key).or_else(|| vm.settings.get(key).map(String::as_str));
     match value {
         Some("true") => true,
@@ -1341,7 +1306,10 @@ fn list_rows(vm: &ViewModel, lines: &[Line]) -> ListView {
     };
     let row = |line: &Line| match line.kind {
         LineKind::Check { .. } if line.kind.needs_movie_duels(vm) => Row {
-            greyed: true,
+            look: Look {
+                greyed: true,
+                ..Look::default()
+            },
             ..named(line.name, None)
         },
         LineKind::Check { key, default, live } => Row {
@@ -1350,23 +1318,50 @@ fn list_rows(vm: &ViewModel, lines: &[Line]) -> ListView {
             } else {
                 default
             },
-            greyed: !live || line.kind.fixed(vm),
+            look: Look {
+                greyed: row_greyed(vm, line),
+                ..Look::default()
+            },
             ..named(line.name, None)
         },
         LineKind::Step(key, values, arrows) => Row {
-            unmarked: true,
+            look: Look {
+                unmarked: true,
+                greyed: row_greyed(vm, line),
+                ..Look::default()
+            },
             arrows: arrows == Arrows::Shown,
-            greyed: line.kind.needs_movie_duels(vm) || line.kind.fixed(vm),
             ..named(line.name, Some(values.shown(vm, key)))
         },
         LineKind::Open(_) => Row {
-            unmarked: true,
+            look: Look {
+                unmarked: true,
+                ..Look::default()
+            },
             ..named(line.name, None)
         },
     };
     ListView {
         rows: lines.iter().map(row).collect(),
         ..ListView::default()
+    }
+}
+
+/// The rows of list `tag` made as tall as the layout's row times the text
+/// size, as KOTOR 2 makes an options list's rows (`Page::fit_read`).
+pub(crate) fn fit_rows(gui: &mut fmt_odyssey::gui::Gui, textures: &mut dyn Textures, tag: &str) {
+    // The sizing's text counts layout pixels to a font pixel, and its
+    // pixel counts layout pixels to a physical pixel. So the text size is
+    // the one divided by the other.
+    let sizing = textures.sizing();
+    let size = sizing.text / sizing.pixel.max(f32::EPSILON);
+    if let Some(proto) = gui
+        .controls
+        .iter_mut()
+        .find(|control| control.tag == tag)
+        .and_then(|list| list.proto.as_deref_mut())
+    {
+        proto.extent.height = (proto.extent.height as f32 * size) as i32;
     }
 }
 
@@ -1386,15 +1381,7 @@ fn chosen(vm: &ViewModel, key: &str, choices: &[(&str, &str)]) -> usize {
 }
 
 impl Screen for Page {
-    /// A page with Cancel (the advanced graphics) puts back what changed.
-    fn cancels(&self) -> bool {
-        self.spec
-            .roles
-            .iter()
-            .any(|(_, role)| matches!(role, Cancel))
-    }
-
-    /// Its OK or Close, which keeps what changed (Menu; B may cancel).
+    /// Its OK or Close, which keeps what changed.
     fn accept(&self) -> Option<&str> {
         self.spec
             .roles
@@ -1425,6 +1412,7 @@ impl Screen for Page {
                     crate::screens::move_under(gui, (tag, after), RESHAPE_GAP)
                 }
                 Reshape::Like(tag, like) => crate::screens::look_like(gui, (tag, like)),
+                Reshape::Below(from, tag) => crate::screens::copy_below(gui, from, tag),
             }
         }
     }
@@ -1459,7 +1447,7 @@ impl Screen for Page {
                 text: Some(strings::bytes(label)),
                 ..ControlState::default()
             },
-            Some(Cycle(key, choices, Step::Shown)) => ControlState {
+            Some(Cycle(key, choices)) => ControlState {
                 text: Some(strings::bytes(choices[chosen(vm, key, choices)].1)),
                 ..ControlState::default()
             },
@@ -1493,15 +1481,10 @@ impl Screen for Page {
                     .unwrap_or(at);
                 out.push(Intent::Setting(key.into(), choices[next].0.into()));
             }
-            Some(Cycle(key, choices, step)) => {
-                let by = if step == Step::Back {
-                    choices.len() - 1
-                } else {
-                    1
-                };
+            Some(Cycle(key, choices)) => {
                 let mut next = chosen(vm, key, choices);
                 for _ in 0..choices.len() {
-                    next = (next + by) % choices.len();
+                    next = (next + 1) % choices.len();
                     if offered(vm, key, choices[next].0) {
                         break;
                     }
@@ -1514,7 +1497,6 @@ impl Screen for Page {
                 Intent::Session(crate::intent::SessionIntent::Sandbox),
             ]),
             Some(Back) => out.push(Intent::Close),
-            Some(Cancel) => self.back(out),
             Some(Defaults) => out.push(Intent::Setting("reset".into(), self.spec.name.into())),
             _ => {}
         }
@@ -1531,9 +1513,17 @@ impl Screen for Page {
 
     /// The pointer came to part `part` of a row with arrows: its minus
     /// arrow, its plus arrow or the rest (`paint::arrow_at`).
-    fn cell(&mut self, list: &str, _index: usize, part: usize, _vm: &ViewModel) {
+    fn select_cell(&mut self, list: &str, _index: usize, part: usize, _vm: &ViewModel) {
         if self.list().is_some_and(|(tag, _)| tag == list) {
             self.part = part;
+        }
+    }
+
+    fn list_mode(&self, list: &str) -> ListMode {
+        if self.list().is_some_and(|(tag, _)| tag == list) {
+            ListMode::Instant
+        } else {
+            ListMode::Select
         }
     }
 
@@ -1579,7 +1569,7 @@ impl Screen for Page {
 
     /// The pointer or the cursor came to a row: the description box tells
     /// it from now on.
-    fn pointed(&mut self, list: &str, index: usize, _vm: &ViewModel) {
+    fn select(&mut self, list: &str, index: usize, _vm: &ViewModel) {
         if self.list().is_some_and(|(tag, _)| tag == list) {
             self.row = index;
         }
@@ -1594,21 +1584,8 @@ impl Screen for Page {
         textures: &mut dyn Textures,
         _: Source,
     ) {
-        let Some((tag, _)) = self.list() else {
-            return;
-        };
-        // The sizing's text counts layout pixels to a font pixel, and its
-        // pixel counts layout pixels to a physical pixel. So the text size
-        // is the one divided by the other.
-        let sizing = textures.sizing();
-        let size = sizing.text / sizing.pixel.max(f32::EPSILON);
-        if let Some(proto) = gui
-            .controls
-            .iter_mut()
-            .find(|control| control.tag == tag)
-            .and_then(|list| list.proto.as_deref_mut())
-        {
-            proto.extent.height = (proto.extent.height as f32 * size) as i32;
+        if let Some((tag, _)) = self.list() {
+            fit_rows(gui, textures, tag);
         }
     }
 
@@ -1616,16 +1593,6 @@ impl Screen for Page {
         if let Some(Slider(key)) = self.role(tag) {
             out.push(Intent::Setting(key.into(), format!("{value:.2}")));
         }
-    }
-
-    /// Escape: a page with Cancel cancels, the others keep what changed.
-    fn back(&mut self, out: &mut Vec<Intent>) {
-        if self.cancels() {
-            for (key, value) in &self.before {
-                out.push(Intent::Setting((*key).into(), value.clone()));
-            }
-        }
-        out.push(Intent::Close);
     }
 
     fn first_focus(&self) -> Option<&str> {

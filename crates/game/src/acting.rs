@@ -45,6 +45,7 @@ use std::sync::Arc;
 use asset_odyssey::anim::AnimationIr;
 use bevy::prelude::*;
 use sim::combat::death::DIE;
+use sim::combat::fighter::Fists;
 use sim::combat::idle::{Acting, FIRE_AND_FORGET};
 use sim::script::effects::blows;
 
@@ -159,12 +160,9 @@ pub fn or_talk(
         return scripted;
     };
     let done = |acting: &Acting| {
-        let clip = stance_of(acting.animation, wield)
-            .into_iter()
-            .flatten()
-            .find_map(|wanted| bound.iter().find(|(a, _)| *a == wanted));
+        let clip = clip_for(bound, acting.animation, wield);
         plays_once(acting.animation)
-            && clip.is_some_and(|(_, animator)| {
+            && clip.is_some_and(|animator| {
                 ms >= acting.since as f64 + f64::from(animator.length()) * 1000.0
             })
     };
@@ -308,11 +306,6 @@ impl Once {
     /// The clip plays from the next frame shown.
     pub fn begin(&mut self) {
         self.pending = true;
-    }
-
-    /// Begun and not yet played out.
-    fn busy(&self) -> bool {
-        self.pending || self.from.is_some()
     }
 
     /// The clip at `ms` (sim ms), the first of `clips` the body has: how
@@ -485,6 +478,7 @@ fn attack_of(wield: u8, count: u8) -> [u16; 4] {
 #[derive(Default, Clone, Copy)]
 pub struct Attack {
     timer: Option<i32>,
+    off_timer: Option<i32>,
     /// How many it has begun (its clip's turn; for dumps).
     pub count: u8,
     once: Once,
@@ -495,11 +489,14 @@ impl Attack {
     pub fn follow(&mut self, fighter: Option<&sim::combat::Fighter>) {
         let Some(fighter) = fighter else {
             self.timer = None;
+            self.off_timer = None;
             return;
         };
         let before = self.timer.replace(fighter.weapon_wait_ms);
-        let begun = before.is_some_and(|before| fighter.weapon_wait_ms > before);
-        if begun && fighter.alive() && !self.once.busy() {
+        let off_before = self.off_timer.replace(fighter.shooting.off_ms);
+        let begun = before.is_some_and(|before| fighter.weapon_wait_ms > before)
+            || off_before.is_some_and(|before| fighter.shooting.off_ms > before);
+        if begun && fighter.alive() {
             self.count = self.count.wrapping_add(1);
             self.once.begin();
         }
@@ -530,6 +527,254 @@ pub fn baton_names() -> impl Iterator<Item = (u16, String)> {
     [(BATON, "g1a1"), (BATON + 1, "g1a2")]
         .into_iter()
         .map(|(animation, name)| (animation, name.to_string()))
+}
+
+/// KOTOR's unarmed clips, from `UNARMED`. KOTOR 2's finishers come first,
+/// three for each style: fast (`g10a1`, `g10a2`, `c10a4`), medium, from the
+/// Echani unarmed complex (`c10a1`, `c10a2`, `c10a3`), and strong
+/// (`f10a3b`, `f10a3a`, `f10a3c`), in the order of
+/// `rules::duel::fists::FINISHER_HIT_MS`. KOTOR's own two unarmed strikes
+/// (`g8a1`, `g8a2`, `UNARMED_FALLBACK`) stand in where a game lacks them.
+/// KOTOR 2's unarmed wind-up (`g10w1`, `UNARMED_CHARGE`) is the pose a
+/// charging kick draws its arms back to.
+pub const UNARMED: u16 = 4810;
+const UNARMED_FALLBACK: u16 = UNARMED + 9;
+const UNARMED_CHARGE: u16 = UNARMED + 11;
+const UNARMED_COUNT: u16 = 12;
+
+/// How far into the wind-up clip a full kick charge holds the arms (a part
+/// of the clip's length).
+const CHARGE_POSE: f32 = 0.45;
+/// How fast the wind-up plays on while a released kick fades it out.
+const CHARGE_RELEASE_SPEED: f32 = 0.35;
+/// How long the wind-up fades out over the kick once it is released
+/// (seconds).
+const CHARGE_RELEASE_BLEND: f32 = 0.30;
+/// The slowest and the fastest a finisher's clip plays, so that its fist
+/// meets the target when the sim's finisher strikes.
+const FINISHER_SPEEDS: [f32; 2] = [0.7, 1.4];
+/// The shortest fade into a finisher, and the shortest out of it (seconds).
+const FINISHER_FADES: [f32; 2] = [0.08, 0.18];
+
+/// KOTOR's unarmed clips (`UNARMED`).
+pub fn unarmed_names() -> impl Iterator<Item = (u16, String)> {
+    [
+        "g10a1", "g10a2", "c10a4", "c10a1", "c10a2", "c10a3", "f10a3b", "f10a3a", "f10a3c", "g8a1",
+        "g8a2", "g10w1",
+    ]
+    .into_iter()
+    .zip(UNARMED..UNARMED + UNARMED_COUNT)
+    .map(|(name, animation)| (animation, name.to_string()))
+}
+
+/// A finisher the sim threw (`Fists::finisher`): its clip, when it began
+/// (sim ms, `Fighter::punched_at`), how long the sim's finisher lasts and
+/// when it strikes (ms into it, `strikes::finisher_timing`).
+#[derive(Clone, Copy)]
+struct Finisher {
+    clip: u16,
+    from: f64,
+    length_ms: i32,
+    hit_ms: u16,
+}
+
+/// A retargeted body's bare hands, drawn over its JA pose. The first
+/// punches of a chain are JA's jab and cross, which the pose plays. The
+/// finisher the sim throws after them (`rules::duel::fists`) plays one of
+/// KOTOR 2's three finishers for its style, picked by when it began, so a
+/// replay draws the same one. The clip plays at the speed that brings its
+/// fist to the target when the sim's blow strikes, and fades out to the
+/// pose as the sim's finisher ends. Pain, a fall, a stun or a kick cut it
+/// off, and it fades out over `BATON_BLEND`. A body that starts or stops
+/// moving moves the finisher from its whole body to its upper body, or
+/// back, over the same time.
+///
+/// A charging kick (`Unarmed::kick_charge_ms`) draws the arms back into
+/// KOTOR 2's wind-up, further the longer it charges. The wind-up fades in
+/// over the quick kick's window, and fades out over the kick once it is
+/// released (`CHARGE_RELEASE_BLEND`).
+#[derive(Default, Clone, Copy)]
+pub struct UnarmedSwings {
+    /// The punch last seen begin (`Fighter::punched_at`).
+    punched_at: u64,
+    current: Option<Finisher>,
+    /// When (sim ms) the finisher was cut off.
+    cut: Option<f64>,
+    /// The kick charge last seen (ms), none while pain, a fall or a stun
+    /// holds it up.
+    charge_ms: u16,
+    /// When (sim ms) a charged kick was released, and how long it had
+    /// charged (ms).
+    charge_release: Option<(f64, u16)>,
+    /// Whether it moves, and since when (sim ms).
+    moving: (bool, f64),
+}
+
+impl UnarmedSwings {
+    /// Follows `fighter` (as its later snapshot has it), its hands `bare`
+    /// or not, `moving` or not, its legs kicking or not, at `ms` (sim ms).
+    pub fn follow(
+        &mut self,
+        fighter: Option<&sim::combat::Fighter>,
+        bare: bool,
+        (moving, kicking): (bool, bool),
+        ms: f64,
+    ) {
+        let Some(fighter) = fighter.filter(|f| f.alive() && bare) else {
+            *self = UnarmedSwings::default();
+            return;
+        };
+        if moving != self.moving.0 {
+            self.moving = (moving, ms);
+        }
+        let held_up = fighter.pain_until as f64 > ms
+            || fighter.saber.floored()
+            || fighter.force.stunned(ms as u64);
+        if kicking && self.charge_ms > 0 {
+            self.charge_release = Some((ms, self.charge_ms));
+        } else if !kicking {
+            self.charge_release = None;
+        }
+        self.charge_ms = match kicking || held_up {
+            true => 0,
+            false => fighter.unarmed.kick_charge_ms,
+        };
+        if fighter.punched_at != 0 && fighter.punched_at != self.punched_at {
+            self.punched_at = fighter.punched_at;
+            let fists = fighter.fists;
+            if fists.finishing() {
+                let (length_ms, hit_ms) = sim::strikes::finisher_timing(fists, &rules::DEFAULTS);
+                let per_style = Fists::FINISHERS;
+                let clip = UNARMED
+                    + u16::from(fists.style.min(Fists::STYLES - 1) * per_style)
+                    + u16::from(fists.finisher.min(per_style) - 1);
+                let from = fighter.punched_at as f64;
+                self.current = Some(Finisher {
+                    clip,
+                    from,
+                    length_ms,
+                    hit_ms,
+                });
+                self.cut = None;
+            }
+        }
+        let interrupted = kicking || held_up || self.charge_ms > 0 || !fighter.fists.finishing();
+        if interrupted && self.current.is_some() && self.cut.is_none() {
+            self.cut = Some(ms);
+        }
+    }
+
+    /// The finisher's or the wind-up's clips at `ms` (sim ms), laid in
+    /// order over the pose.
+    pub fn shown<'a>(&self, bound: &'a Bound, ms: f64) -> [Option<(&'a Animator, f32, f32)>; 2] {
+        let find = |wanted: u16| clip_of(bound, wanted);
+        let since = |from: f64| ((ms - from) / 1000.0).max(0.0) as f32;
+        if self.charge_ms > 0
+            && let Some(anim) = find(UNARMED_CHARGE)
+        {
+            let (at, weight) = wind_up(anim, self.charge_ms);
+            return self.layers(bound, UNARMED_CHARGE, at, weight, ms);
+        }
+        if let Some((released, charge_ms)) = self.charge_release
+            && since(released) < CHARGE_RELEASE_BLEND
+            && let Some(anim) = find(UNARMED_CHARGE)
+        {
+            let elapsed = since(released);
+            let (at, weight) = wind_up(anim, charge_ms);
+            let at = at + elapsed * CHARGE_RELEASE_SPEED;
+            let weight = weight * (1.0 - elapsed / CHARGE_RELEASE_BLEND);
+            // The legs kick, so the wind-up stays on the upper body.
+            let upper = find(UNARMED_CHARGE + UPPER).unwrap_or(anim);
+            return [Some((upper, at.min(anim.length()), weight)), None];
+        }
+        let Some(finisher) = self.current else {
+            return [None, None];
+        };
+        let fallback = UNARMED_FALLBACK + (finisher.clip - UNARMED) % 2;
+        let clip = match find(finisher.clip) {
+            Some(_) => finisher.clip,
+            None => fallback,
+        };
+        let Some(anim) = find(clip) else {
+            return [None, None];
+        };
+        let length = finisher.length_ms as f32 / 1000.0;
+        let hit = f32::from(finisher.hit_ms) / 1000.0;
+        let clip_hit = (anim.clip().events.iter())
+            .find(|(_, name)| name.eq_ignore_ascii_case("hit"))
+            .map(|(at, _)| *at)
+            .filter(|_| hit > 0.0);
+        let speed = match clip_hit {
+            Some(clip_hit) => clip_hit / hit,
+            None => anim.length() / length.max(f32::EPSILON),
+        };
+        let speed = speed.clamp(FINISHER_SPEEDS[0], FINISHER_SPEEDS[1]);
+        let elapsed = since(finisher.from);
+        let end = length.min(anim.length() / speed);
+        if elapsed >= end {
+            return [None, None];
+        }
+        let [least_in, least_out] = FINISHER_FADES;
+        let fade_in = anim.transition().clamp(least_in, BATON_BLEND.max(least_in));
+        let fade_out = anim.transition().max(least_out);
+        let mut weight = (elapsed / fade_in).min(1.0) * ((end - elapsed) / fade_out).min(1.0);
+        if let Some(cut) = self.cut {
+            weight *= 1.0 - (since(cut) / BATON_BLEND).min(1.0);
+        }
+        self.layers(bound, clip, elapsed * speed, weight, ms)
+    }
+
+    /// Clip `wanted` at `at` (seconds) and `weight` over the pose: on the
+    /// whole body while it stands, on the upper body (`UPPER`) while it
+    /// moves, and both while it changes from one to the other. The upper
+    /// body stays at `weight` throughout, and the legs fade between the
+    /// clip's and the pose's.
+    fn layers<'a>(
+        &self,
+        bound: &'a Bound,
+        wanted: u16,
+        at: f32,
+        weight: f32,
+        ms: f64,
+    ) -> [Option<(&'a Animator, f32, f32)>; 2] {
+        let find = |wanted: u16| clip_of(bound, wanted);
+        let (moving, since) = self.moving;
+        let changed = (((ms - since) / 1000.0) as f32 / BATON_BLEND).clamp(0.0, 1.0);
+        let upper = find(wanted + UPPER);
+        let upper_share = match (upper, moving) {
+            (None, _) => 0.0,
+            (Some(_), true) => changed,
+            (Some(_), false) => 1.0 - changed,
+        };
+        let (whole, over) = layer_weights(weight, upper_share);
+        let layer = |clip: Option<&'a Animator>, weight: f32| {
+            clip.filter(|_| weight > 0.0).map(|clip| (clip, at, weight))
+        };
+        [layer(find(wanted), whole), layer(upper, over)]
+    }
+}
+
+/// A clip laid at `weight`, `upper_share` of it on the upper body alone:
+/// the weights of the whole clip and of the upper clip laid over it. The
+/// legs take the whole clip's weight, and the upper body, under both,
+/// takes `weight`.
+fn layer_weights(weight: f32, upper_share: f32) -> (f32, f32) {
+    let whole = weight * (1.0 - upper_share);
+    let over = match whole < 1.0 {
+        true => 1.0 - (1.0 - weight) / (1.0 - whole),
+        false => 0.0,
+    };
+    (whole, over)
+}
+
+/// The wind-up a kick charge of `charge_ms` draws (`duel::kicks::CHARGE_MS`):
+/// how far into `anim` (seconds), further the longer it charges, and how
+/// much over the pose, fading in over the quick kick's window.
+fn wind_up(anim: &Animator, charge_ms: u16) -> (f32, f32) {
+    let [tap_ms, full_ms] = rules::duel::kicks::CHARGE_MS;
+    let share = (f32::from(charge_ms) / f32::from(full_ms.max(1))).clamp(0.0, 1.0);
+    let weight = (f32::from(charge_ms) / f32::from(tap_ms.max(1))).min(1.0);
+    (anim.length() * CHARGE_POSE * share, weight)
 }
 
 /// A baton swing as drawn over the JA pose: KOTOR's clip on the torso and
@@ -703,7 +948,7 @@ impl BatonSwings {
 
     /// The swings' clips at `ms` (sim ms), laid in order over the pose.
     pub fn shown<'a>(&self, bound: &'a Bound, ms: f64) -> Vec<(&'a Animator, f32, f32)> {
-        let clip = |wanted: u16| bound.iter().find(|(a, _)| *a == wanted).map(|(_, c)| c);
+        let clip = |wanted: u16| clip_of(bound, wanted);
         self.swings_at(ms, |wanted| {
             clip(wanted).map(|clip| (clip.length(), clip.transition()))
         })
@@ -711,6 +956,83 @@ impl BatonSwings {
         .filter_map(|(wanted, at, weight)| Some((clip(wanted)?, at, weight)))
         .collect()
     }
+}
+
+/// The bare hands' probes (`kjk sim probes --only "unarmed swing view"`):
+/// a plain punch draws no finisher. A finisher plays the clip of the
+/// finisher the sim picked for its style (`Fists::finisher`), in the order
+/// of `rules::duel::fists::FINISHER_HIT_MS`. A kick cuts the finisher off.
+/// While a body changes between standing and moving, its upper body keeps
+/// the clip's weight.
+#[cfg(feature = "probes")]
+pub fn unarmed_swing_probes() -> sim::probe::Checks {
+    use sim::combat::Fighter;
+    use sim::probe::check;
+    // The sim begins a punch at `at` (sim ms), finisher `finisher` of
+    // `style` (0 for a plain punch), and the view follows it.
+    let punch = |at: u64, finisher: u8, style: u8| {
+        let mut fighter = Fighter::fresh(10, 0);
+        fighter.punched_at = at;
+        fighter.fists.finisher = finisher;
+        fighter.fists.style = style;
+        let mut swings = UnarmedSwings::default();
+        swings.follow(Some(&fighter), true, (false, false), at as f64);
+        (swings, fighter)
+    };
+    let (plain, _) = punch(1000, 0, 1);
+    let (strong, fighter) = punch(2000, 3, 2);
+    // The clip each style's finishers play: fast, medium and strong.
+    let names: std::collections::HashMap<u16, String> = unarmed_names().collect();
+    let played = |finisher: u8, style: u8| {
+        let clip = punch(2000, finisher, style).0.current.map(|f| f.clip);
+        clip.and_then(|clip| names.get(&clip).cloned())
+    };
+    let picked = [(1, 0), (3, 0), (2, 1), (1, 2), (3, 2)].map(|(n, style)| played(n, style));
+    let wanted = ["g10a1", "c10a4", "c10a2", "f10a3b", "f10a3c"].map(|name| Some(name.into()));
+    // A kick 300 ms in cuts the finisher off.
+    let mut kicked = strong;
+    kicked.follow(Some(&fighter), true, (false, true), 2300.0);
+    let weight = 0.8;
+    let weights = [0.0, 0.5, 1.0].map(|share| layer_weights(weight, share));
+    // The upper body takes both layers, one laid over the other.
+    let upper = |(whole, over): (f32, f32)| 1.0 - (1.0 - whole) * (1.0 - over);
+    vec![
+        (
+            "plain_punch_draws_no_finisher",
+            check(
+                plain.current.is_none(),
+                format!(
+                    "a plain punch: finisher {:?}",
+                    plain.current.map(|f| f.clip)
+                ),
+            ),
+        ),
+        (
+            "finisher_plays_the_picked_clip",
+            check(
+                picked == wanted,
+                format!("finishers play {picked:?}, want {wanted:?}"),
+            ),
+        ),
+        (
+            "kick_cuts_finisher",
+            check(
+                kicked.cut == Some(2300.0),
+                format!("a kick 300 ms in: cut at {:?}", kicked.cut),
+            ),
+        ),
+        (
+            "upper_body_keeps_weight",
+            check(
+                weights
+                    .iter()
+                    .all(|layers| (upper(*layers) - weight).abs() < 1e-4)
+                    && weights[0] == (weight, 0.0)
+                    && weights[2].0 == 0.0,
+                format!("(whole, upper) at 0, half and all on the upper body: {weights:?}"),
+            ),
+        ),
+    ]
 }
 
 /// The baton swings' probes (`kjk sim probes --only "baton swing view"`):
@@ -940,10 +1262,35 @@ pub fn attack_probes() -> sim::probe::Checks {
     };
     let rifle = ATTACK + 70;
     let blade = ATTACK + 20;
+    let rapid_retrigger = {
+        let mut rapid = Attack::default();
+        let mut f = Fighter::fresh(10, 0);
+        f.weapon_wait_ms = 1200;
+        rapid.follow(Some(&f));
+        f.weapon_wait_ms = 1800;
+        rapid.follow(Some(&f));
+        let first_pending = std::mem::take(&mut rapid.once.pending);
+        rapid.once.from = Some(100.0);
+        // Simulate rapid next shot while previous clip is still playing (`once.busy()`).
+        f.weapon_wait_ms = 2400;
+        rapid.follow(Some(&f));
+        let second_pending = std::mem::take(&mut rapid.once.pending);
+        f.shooting.off_ms = 800;
+        rapid.follow(Some(&f));
+        let off_pending = std::mem::take(&mut rapid.once.pending);
+        first_pending && second_pending && off_pending && rapid.count == 3
+    };
     vec![
         (
             "a rising weapon timer begins an attack, not the first look or a fall",
             check(looks == [false, false, true], format!("{looks:?}")),
+        ),
+        (
+            "rapid main or offhand shots re-trigger Attack even while the prior clip plays",
+            check(
+                rapid_retrigger,
+                format!("rapid_retrigger={rapid_retrigger}"),
+            ),
         ),
         (
             "a creature model's attacks: g0a1 and g0a2 in turn, a gun's b0a1",
@@ -1162,6 +1509,14 @@ pub fn hides_weapons(fighter: &sim::combat::Fighter, ms: f64) -> bool {
 /// A body's scripted clips, bound to its nodes, by constant.
 pub type Bound = Vec<(u16, Animator)>;
 
+/// Clip `wanted` of a body's `bound` clips, if it has it.
+fn clip_of(bound: &Bound, wanted: u16) -> Option<&Animator> {
+    bound
+        .iter()
+        .find(|(a, _)| *a == wanted)
+        .map(|(_, clip)| clip)
+}
+
 /// The node a body's throw is drawn under (`THROW_ROOT`): a model without
 /// it (a droid's: HK-47's `Fore_body`) the lowest node over both its hand
 /// hooks; one without hands (T3-M4) none, its whole `throwgren` drawn.
@@ -1206,8 +1561,9 @@ pub fn bind(
         })
     };
     let attack = ATTACK..ATTACK + 100;
+    let unarmed = UNARMED..UNARMED + UNARMED_COUNT;
     let attacks_upper = (clips.iter())
-        .filter(|(animation, _)| attack.contains(animation))
+        .filter(|(animation, _)| attack.contains(animation) || unarmed.contains(animation))
         .filter_map(|(animation, clip)| Some((animation + UPPER, upper(clip)?)));
     let whole = clips.iter().map(|(animation, clip)| {
         let swing = (BATON..=BATON + 1).contains(animation);
@@ -1272,7 +1628,7 @@ impl Throw {
     /// at `ms` (sim ms): how far in and how much over the pose. A launch's
     /// charge raises the arm to its shot, and the shot plays out from there.
     pub fn shown<'a>(&self, bound: &'a Bound, ms: f64) -> Option<(&'a Animator, f32, f32)> {
-        let clip = |wanted: u16| bound.iter().find(|(a, _)| *a == wanted).map(|(_, c)| c);
+        let clip = |wanted: u16| clip_of(bound, wanted);
         let launch = clip(LAUNCH).filter(|_| self.launcher);
         let (clip, held_at, release) = match launch {
             Some(launch) => (launch, LAUNCH_FIRE, LAUNCH_FIRE),
@@ -1322,11 +1678,18 @@ impl Throw {
 #[derive(Default)]
 pub struct Shows {
     playing: Option<(Acting, Option<f64>)>,
+    /// When (sim ms) a newly swapped clip began showing in place of a
+    /// previous one, so it blends in smoothly even if its `Acting::since`
+    /// predates the switch (e.g. `or_talk` resuming after a gesture).
+    shown_since: Option<f64>,
     /// When (sim ms) the loop `playing` carries on began: the same looped
     /// animation played again as its time ran out goes on from there
     /// (`CARRIED_MS`), not from its start.
     carried_from: Option<u64>,
-    fading: Option<(Acting, f64)>,
+    /// The replaced or broken-off clip still fading out: its `Acting`,
+    /// when it broke off (sim ms), and when it had started showing if it
+    /// itself had replaced an earlier clip (`shown_since`).
+    fading: Option<(Acting, f64, Option<f64>)>,
     /// The round's clip it last finished, whole: the ready stance it holds
     /// until the next round (`shown`).
     last_round: Option<Acting>,
@@ -1360,6 +1723,7 @@ impl Shows {
         self.first.get_or_insert(ms);
         self.moving = moving;
         if self.playing.map(|(was, _)| was) != acting {
+            let replacing = self.playing.is_some() || self.fading.is_some();
             let carried = match (self.playing, acting) {
                 (Some((was, None)), Some(now)) => carries_on(&was, &now),
                 _ => false,
@@ -1369,8 +1733,14 @@ impl Shows {
                 self.carried_from = self.carried_from.or(was);
             } else {
                 self.carried_from = None;
+                let was_shown_since = self.shown_since;
+                self.shown_since = (replacing && acting.is_some()).then_some(ms);
                 if let Some((was, broke)) = self.playing.take() {
-                    self.fading = Some((was, broke.map_or(ms, |broke| broke.min(ms))));
+                    self.fading = Some((
+                        was,
+                        broke.map_or(ms, |broke| broke.min(ms)),
+                        was_shown_since,
+                    ));
                     self.last_round =
                         (broke.is_none() && blows::of(was.animation).is_some()).then_some(was);
                 }
@@ -1396,8 +1766,8 @@ impl Shows {
     /// nothing again (issue 415).
     pub fn passed<'a>(&mut self, bound: &'a Bound, ms: f64, wield: u8) -> Vec<&'a str> {
         let shown = self.run().and_then(|(acting, broke)| {
-            let (animator, ..) = shown(bound, (&acting, wield), ms, (broke, false))?;
-            Some((acting, animator))
+            let animator = clip_for(bound, acting.animation, wield)?;
+            (clip_end(&acting, animator, broke).0 > ms).then_some((acting, animator))
         });
         let Some((acting, animator)) = shown else {
             self.heard = None;
@@ -1410,7 +1780,12 @@ impl Shows {
         } else {
             played
         };
-        let from = heard_from(self.heard, (acting, at), self.first);
+        let first = self
+            .first
+            .into_iter()
+            .chain(self.shown_since)
+            .reduce(f64::max);
+        let from = heard_from(self.heard, (acting, at), first);
         self.heard = Some((acting, at.max(from)));
         crate::model_fx::passed_since(animator.clip(), (from, at), !once)
     }
@@ -1434,13 +1809,29 @@ impl Shows {
             let (acting, broke) = run.or(self.last_round.map(|round| (round, None)))?;
             ready(bound, (&acting, broke), wield, ms)
         });
-        let playing =
-            run.and_then(|(acting, broke)| shown(bound, (&acting, wield), ms, (broke, false)));
-        let blending_in = run.is_some_and(|(acting, broke)| {
-            broke.is_none() && playing.is_some_and(|(clip, _, _)| rising(clip, &acting, ms))
+        let playing = run.and_then(|(acting, broke)| {
+            shown(bound, (&acting, wield), ms, (broke, None, self.shown_since))
         });
-        let fading = self.fading.and_then(|(acting, broke)| {
-            shown(bound, (&acting, wield), ms, (Some(broke), blending_in))
+        let hold_at = run.and_then(|(acting, broke)| {
+            if broke.is_some() {
+                return None;
+            }
+            let starting = self.shown_since.is_some_and(|since| {
+                ms <= since
+                    && clip_for(bound, acting.animation, wield)
+                        .is_some_and(|clip| clip_end(&acting, clip, None).0 > ms)
+            });
+            let blending = starting
+                || playing.is_some_and(|(clip, _, _)| rising(clip, &acting, self.shown_since, ms));
+            blending.then(|| self.shown_since.unwrap_or(acting.since as f64))
+        });
+        let fading = self.fading.and_then(|(acting, broke, shown_since)| {
+            shown(
+                bound,
+                (&acting, wield),
+                ms,
+                (Some(broke), hold_at, shown_since),
+            )
         });
         ready.into_iter().chain(fading).chain(playing)
     }
@@ -1480,8 +1871,9 @@ fn carries_on(was: &Acting, now: &Acting) -> bool {
 
 /// Whether `clip`, shown for `acting`, is still blending in at `ms`
 /// (`blended_in`).
-fn rising(clip: &Animator, acting: &Acting, ms: f64) -> bool {
-    ((ms - acting.since as f64) / 1000.0) < f64::from(clip.transition())
+fn rising(clip: &Animator, acting: &Acting, shown_since: Option<f64>, ms: f64) -> bool {
+    let from = shown_since.unwrap_or(acting.since as f64);
+    ((ms - from) / 1000.0) < f64::from(clip.transition())
 }
 
 /// Whether `acting`, playing on a body at `ms`, goes on being drawn
@@ -1525,36 +1917,25 @@ pub fn heard_from(
     }
 }
 
-/// What a body of wield number `wield` shows of a scripted animation at
-/// `ms` (sim ms): its clip (`stance_of`), how far in (seconds), and how
-/// much of it over the JA pose (0 to 1). `broke`: when (sim ms) it was
-/// broken off, if it was: it fades out from then, unless `whole` (another
-/// clip blends in over it: it stays as it is under that one).
-fn shown<'a>(
-    bound: &'a Bound,
-    (acting, wield): (&Acting, u8),
-    ms: f64,
-    (broke, whole): (Option<f64>, bool),
-) -> Option<(&'a Animator, f32, f32)> {
-    let animator = stance_of(acting.animation, wield)
+/// The clip of `animation` bound for `wield` in `bound`.
+fn clip_for(bound: &Bound, animation: u16, wield: u8) -> Option<&Animator> {
+    stance_of(animation, wield)
         .into_iter()
         .flatten()
         .find_map(|wanted| bound.iter().find(|(a, _)| *a == wanted))
-        .map(|(_, animator)| animator)?;
+        .map(|(_, animator)| animator)
+}
+
+/// When (sim ms) `acting` finishes fading out and the duration of its fade
+/// (`out`, ms).
+fn clip_end(acting: &Acting, animator: &Animator, broke: Option<f64>) -> (f64, f64) {
     let since = acting.since as f64;
-    let length = animator.length();
-    let transition = animator.transition();
-    let clip_at = ((ms - since) / 1000.0).max(0.0) as f32;
-    let fade = f64::from(transition) * 1000.0;
+    let fade = f64::from(animator.transition()) * 1000.0;
     let once = plays_once(acting.animation);
-    // Whole for its time (a clip played once to its end and held there
-    // while its action lasts, `once_ms`), then it fades: a loop in its
-    // transition time, a clip played once in half of it; a dying clip
-    // stays.
     let end = if acting.animation == DIE {
         f64::INFINITY
     } else if once {
-        since + once_ms(acting, length) + fade / 2.0
+        since + once_ms(acting, animator.length()) + fade / 2.0
     } else {
         since + f64::from(acting.ms) + fade
     };
@@ -1563,14 +1944,36 @@ fn shown<'a>(
     } else {
         fade
     };
-    let end = broke.map_or(end, |broke| end.min(broke + fade));
-    let left = if whole {
-        1.0
-    } else {
-        ((end - ms) / out).clamp(0.0, 1.0) as f32
+    (broke.map_or(end, |broke| end.min(broke + fade)), out)
+}
+
+/// What a body of wield number `wield` shows of a scripted animation at
+/// `ms` (sim ms): its clip (`stance_of`), how far in (seconds), and how
+/// much of it over the JA pose (0 to 1). `broke`: when (sim ms) it was
+/// broken off, if it was: it fades out from then, unless `hold_at` holds
+/// it frozen at `ms.min(at)` while the next clip blends in over it (so it
+/// stays at its weight when replaced and never resurrects once faded).
+fn shown<'a>(
+    bound: &'a Bound,
+    (acting, wield): (&Acting, u8),
+    ms: f64,
+    (broke, hold_at, shown_since): (Option<f64>, Option<f64>, Option<f64>),
+) -> Option<(&'a Animator, f32, f32)> {
+    let animator = clip_for(bound, acting.animation, wield)?;
+    let since = acting.since as f64;
+    let length = animator.length();
+    let transition = animator.transition();
+    let clip_at = ((ms - since) / 1000.0).max(0.0) as f32;
+    let at_ms = match hold_at {
+        Some(at) => ms.min(at),
+        None => ms,
     };
-    let weight = blended_in(clip_at, transition).min(left);
-    let at = if once {
+    let fade_in_ms = broke.map_or(at_ms, |broke| at_ms.min(broke));
+    let fade_in = ((fade_in_ms - shown_since.unwrap_or(since)) / 1000.0).max(0.0) as f32;
+    let (end, out) = clip_end(acting, animator, broke);
+    let left = ((end - at_ms) / out).clamp(0.0, 1.0) as f32;
+    let weight = blended_in(fade_in, transition) * left;
+    let at = if plays_once(acting.animation) {
         clip_at.min(length)
     } else {
         clip_at % length
@@ -1607,11 +2010,7 @@ fn ready<'a>(
         return None;
     }
     blows::of(acting.animation)?;
-    let clip = stance_of(acting.animation, wield)
-        .into_iter()
-        .flatten()
-        .find_map(|wanted| bound.iter().find(|(a, _)| *a == wanted))
-        .map(|(_, clip)| clip)?;
+    let clip = clip_for(bound, acting.animation, wield)?;
     let (_, stance) = bound.iter().find(|(a, _)| *a == READY + u16::from(wield))?;
     let end = acting.since as f64 + f64::from(clip.length()) * 1000.0;
     let fade = f64::from(stance.transition()) * 1000.0;

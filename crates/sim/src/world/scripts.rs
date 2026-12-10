@@ -56,8 +56,8 @@ use bevy_ecs::prelude::*;
 use script_ncs::vm::ObjectId;
 
 use super::{
-    Avatar, Away, Benched, COMBAT_MS, Clock, Fighting, Id, Level, Object, Placed, Player,
-    PlayerSheet, SimWorld, Static, Streams, door_states, faction_of, in_party, sheet_of,
+    Avatar, Away, Benched, Clock, Fighting, Id, Level, Object, Placed, Player, PlayerSheet,
+    SimWorld, Static, Streams, door_states, faction_of, in_party, sheet_of,
 };
 use crate::action::Action;
 use crate::combat::idle::Acting;
@@ -65,7 +65,7 @@ use crate::combat::mind;
 use crate::combat::{Sheath, Sheet};
 use crate::math::{self, Vec3, scale};
 use crate::module::{ObjectKind, Senses};
-use crate::script::actions::{Goal, Intent, ROUND_MS};
+use crate::script::actions::{Goal, Intent};
 use crate::script::dialogue::{Answer, Pick};
 use crate::script::{
     self, AREA, Change, Character, Hook, MODULE, Out, Pending, Perceived, Report, State, Thing,
@@ -82,25 +82,35 @@ pub(super) use apply::*;
 
 /// How often objects' heartbeats run (ms).
 pub const HEARTBEAT_MS: u64 = rules::world::timings::HEARTBEAT_MS;
-/// How soon a weapon may flourish again (ms; TSL's
-/// `CreatureFlourishWeapon`).
-const FLOURISH_MS: u64 = rules::world::timings::FLOURISH_MS;
 /// The most often one character's damaged script runs (ms; C15).
+#[cfg_attr(not(feature = "probes"), allow(dead_code))]
 pub const DAMAGED_EVERY_MS: u64 = rules::world::timings::DAMAGED_EVERY_MS;
 
 /// Doors the step opened or failed to open (`interact`): the door, who
-/// (a player; none for a creature running into it), whether it opened.
+/// (a player; none for a creature running into it), and how it went.
 #[derive(Resource, Default)]
-pub(crate) struct Opened(pub Vec<(SimId, Option<SimId>, bool)>);
+pub(crate) struct Opened(pub Vec<(SimId, Option<SimId>, Opening)>);
+
+/// How a door or container's opening went (`Opened`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Opening {
+    Opened,
+    /// A player opened a door a player closed last: it opened, but its
+    /// `OnOpen` does not run.
+    Reopened,
+    Failed,
+}
+
+impl Opening {
+    pub(crate) fn opened(self) -> bool {
+        self != Opening::Failed
+    }
+}
 
 /// Creatures whose walk ran into a shut door this step (`interact`): who,
 /// the door. Their `OnBlocked` (`GetBlockingDoor`).
 #[derive(Resource, Default)]
 pub(crate) struct Blocked(pub Vec<(SimId, SimId)>);
-
-/// How often a creature held at a door that stays shut hears its
-/// `OnBlocked` again (ms) [verify: the executable's retry].
-const BLOCKED_EVERY_MS: u64 = rules::scripts::hooks::BLOCKED_EVERY_MS;
 
 /// Doors players closed this step (`world::uses`): the door, who.
 #[derive(Resource, Default)]
@@ -131,6 +141,13 @@ pub(crate) struct SpellsAt(pub Vec<SpellAt>);
 #[derive(Resource, Default)]
 pub(crate) struct Casts(pub Vec<script::Cast>);
 
+/// The powers cast this step whose rows a mod gave a shape
+/// (`powers/*.toml`) and no impact script. No script runs for them, so only
+/// the power hooks read them (`crate::hooks::run_power`). A first-party row
+/// is never one of them. Authority only.
+#[derive(Resource, Default)]
+pub(crate) struct ShapedCasts(pub Vec<script::Cast>);
+
 /// The scripted grips let go this step while their impact's deferred code
 /// still waited (caster, `spells.2da` row, victim): that code goes with
 /// them, so a choke's damage is the grip's while it holds (K1's choke, kill
@@ -152,11 +169,11 @@ pub(crate) struct Ordered(pub Vec<SimId>);
 #[derive(Resource, Default)]
 pub(crate) struct ItemTalents(pub Vec<(crate::snapshot::SimId, u16, crate::snapshot::SimId)>);
 
-/// The feat lines minds' talents chose this step (`combat::picks`), by
-/// user, hand and `feat.2da` row: each kept in the scripts' step. Authority
-/// only.
+/// The feat lines minds chose this step (`combat::picks`), by user, hand,
+/// `feat.2da` row, and whether the engine's chooser chose it rather than a
+/// script's talent: each kept in the scripts' step. Authority only.
 #[derive(Resource, Default)]
-pub(crate) struct FeatTalents(pub Vec<(crate::snapshot::SimId, u8, u16)>);
+pub(crate) struct FeatTalents(pub Vec<(crate::snapshot::SimId, u8, u16, bool)>);
 
 /// The fighters whose minds switched their weapon sets this step (a
 /// creature whose target stands out of its reach switches to its ranged
@@ -176,6 +193,50 @@ pub(crate) struct Rounds(pub Vec<script::effects::Strike>);
 /// resumes), by `hurt`; raised in the scripts' step. Authority only.
 #[derive(Resource, Default)]
 pub(crate) struct StatesEnded(pub Vec<SimId>);
+
+/// Live per-move telemetry for scripted `Action::Move` actions under way
+/// (`Report::active_moves`). Empty and zero-cost without `probes`.
+#[derive(Resource, Default)]
+pub(crate) struct MoveMeter {
+    #[cfg(feature = "probes")]
+    pub active: BTreeMap<u32, script::MoveStats>,
+}
+
+impl MoveMeter {
+    #[cfg(feature = "probes")]
+    pub(crate) fn active_move(state: &State, who: u32) -> Option<bool> {
+        match state.actions.get(&who)?.first()?.action {
+            script::actions::Action::Move { run, .. } => Some(run),
+            _ => None,
+        }
+    }
+
+    #[cfg(feature = "probes")]
+    pub(crate) fn swap_into(&mut self, report: &mut Report) {
+        std::mem::swap(&mut self.active, &mut report.active_moves);
+    }
+
+    #[cfg(not(feature = "probes"))]
+    pub(crate) fn swap_into(&mut self, _report: &mut Report) {}
+
+    #[cfg(feature = "probes")]
+    pub(crate) fn finish(&mut self, report: &mut Report, state: &State) {
+        std::mem::swap(&mut self.active, &mut report.active_moves);
+        self.active
+            .retain(|who, _| Self::active_move(state, *who).is_some());
+    }
+
+    #[cfg(not(feature = "probes"))]
+    pub(crate) fn finish(&mut self, _report: &mut Report, _state: &State) {}
+
+    #[cfg(feature = "probes")]
+    pub(crate) fn add_replans(&mut self, who: u32, replans: u16) {
+        if replans > 0 {
+            let stats = self.active.entry(who).or_default();
+            stats.replans = stats.replans.saturating_add(replans);
+        }
+    }
+}
 
 /// The items used this step, by user and `spells.2da` row: each taken
 /// from its holder's goods in the scripts' step (`item_uses::spend`).
@@ -257,6 +318,8 @@ struct Life {
     grappled: bool,
     /// The last to hit it, and when.
     attacker: Option<(u32, u64)>,
+    /// It is using an item through an action (`Character::item_use`).
+    using_item: bool,
 }
 
 /// Queues `id`'s hook for `event`, if it has one.
@@ -337,6 +400,15 @@ fn struck_with(state: &mut State, by: u32) {
     };
 }
 
+/// Whether a script's attack waits in `who`'s action queue (`ActionAttack`).
+fn attacking(state: &State, who: ObjectId) -> bool {
+    use script::actions::Action;
+    state.actions.get(&who.0).is_some_and(|queue| {
+        (queue.iter())
+            .any(|queued| matches!(queued.action, Action::Attack { .. } | Action::Bash { .. }))
+    })
+}
+
 /// Whether the moment `phase` (ms) of every `period` falls in this step,
 /// the one ending at `now_ms`, `msec` long.
 pub(super) fn moment(now_ms: u64, msec: u32, period: u64, phase: u64) -> bool {
@@ -349,24 +421,32 @@ pub(super) fn moment(now_ms: u64, msec: u32, period: u64, phase: u64) -> bool {
 /// executables read the row of `xptable.2da` by the level that the
 /// player's XP is enough for, not by the level taken, so a level-up put
 /// off gains nothing.
-fn kill_xp(view: &View, library: &script::Library, state: &script::State, dead: ObjectId) -> i32 {
+fn kill_xp(
+    view: &View,
+    library: &script::Library,
+    state: &script::State,
+    dead: ObjectId,
+    book: &rules::RuleBook,
+) -> i32 {
     let worth = || {
         let thing = view.thing(dead)?;
         let character = thing.character?;
-        let player = view.thing(view.first_pc(&state.party))?.character?;
+        let main = view
+            .thing(view.first_main_character(&state.party))?
+            .character?;
         if character.party
             || !view
                 .module
                 .repute
                 .with(&state.reputation)
-                .hostile(character.faction, player.faction)
+                .hostile(character.faction, main.faction)
         {
             return None;
         }
         let facts = view.facts(dead)?;
         let experience = library.experience();
         let xp = state.xp(crate::inventory::PARTY);
-        let potential = library.classes().potential_level(player.level, xp);
+        let potential = library.classes().potential_level(main.level, xp);
         if crate::combat::passive::Game::named(&view.module.game)
             != crate::combat::passive::Game::Tsl
         {
@@ -379,12 +459,13 @@ fn kill_xp(view: &View, library: &script::Library, state: &script::State, dead: 
         let autobalanced = (facts.multiplier_set != 0).then(|| {
             let pc_level = script::global(&state.numbers, script::xp::PC_LEVEL)
                 .and_then(|level| u8::try_from(*level).ok())
-                .unwrap_or(player.level);
+                .unwrap_or(main.level);
             (facts.multiplier_set, pc_level)
         });
         let members = state.party.members.len() + 1;
-        let kill = experience.tsl_kill(potential, facts.challenge, autobalanced, members);
-        Some(script::xp::mentor(view, state, kill))
+        let kill =
+            experience.tsl_kill_with_rules(potential, facts.challenge, autobalanced, members, book);
+        Some(script::xp::mentor_with_rules(view, state, kill, book))
     };
     worth().unwrap_or(0)
 }
@@ -452,20 +533,28 @@ pub(super) fn scripts(
         Res<super::Personas>,
         ResMut<super::Tabled>,
     ),
-    (spells, held, mut states_ended, struck): (
+    (spells, held, mut states_ended, mut move_meter, struck): (
         Res<SpellsAt>,
         Res<super::scene::Held>,
         ResMut<StatesEnded>,
+        ResMut<MoveMeter>,
         Res<super::minigame::Struck>,
     ),
-    (casts, presses, begun, ordered, let_go): (
+    (casts, presses, begun, ordered, let_go, mut shot): (
         Res<Casts>,
         Res<super::covert::Presses>,
         Res<Rounds>,
         Res<Ordered>,
         Res<LetGo>,
+        ResMut<super::traps::Shot>,
     ),
-    area: Res<super::Module>,
+    (area, mut cheats, rulebook, hooks, shaped): (
+        Res<super::Module>,
+        ResMut<super::CheatState>,
+        Res<super::RuleBookRes>,
+        Res<crate::hooks::Hooks>,
+        Res<ShapedCasts>,
+    ),
     mut next_id: ResMut<super::NextId>,
     mut streams: ResMut<Streams>,
     mut scripts: ResMut<Scripts>,
@@ -486,6 +575,9 @@ pub(super) fn scripts(
     >,
 ) {
     let level = &level.0;
+    let book = &rulebook.0;
+    // The mines players' bolts met this step, emptied whatever the level.
+    let shot = std::mem::take(&mut shot.0);
     let (Some(library), Some(module)) = (level.scripts(), level.module()) else {
         return;
     };
@@ -507,20 +599,34 @@ pub(super) fn scripts(
     let mut own = Vec::new();
     let mut lives = Vec::new();
     let mut bodies = Vec::new();
+    // The bodies a walk stopped by may wait for (`Character::bumped_stuck`):
+    // a seat's own character, whose player can step aside, and any body on
+    // the move. A still creature may stand in the way for good.
+    let will_clear: BTreeSet<SimId> = rows
+        .iter()
+        .filter(|(_, avatar, object, player, ..)| {
+            (avatar.is_some() && object.is_none())
+                || player.is_some_and(|player| {
+                    crate::math::flat_length(player.0.velocity) * collision::UNIT
+                        >= book.walking.pace.least_walk
+                })
+        })
+        .map(|(id, ..)| id.0)
+        .collect();
     for (id, avatar, object, player, placed, fighting, sheet, benched, away) in rows {
         let data = object.and_then(|object| object.facts.as_deref());
         // A character's sheet as it wears it, and with its effects and
         // items, each worked out once.
         let worn = (fighting.is_some() || player.is_some()).then(|| sheet_of(sheet, object));
-        let affected = fighting
-            .zip(worn)
-            .map(|(fighting, worn)| crate::combat::effects::sheet_now(worn, &fighting.0, now));
+        let affected = fighting.zip(worn).map(|(fighting, worn)| {
+            crate::combat::effects::sheet_now_with_rules(worn, &fighting.0, now, book)
+        });
         // Out of the area while its seat plays another: none perceives it.
         if let Some((player, worn)) = player.filter(|_| !away).zip(worn) {
             let ps = &player.0;
             let now_sheet = affected.unwrap_or(worn);
             let skill = |row| crate::stealth::total(Some(library), &worn, &now_sheet, row);
-            let (still, running) = crate::stealth::pace(ps.velocity);
+            let (still, running) = crate::stealth::pace_with_rules(ps.velocity, book);
             let (sin, cos) = math::sin_cos_deg(ps.view[1]);
             bodies.push(Body {
                 id: id.0.0,
@@ -603,12 +709,27 @@ pub(super) fn scripts(
             in_combat: fighter.in_combat(now),
             fake_combat: fighter.faking(now),
             stuck: fighter.mind.walker.is_some_and(|walker| walker.stuck()),
+            bumped_stuck: fighter.mind.walker.is_some_and(|walker| {
+                walker.bumped_stuck()
+                    && walker
+                        .bumped
+                        .is_some_and(|(body, _)| will_clear.contains(&body))
+            }),
+            arrived_beside: fighter
+                .mind
+                .walker
+                .is_some_and(|walker| walker.arrived_beside),
             walking: fighter.mind.walker.is_some_and(|walker| walker.stalls == 0)
                 && player.is_some_and(|player| {
                     crate::math::flat_length(player.0.velocity) * collision::UNIT
-                        >= rules::walking::pace::LEAST_WALK
+                        >= book.walking.pace.least_walk
                 }),
             airborne: player.is_some_and(|player| player.0.ground.is_none()),
+            held_still: fighter.pain_until > now
+                || fighter.grapple.is_some()
+                || player.is_some_and(|player| {
+                    player.0.flags & crate::motion::motion_flags::KNOCKBACK_HOLD != 0
+                }),
             struck: fighter.last_attacker.map(|(by, at)| (ObjectId(by.0), at)),
             downed: fighter.downed(),
             debilitated: fighter.force.stunned(now) || fighter.force.confused_until > now,
@@ -646,6 +767,9 @@ pub(super) fn scripts(
             stealth: fighter.covert.stealth,
             look: fighter.look,
             item_used_ms: fighter.pack.last.1,
+            item_use: (fighter.pack.using)
+                .filter(|_| fighter.pack.ordered)
+                .map(|(row, _)| row),
         });
         let sim = ObjectId(id.0.0);
         if let Some(fighting) = fighting {
@@ -659,6 +783,7 @@ pub(super) fn scripts(
                 in_combat: fighter.combat_until > now,
                 grappled: fighter.grapple.is_some(),
                 attacker: fighter.last_attacker.map(|(by, at)| (by.0, at)),
+                using_item: fighter.pack.using.is_some() && fighter.pack.ordered,
             });
         }
         if filled == list.len() {
@@ -791,23 +916,61 @@ pub(super) fn scripts(
     let leading_before = super::lent(&scripts.state.party)
         .map(|body| body.0)
         .or(leader_own);
+    let fighters: BTreeMap<u32, &crate::combat::Fighter> = things
+        .iter()
+        .filter_map(|(id, .., fighting, _, _, _)| Some((id.0.0, &fighting?.0)))
+        .collect();
+    // A companion another seat plays is that seat's, so the first seat
+    // cannot lead through it.
+    let guests = |body: Option<u32>| {
+        body.and_then(|body| fighters.get(&body))
+            .and_then(|fighter| fighter.mind.driver)
+            .is_some_and(|seat| seat != super::LEADER_SEAT)
+    };
     for (seat, action) in inputs.0.actions() {
         let table = &mut scripts.state.party;
         let leads = *seat == super::LEADER_SEAT;
         match *action {
             Action::SetLeader(u8::MAX) if leads => table.leader = None,
-            Action::SetLeader(npc) if leads && table.has(npc) => table.leader = Some(npc),
-            Action::Lead(body) if leads => table.lead(body.0, leader_own),
+            Action::SetLeader(npc)
+                if leads
+                    && table.has(npc)
+                    && !guests(table.available.get(&npc).and_then(|slot| slot.object)) =>
+            {
+                table.leader = Some(npc);
+            }
+            Action::Lead(body) if leads && !guests(Some(body.0)) => {
+                table.lead(body.0, leader_own);
+            }
             Action::Solo(on) if leads => table.solo = on,
             _ => {}
         }
     }
-    let fighters: BTreeMap<u32, &crate::combat::Fighter> = things
-        .iter()
-        .filter_map(|(id, .., fighting, _, _, _)| Some((id.0.0, &fighting?.0)))
-        .collect();
     if let Some(next) = passes_on(&scripts.state.party, leader_own, &fighters) {
         scripts.state.party.lead(next, leader_own);
+    }
+    let leading_after = super::lent(&scripts.state.party)
+        .map(|body| body.0)
+        .or(leader_own);
+    if !held.world
+        && leading_after != leading_before
+        && let Some(new_leader) = leading_after
+    {
+        // Drop stale companion AI follow moves (`force_ms: None`) and their
+        // active movement goal when leadership changes outside cutscenes so
+        // manual seat input takes control instead of being suppressed as driven.
+        if let Some(queue) = scripts.state.actions.get_mut(&new_leader) {
+            queue.retain(|queued| {
+                !matches!(
+                    queued.action,
+                    crate::script::actions::Action::Move { force_ms: None, .. }
+                )
+            });
+            if queue.is_empty() {
+                scripts.state.actions.remove(&new_leader);
+            }
+        }
+        scripts.state.goals.remove(&new_leader);
     }
     // Players closing the party selection screen, in seat order.
     let chosen: Vec<(ObjectId, Option<[u8; 2]>)> = inputs
@@ -902,15 +1065,22 @@ pub(super) fn scripts(
         .map(|(_, body, player)| (body, player))
         .collect();
     let embattled: Vec<ObjectId> = embattled.0.iter().map(|id| ObjectId(id.0)).collect();
+    // The seats holding a container open, for the conversations they may
+    // join (`View::looting`).
+    let looting = doors
+        .iter()
+        .filter(|object| object.facts.as_ref().is_some_and(|facts| facts.container))
+        .fold(0, |seats, object| seats | object.state.tenants);
     let members: Vec<u32> = list
         .iter()
         .filter(|thing| thing.character.is_some_and(|character| character.party))
         .map(|thing| thing.id.0)
         .collect();
-    // The seats' own characters, by seat, for the scripts' PCs
-    // (`View::pcs`: the first seat's the creature it is switched to while
-    // it is). A companion a guest drives is still the companion to them
-    // (I30 P2), never a second PC.
+    // The seats' own characters, by seat, for the main characters
+    // (`View::main_characters`). While the first seat is switched to a
+    // creature, that creature is the first seat's main character. A
+    // companion a guest drives is still the companion to the scripts
+    // (I30 P2), never a second main character.
     own.sort();
     let party: Vec<ObjectId> = own.into_iter().map(|(_, id)| id).collect();
     // Few steps' scripts ask about the doors, and no door changes during
@@ -932,7 +1102,8 @@ pub(super) fn scripts(
                 .unwrap_or(crate::snapshot::ObjectState::GONE)
         };
         let from = from.map(|v| v / collision::UNIT);
-        crate::walk::leads(level, from, script::standing(to), &state)
+        let to = crate::walk::on_floor_walkmesh_with_rules(level, script::standing(to), book);
+        crate::walk::leads_walkmesh_with_rules(level, from, to, &state, book)
     };
     // The collision's states are one per door, whatever order the doors
     // are read in, so the scripts' sight and perception share one list.
@@ -957,15 +1128,16 @@ pub(super) fn scripts(
     // stands (`script::standing`).
     let spot = |from: Vec3, to: Vec3| {
         let from = from.map(|v| v / collision::UNIT);
-        crate::walk::safe_spot(level, from, script::standing(to)).map_or(to, |[x, y, z]| {
-            math::scale([x, y, z + crate::motion::SOLE_Z], collision::UNIT)
-        })
+        crate::walk::safe_spot_walkmesh_with_rules(level, from, script::standing(to), book)
+            .map_or(to, |[x, y, z]| {
+                math::scale([x, y, z + crate::motion::SOLE_Z], collision::UNIT)
+            })
     };
     // A straight walk is also blocked by a shut door across it, as the
     // executables' direct line test meets the door's walkmesh.
     let walks = |from: Vec3, to: Vec3| {
-        let lift = |at: Vec3| [at[0], at[1], at[2] + rules::scripts::sight::CLEAR_M];
-        crate::walk::straight(level, script::standing(from), script::standing(to))
+        let lift = |at: Vec3| [at[0], at[1], at[2] + book.scripts.sight.clear_m];
+        crate::walk::straight_with_rules(level, script::standing(from), script::standing(to), book)
             && sees(lift(from), lift(to))
     };
     // The last step's, which this step's scripts replace.
@@ -987,6 +1159,7 @@ pub(super) fn scripts(
         travels: &travels,
         pazaak: &pazaak,
         watches: &watches,
+        looting,
         area_sound: area.sound.clone(),
         fade: area.fade,
         world_fade_in: area.world_fade_in,
@@ -999,6 +1172,9 @@ pub(super) fn scripts(
         held: held.world,
     };
     let state = &mut scripts.state;
+    if std::mem::take(&mut state.seed_seen_datapads) {
+        state.record_party_seen_templates(library.items());
+    }
     // What players did with items: taken from containers (before the
     // containers' scripts hear of it), traded, worn.
     let mut out = Out::default();
@@ -1048,30 +1224,56 @@ pub(super) fn scripts(
         .collect();
     super::remains::closed_empty(&view, state, &mut out, &closed_now);
     let taken = super::item_uses::spend(state, library.items(), &view, &mut out, &spent.0);
+    let blacked_out = super::movement::screen_blacked_out(&area, now);
     let (acted, used_items) = seat_actions(
         state,
-        library,
+        (library, &hooks),
         &view,
-        &inputs.0,
+        (&inputs.0, blacked_out),
         &seats,
         &mut scripts.notices,
         &mut out,
     );
-    if level.arena_rules().is_some() {
-        let body = |seat: crate::input::Seat| {
-            seats
-                .iter()
-                .find(|(of, _)| *of == seat)
-                .map(|(_, player)| acting(&view, seat.0, *player))
-        };
-        super::arena::orders(library, &view, state, &inputs.0, body, &mut out);
+    // The arena's orders and the console's cheats (`cheats`).
+    let rules = level.arena_rules();
+    let cheating = (inputs.0.actions().iter())
+        .any(|(_, action)| matches!(action, Action::Arena(_) | Action::Cheat(_)));
+    let mut arena_edits = false;
+    if rules.is_some() || cheating {
+        let bodies: Vec<super::arena::SeatBody> = seats
+            .iter()
+            .map(|&(seat, player)| (seat, player, acting(&view, seat.0, player)))
+            .collect();
+        let cheats = &mut cheats.0;
+        super::cheats::policy(&inputs.0, &bodies, cheats, &mut out);
+        let orders = (&inputs.0, used.0.as_slice());
+        arena_edits = super::arena::orders(
+            library,
+            &view,
+            state,
+            orders,
+            &bodies,
+            (rules, cheats, &mut out),
+            book,
+        );
+        let cheat_orders = (&inputs.0, bodies.as_slice());
+        let arena = (rules.is_some(), cheats);
+        arena_edits |=
+            super::cheats::orders(library, &view, state, cheat_orders, arena, &mut out, book);
     }
-    // The feat lines the minds' talents chose.
-    for &(user, hand, row) in &feat_talents.0 {
+    // The feat lines the minds chose, by a script's talent or by the
+    // engine's chooser.
+    for &(user, hand, row, engine) in &feat_talents.0 {
+        use crate::combat::picks::Picks;
         let who = ObjectId(user.0);
         if let Some(character) = view.thing(who).and_then(|thing| thing.character) {
             let mut sheet = out.sheet(who, character.worn);
-            if crate::combat::picks::Picks::choose(&mut sheet, hand, row) {
+            let chosen = if engine {
+                Picks::steer(&mut sheet, hand, row)
+            } else {
+                Picks::choose(&mut sheet, hand, row)
+            };
+            if chosen {
                 out.changes.push(Change::Sheet { who, sheet });
             }
         }
@@ -1145,6 +1347,7 @@ pub(super) fn scripts(
         left_stores |= state.end_trade(body.0);
     }
     let handled = acted
+        || arena_edits
         || left_stores
         || !taken.is_empty()
         || talents_used
@@ -1152,8 +1355,15 @@ pub(super) fn scripts(
         || !containers.took_all.is_empty()
         || !containers.put.is_empty()
         || locks.used_items;
-    heartbeats(&view, state, clock.msec);
-    super::traps::detect(&view, library, state, &mut out, &mut streams.authority);
+    heartbeats(&view, library, state, clock.msec, book);
+    super::traps::detect(
+        &view,
+        library,
+        state,
+        &mut out,
+        &mut streams.authority,
+        book,
+    );
     let mut handled = super::traps::skill_uses(
         &view,
         level,
@@ -1163,8 +1373,10 @@ pub(super) fn scripts(
         &seats,
         &mut out,
         &mut streams.authority,
+        book,
     ) || handled;
-    triggers(&view, level, library.items(), state, &mut out);
+    triggers(&view, level, library.items(), state, &mut out, book);
+    super::traps::shot(&view, state, &mut out, &shot);
     super::spawners::step(
         &view,
         level,
@@ -1172,8 +1384,17 @@ pub(super) fn scripts(
         state,
         &mut out,
         &mut streams.authority,
+        book,
     );
-    super::traps::opened_and_used(&view, library.items(), state, &mut out, &opened.0, &used.0);
+    super::traps::opened_and_used(
+        &view,
+        library.items(),
+        state,
+        &mut out,
+        &opened.0,
+        &used.0,
+        book,
+    );
     let sight = |from: Vec3, to: Vec3| level.sees(states(), from, to);
     // How much solid stands between two points (metres): the stretch
     // neither end's trace crosses.
@@ -1195,6 +1416,7 @@ pub(super) fn scripts(
         &sight,
         &walls,
         &mut streams.authority,
+        book,
     );
     stealth_loss(&view, state);
     // A state that ended runs its bearer's end-of-round script: its AI
@@ -1252,7 +1474,7 @@ pub(super) fn scripts(
         if removed {
             out.changes.push(Change::Destroy {
                 who: ObjectId(object.0),
-                ms: rules::world::timings::KILLED_PLACEABLE_MS,
+                ms: book.world.timings.killed_placeable_ms,
                 going: None,
             });
         }
@@ -1267,13 +1489,19 @@ pub(super) fn scripts(
             state.pending.push(pending);
         }
     }
-    for (door, by, ok) in &opened.0 {
+    for &(door, by, opening) in &opened.0 {
         let door = ObjectId(door.0);
-        let hook = if *ok { Hook::Open } else { Hook::FailToOpen };
+        let hook = if opening.opened() {
+            Hook::Open
+        } else {
+            Hook::FailToOpen
+        };
         match by {
             Some(by) => {
                 state.last.insert((door.0, script::last::OPENED), by.0);
-                raise_by(&view, state, door, hook, None, ObjectId(by.0));
+                if opening != Opening::Reopened {
+                    raise_by(&view, state, door, hook, None, ObjectId(by.0));
+                }
             }
             None => raise(&view, state, door, hook, None),
         }
@@ -1282,9 +1510,11 @@ pub(super) fn scripts(
     // AI opens the door or bashes a locked one, `k_ai_master`'s 1009):
     // once as the door opens for it, every `BLOCKED_EVERY_MS` while it
     // stays shut.
+    let blocked_every_ms = book.scripts.hooks.blocked_every_ms;
     for &(who, door) in &blocked.0 {
-        let opens = opened.0.contains(&(door, Some(who), true));
-        let again = moment(now, clock.msec, BLOCKED_EVERY_MS, u64::from(who.0));
+        let opens = (opened.0.iter())
+            .any(|&(at, by, opening)| at == door && by == Some(who) && opening.opened());
+        let again = moment(now, clock.msec, blocked_every_ms, u64::from(who.0));
         if opens || again {
             let who = ObjectId(who.0);
             state
@@ -1325,6 +1555,18 @@ pub(super) fn scripts(
         }
         if view.thing(object).and_then(|thing| thing.kind) == Some(ObjectKind::Door) {
             doors.push((object, player));
+        } else if attacking(state, player) {
+            // A use while a script has the user attacking waits behind the
+            // attack, as KOTOR queues a click behind the character's
+            // actions. The script that hears the blow can then clear it.
+            // Peragus's turbolift console is destroyed by an attack on a
+            // hidden object beside it (`a_bash_console`). The blow's script
+            // (`k_destroytu`) clears the player's actions and starts the
+            // conversation that unlocks the door. The console's menu,
+            // opened at once by a use during the attack, held the world
+            // then, so that conversation was refused and the door stayed
+            // locked for good.
+            state.queue(player, script::actions::Action::UseObject { object });
         } else {
             talk_to(&view, state, object, player);
         }
@@ -1341,10 +1583,11 @@ pub(super) fn scripts(
     }
     // Powers that reached someone (C15): at most every `DAMAGED_EVERY_MS`
     // per target and caster, a channel's ticks so one event.
+    let damaged_every_ms = book.world.timings.damaged_every_ms;
     for spell in &spells.0 {
         let (target, caster) = (spell.target.0, spell.caster.0);
         let last = state.watch.spelled.get(&(target, caster));
-        if last.is_some_and(|last| now < last + DAMAGED_EVERY_MS) {
+        if last.is_some_and(|last| now < last + damaged_every_ms) {
             continue;
         }
         state.watch.spelled.insert((target, caster), now);
@@ -1387,7 +1630,7 @@ pub(super) fn scripts(
             dead,
             ..
         } = life;
-        rounds(&view, state, &life);
+        rounds(&view, state, &life, book);
         let hit_at = life.attacker.map_or(0, |(_, at)| at);
         let was = state.watch.seen.insert(
             id.0,
@@ -1397,10 +1640,12 @@ pub(super) fn scripts(
                 dead,
                 hit_at,
                 damaged_at: None,
+                staged_damage: 0,
             },
         );
         let Some(was) = was else { continue };
         let mut damaged_at = was.damaged_at;
+        let staged_damage = was.staged_damage.max(0);
         let by = life.attacker.map(|(by, _)| by);
         if let Some(by) = by {
             state.last.insert((id.0, script::last::DAMAGER), by);
@@ -1415,7 +1660,7 @@ pub(super) fn scripts(
             state.last.insert((id.0, script::last::HOSTILE), by);
             struck_with(state, by);
             let last = state.watch.attacked.get(&(id.0, by));
-            if last.is_none_or(|last| now >= last + DAMAGED_EVERY_MS) {
+            if last.is_none_or(|last| now >= last + damaged_every_ms) {
                 state.watch.attacked.insert((id.0, by), now);
                 raise(&view, state, id, Hook::Attacked, None);
             }
@@ -1425,17 +1670,40 @@ pub(super) fn scripts(
         // (Davik, held at 1 HP by his script, waits for the event that sees
         // him there; the blow taking him from 2 to 1 came inside the wait,
         // and none after can take more).
-        let owed = hp < was.hp && was.alive;
-        let due = damaged_at.is_none_or(|at| now >= at + DAMAGED_EVERY_MS);
+        // A death effect (`EffectDeath`) raises no damaged event: TSL's
+        // death effect signals only the death [verify in K1's exe].
+        // Malachor's Sion, killed so by his last talk's `a_sion`, would
+        // otherwise run his damaged event at 1 HP or less (`k_sion_ud`)
+        // and start the talk again from his body.
+        let total_loss = i64::from(was.hp) - i64::from(hp);
+        let death_effect = total_loss >= i64::from(crate::combat::damage::DEATH_BLOW);
+        let owed = total_loss > 0 && was.alive && !death_effect;
+        let ready = damaged_at.is_none_or(|at| now >= at + damaged_every_ms);
+        // Boss HP-threshold scripts run from OnDamaged (TSL's Darth Nihilus at
+        // 1 HP calling `a_start_ending` -> `ActionStartConversation("852end")`)
+        // have their conversation refused while a world-holding cutscene plays
+        // (`852nih`'s half-HP roar, `view.held`): keep live-combat damaged
+        // events owed until the held conversation ends, while letting staged
+        // cutscene damage (`EffectDamage`, `CutsceneAttack`, assured scripted
+        // attacks — K1's Taris duel intro `k_ptar_fight` -> `k_ptar_dueler_ud`)
+        // run `Hook::Damaged` immediately during the scene for only the staged
+        // portion (leaving any held-back live-combat damage owed until the
+        // scene releases), and still interrupting private talks, matches,
+        // watching and trades at once (`talk.hurt`, `end_trade`).
+        let staged_loss = i64::from(staged_damage).min(total_loss.max(0));
+        let due_loss = if !view.held { total_loss } else { staged_loss };
+        let due = ready && due_loss > 0;
         if owed && due {
             damaged_at = Some(now);
             // In i64: a death's blow is `i32::MAX` hundredths, so the
             // difference is too.
             let scale = i64::from(script::HUNDREDTHS);
-            let lost = (i64::from(was.hp) - i64::from(hp) + scale / 2) / scale;
+            let lost = (due_loss + scale / 2) / scale;
             let lost = u32::try_from(lost).unwrap_or(u32::MAX);
             state.last.insert((id.0, script::last::DAMAGE), lost);
             raise(&view, state, id, Hook::Damaged, None);
+        }
+        if owed && ready {
             // A hurt body's conversation is interrupted (R7), its match
             // paused (R9), its watching stopped (R9a), decided from the
             // damage itself: DLG scripts clear actions mid-talk.
@@ -1477,15 +1745,17 @@ pub(super) fn scripts(
             raise(&view, state, id, Hook::Death, None);
         }
         if !was.dead && dead {
-            let xp = kill_xp(&view, library, state, id);
+            let xp = kill_xp(&view, library, state, id, book);
             state.reward(xp, &mut scripts.notices);
             script::xp::tell_pc_level(library, &view, state);
             if xp > 0 {
-                progressed.0.kills.push(crate::snapshot::Kill {
-                    dead: id.0,
-                    xp,
-                    at_ms: now,
-                });
+                std::sync::Arc::make_mut(&mut progressed.0)
+                    .kills
+                    .push(crate::snapshot::Kill {
+                        dead: id.0,
+                        xp,
+                        at_ms: now,
+                    });
             }
             // A creature not of the party is taken away a while after,
             // leaving its remains (`remains`).
@@ -1494,17 +1764,26 @@ pub(super) fn scripts(
                 .and_then(|thing| thing.character)
                 .is_some_and(|character| character.party);
             if life.creature && !party {
-                super::remains::died(&view, state, id, now);
+                super::remains::died(&view, state, id, now, book);
             }
         }
         if let Some(watched) = state.watch.seen.get_mut(&id.0) {
             watched.damaged_at = damaged_at;
-            if owed && !due && alive {
-                watched.hp = was.hp;
+            if owed && alive {
+                if !due {
+                    watched.hp = was.hp;
+                    watched.staged_damage = staged_damage;
+                } else if view.held && staged_loss < total_loss {
+                    // Only the staged portion fired during the held scene;
+                    // keep the live-combat remainder owed until release.
+                    watched.hp = (i64::from(was.hp) - staged_loss)
+                        .clamp(i64::from(hp), i64::from(was.hp))
+                        as i32;
+                }
             }
         }
     }
-    super::remains::take_away(&view, library, state, &mut out, &dead);
+    super::remains::take_away(&view, library, state, &mut out, &dead, book);
     // Items the party gained and lost: the module's acquire hook for each
     // gained (`GetModuleItemAcquired`; Tatooine's chieftain's map sets a
     // global so), then its unacquire hook for each lost (`GetModuleItemLost`;
@@ -1562,9 +1841,11 @@ pub(super) fn scripts(
         || state.summary_owed
         || !talk.released.is_empty()
         || !talk.barks.is_empty()
-        || !state.levelling.is_empty();
+        || !state.levelling.is_empty()
+        || script::presentation::level_up_dlg_due(library, state, &view);
     if busy {
-        script::run_due(
+        move_meter.swap_into(&mut scripts.report);
+        script::run_due_with_rules(
             library,
             state,
             &view,
@@ -1572,18 +1853,28 @@ pub(super) fn scripts(
             &mut streams.authority,
             &mut scripts.report,
             &mut out,
+            book,
         );
+        // The power hooks, after every cast's impact script has run, on the
+        // casts of rows a Force power menu offers (`crate::hooks`).
+        if !hooks.power.is_empty() {
+            let is_power = |row| library.spell(row).menu != script::Menu::None;
+            crate::hooks::run_power(&hooks.power, &casts, is_power, &mut scripts.state, now);
+        }
+        move_meter.finish(&mut scripts.report, &scripts.state);
         door_speaks(&view, &mut scripts.state, &out.changes, &doors);
         super::traps::forget(&mut scripts.state, &out.changes);
         scripts.state.goals = out.goals;
         scripts.state.intents = out.intents;
         scripts.changes = out.changes;
         scripts.notices.extend(out.notices);
-        progressed.0.statuses.extend(
-            out.statuses
-                .into_iter()
-                .map(|kind| crate::snapshot::Status { kind, at_ms: now }),
-        );
+        if !out.statuses.is_empty() {
+            std::sync::Arc::make_mut(&mut progressed.0).statuses.extend(
+                out.statuses
+                    .into_iter()
+                    .map(|kind| crate::snapshot::Status { kind, at_ms: now }),
+            );
+        }
         float(&mut progressed.0, out.feedback, now);
         scripts.area_sound = out.area_sound;
         scripts.fade = out.fade;
@@ -1609,12 +1900,19 @@ pub(super) fn scripts(
         scripts.notices.extend(out.notices);
         float(&mut progressed.0, out.feedback, now);
         scripts.state.goals.clear();
+        move_meter.swap_into(&mut scripts.report);
+        move_meter.finish(&mut scripts.report, &scripts.state);
+    }
+    // The power hooks on the casts of mod rows that have a shape and no
+    // impact script. Each such row is a Force power, since its shape is one.
+    if !hooks.power.is_empty() && !shaped.0.is_empty() {
+        crate::hooks::run_power(&hooks.power, &shaped.0, |_| true, &mut scripts.state, now);
     }
     // A co-op race leaves once its runs have finished, or the first long
     // enough ago (M10).
     if scripts.new_module.is_none()
         && let Some(course) = game.0.as_mut()
-        && let Some(leaving) = course.leave_due()
+        && let Some(leaving) = course.leave_due_with_rules(book)
     {
         // The first to finish: its globals the real ones, its movies shown.
         if let Some(winner) = course.run(usize::from(leaving.run)) {
@@ -1670,6 +1968,14 @@ pub(super) fn scripts(
                 |(id, avatar, object, player, placed, fighting, sheet, ..)| {
                     let fighter = &fighting?.0;
                     (fighter.alive() && (player.is_some() || placed.is_some())).then(|| {
+                        let persona =
+                            avatar.and_then(|avatar| crate::persona::of(&personas.0, avatar.0));
+                        let hands_locked = crate::script::body_hands_locked(
+                            Some(library),
+                            fighter.look,
+                            object.and_then(|o| o.facts.as_deref()),
+                            persona,
+                        );
                         super::item_uses::Character {
                             id: ObjectId(id.0.0),
                             holder: if in_party(avatar, fighter) {
@@ -1679,6 +1985,7 @@ pub(super) fn scripts(
                             },
                             sheet: sheet_of(sheet, object),
                             used: fighter.pack.used,
+                            hands_locked,
                         }
                     })
                 },
@@ -1725,8 +2032,8 @@ pub(super) fn scripts(
                 &from.containers,
                 &module.name,
             );
-            if holding.0 != goods {
-                holding.0 = goods;
+            if *holding.0 != goods {
+                *std::sync::Arc::make_mut(&mut holding.0) = goods;
             }
             scripts.members = members;
             scripts.open = open;
@@ -1825,25 +2132,54 @@ fn passes_on(
 fn show_progress(state: &State, now_ms: u64, progressed: &mut super::Progressed) {
     use crate::snapshot::{Feedback, Kill, Status};
     let xp = state.xp(crate::inventory::PARTY);
-    let shown = &mut progressed.0;
-    shown
+    let current = &progressed.0;
+    let expired = current
         .kills
-        .retain(|kill| now_ms < kill.at_ms + Kill::SHOWN_MS);
-    shown
-        .feedback
-        .retain(|feedback| now_ms < feedback.at_ms + Feedback::SHOWN_MS);
-    shown
-        .statuses
-        .retain(|status| now_ms < status.at_ms + Status::KEPT_MS);
-    if shown.xp != xp
-        || shown.journal != state.journal
-        || shown.careers != state.careers
-        || shown.unspent != state.unspent
-    {
+        .iter()
+        .any(|kill| now_ms >= kill.at_ms + Kill::SHOWN_MS)
+        || current
+            .feedback
+            .iter()
+            .any(|feedback| now_ms >= feedback.at_ms + Feedback::SHOWN_MS)
+        || current
+            .statuses
+            .iter()
+            .any(|status| now_ms >= status.at_ms + Status::KEPT_MS);
+    let companions: std::collections::BTreeMap<u32, u8> = state
+        .party
+        .available
+        .iter()
+        .filter_map(|(&npc, slot)| Some((slot.object?, npc)))
+        .collect();
+    let unjoined_switch = state.is_object_switch();
+    let differs = current.xp != xp
+        || current.journal != state.journal
+        || current.careers != state.careers
+        || current.unspent != state.unspent
+        || current.companions != companions
+        || current.unjoined_switch != unjoined_switch;
+    if !expired && !differs {
+        return;
+    }
+    let shown = std::sync::Arc::make_mut(&mut progressed.0);
+    if expired {
+        shown
+            .kills
+            .retain(|kill| now_ms < kill.at_ms + Kill::SHOWN_MS);
+        shown
+            .feedback
+            .retain(|feedback| now_ms < feedback.at_ms + Feedback::SHOWN_MS);
+        shown
+            .statuses
+            .retain(|status| now_ms < status.at_ms + Status::KEPT_MS);
+    }
+    if differs {
         shown.journal.clone_from(&state.journal);
         shown.xp = xp;
         shown.careers.clone_from(&state.careers);
         shown.unspent.clone_from(&state.unspent);
+        shown.companions = companions;
+        shown.unjoined_switch = unjoined_switch;
     }
 }
 
@@ -1904,40 +2240,71 @@ fn door_speaks(view: &View, state: &mut State, changes: &[Change], doors: &[(Obj
 /// run all the same, for a script's attack lasts to the end of its round
 /// (`Action::Attack`): a conversation's owner told to spar while its line
 /// pauses (Garrum on Tar'eelok, a mod's `dan13_cort`) ends its attack, and
-/// the resume queued behind it comes.
-fn rounds(view: &View, state: &mut State, life: &Life) {
+/// the resume queued behind it comes. A round a scene's blow began
+/// (`CutsceneAttack`, `script::last::SCENE_ROUND`) ends with no event
+/// either, as TSL's executable ends a cutscene round with no end-of-round
+/// script and no attack of its own queued [verify in K1's exe]: the
+/// Handmaiden, sparring in TSLRCM's `atthand` with blows the scene
+/// scripts, would otherwise turn her own AI on Atton as he stands by, and
+/// Kreia, hearing him shout, would come and kill her.
+fn rounds(view: &View, state: &mut State, life: &Life, book: &rules::RuleBook) {
     let id = life.id;
     if !(life.creature && life.alive && life.in_combat) {
-        state.rounds.remove(&id.0);
+        // A scene's blow is given before its giver is in combat (the blow
+        // lands half a round on): its mark goes only with a fight that was.
+        if state.rounds.remove(&id.0).is_some() {
+            state.last.remove(&(id.0, crate::script::last::SCENE_ROUND));
+        }
         return;
     }
     let now = view.now_ms;
-    let next = state.rounds.entry(id.0).or_insert(now + ROUND_MS);
-    if now >= *next {
-        *next = now + ROUND_MS;
+    let round_ms = book.combat.timing.round_ms;
+    let next = state.rounds.entry(id.0).or_insert(now + round_ms);
+    // A combat round does not end while the character uses an item through
+    // an action. It ends on the first step after the use is over. The
+    // round's AI script clears the character's actions, and that would
+    // break the use off.
+    if now >= *next && !life.using_item {
+        *next = now + round_ms;
         let talking = state.talk.with(id, view.host(&state.party)).is_some();
+        let scene = (state.last).contains_key(&(id.0, crate::script::last::SCENE_ROUND));
         // A character in a grapple finisher decides nothing until it is let
         // go: its AI would change its weapon or use a talent in the hold.
-        if !talking && !life.grappled {
+        if !talking && !scene && !life.grappled {
             raise(view, state, id, Hook::EndRound, None);
         }
     }
 }
 
 /// Each object's heartbeat when its moment in the period comes this step.
-fn heartbeats(view: &View, state: &mut State, msec: u32) {
-    let due = |phase: u64| moment(view.now_ms, msec, HEARTBEAT_MS, phase);
+fn heartbeats(
+    view: &View,
+    library: &script::Library,
+    state: &mut State,
+    msec: u32,
+    book: &rules::RuleBook,
+) {
+    let heartbeat_ms = book.world.timings.heartbeat_ms;
+    let due = |phase: u64| moment(view.now_ms, msec, heartbeat_ms, phase);
     for id in [AREA, MODULE] {
         if due(0) {
             raise(view, state, id, Hook::Heartbeat, None);
         }
     }
+    let has_pc_heartbeat = library
+        .program(script::presentation::PC_HEARTBEAT)
+        .is_some();
     // An encounter's runs on its own clock while it is active
     // (`world::spawners`).
-    let beating =
-        |thing: &&Thing| thing.index.is_some() && thing.kind != Some(ObjectKind::Encounter);
+    let beating = |thing: &&Thing| {
+        (thing.index.is_some() && thing.kind != Some(ObjectKind::Encounter))
+            || thing.character.is_some()
+    };
     for thing in view.things.iter().filter(beating) {
-        if thing.dead() || state.heartless.contains(&thing.id.0) {
+        if thing.dead()
+            || state.heartless.contains(&thing.id.0)
+            || (view.facts(thing.id).is_none() && !has_pc_heartbeat)
+        {
             continue;
         }
         // KOTOR's objects keep each its own timer from when it was
@@ -1963,6 +2330,7 @@ fn triggers(
     catalog: &crate::inventory::Catalog,
     state: &mut State,
     out: &mut Out,
+    book: &rules::RuleBook,
 ) {
     let characters: Vec<&Thing> = view
         .things
@@ -1986,7 +2354,9 @@ fn triggers(
         };
         let inside: Vec<u32> = characters
             .iter()
-            .filter(|thing| super::traps::holds(level, facts, trigger.position, thing.position))
+            .filter(|thing| {
+                super::traps::holds(level, facts, trigger.position, thing.position, book)
+            })
             .map(|thing| thing.id.0)
             .collect();
         let before = state
@@ -1999,7 +2369,15 @@ fn triggers(
                 if let Some(creature) = view.thing(ObjectId(*id))
                     && super::traps::armed(trigger)
                 {
-                    super::traps::spring(view, catalog, state, out, trigger, creature, false);
+                    super::traps::spring(
+                        (view, catalog),
+                        state,
+                        out,
+                        trigger,
+                        creature,
+                        false,
+                        book,
+                    );
                 }
                 if facts.exit().is_none() {
                     raise(view, state, trigger.id, Hook::Enter, Some(ObjectId(*id)));
@@ -2063,13 +2441,45 @@ impl SimWorld {
         &self.world.resource::<Scripts>().state
     }
 
-    /// The scripts' state from a save.
-    pub fn set_script_state(&mut self, state: State) {
-        let mut scripts = self.world.resource_mut::<Scripts>();
-        scripts.state = state;
-        // The goods are gathered from it again on the next step.
-        scripts.members.clear();
-        scripts.gathered = None;
+    pub fn hints(&self) -> crate::script::Hints {
+        self.script_state().hints
+    }
+
+    /// The loading screens' hints, as they stand after one was shown.
+    pub fn set_hints(&mut self, hints: crate::script::Hints) {
+        self.world.resource_mut::<Scripts>().state.hints = hints;
+    }
+
+    /// The scripts' state from a save or a recording.
+    ///
+    /// The reply last picked (`Talk::picked`) is not in the script state's
+    /// bytes. The snapshot carries it (`Told::picked`), so the world keeps
+    /// the one its snapshot shows. A state read back from bytes would
+    /// otherwise forget the reply, the next step would show none, and the
+    /// world would no longer hash as the world that was saved or recorded.
+    pub fn set_script_state(&mut self, mut state: State) {
+        if let Some(talking) = self.world.get_resource::<super::Talking>() {
+            state.talk.picked = talking.0.picked.clone();
+        }
+        let factions = state.factions.clone();
+        {
+            let mut scripts = self.world.resource_mut::<Scripts>();
+            scripts.state = state;
+            // The goods are gathered from it again on the next step.
+            scripts.members.clear();
+            scripts.gathered = None;
+        }
+        // Pre-bump saves only kept script-changed object factions in script state.
+        if !factions.is_empty() {
+            let mut objects = self.world.query::<(&super::Id, &mut super::Object)>();
+            for (id, mut object) in objects.iter_mut(&mut self.world) {
+                if object.state.faction.is_none()
+                    && let Some(&faction) = factions.get(&id.0.0)
+                {
+                    object.state.faction = Some(faction);
+                }
+            }
+        }
     }
 
     /// Where scripted moves route objects now (units), by id.
@@ -2171,6 +2581,7 @@ impl SimWorld {
         state.talk.conversations.clear();
         state.talk.asked.clear();
         state.talk.barks.clear();
+        state.talk.picked = None;
         // Trades end with the module left (its stores stay in it), and
         // matches (an exit's: a script's ended as it asked).
         state.trades.clear();
@@ -2184,14 +2595,14 @@ impl SimWorld {
         // that died in place keeps its dying clip, so it still lies as the
         // clip left it when the party comes back. Without the clip the views
         // drop it as a ragdoll again (the krayt dragon's body fell through
-        // the dunes).
+        // the dunes). A loop played until stopped loops on as well
+        // (`Acting::outlives_a_clear`).
         for mut fighting in self
             .world
             .query::<&mut Fighting>()
             .iter_mut(&mut self.world)
         {
-            let dying = |acting: Acting| acting.animation == crate::combat::death::DIE;
-            if !fighting.0.acting.is_some_and(dying) {
+            if !fighting.0.acting.is_some_and(Acting::outlives_a_clear) {
                 fighting.0.acting = None;
             }
             // The new area makes its bodies afresh: a script's lit saber
@@ -2224,7 +2635,8 @@ impl SimWorld {
                     .placements()
                     .filter_map(|(number, facts)| Some((*ids.get(&number)?, facts)))
                     .collect();
-                let balanced = come_alive(state, library, &placed);
+                let book = self.world.resource::<super::RuleBookRes>().0.clone();
+                let balanced = come_alive(state, library, &placed, &book);
                 self.balance(balanced);
             }
             let mut players: Vec<(u8, ObjectId)> = self
@@ -2258,9 +2670,9 @@ impl SimWorld {
             // CSWSArea::AddObjectToArea signals script event 12 for a
             // creature, a player's or not; the module's OnClientEnter is a
             // client's alone). So a script asking whether the one entering
-            // is GetFirstPC finds the leader among them while a companion
-            // leads (232TEL's k_232_enter gives the Exile back after
-            // Bao-Dur led the party in). The order [verify in the exe].
+            // is GetFirstPC finds the main character among them, even while
+            // a companion leads (232TEL's k_232_enter gives the Exile back
+            // after Bao-Dur led the party in). The order [verify in the exe].
             let bodies: BTreeSet<u32> = self
                 .world
                 .query::<&Id>()
@@ -2333,8 +2745,9 @@ impl SimWorld {
                 .iter()
                 .map(|(_, id, facts)| (*id, facts.as_ref()))
                 .collect();
+            let book = self.world.resource::<super::RuleBookRes>().0.clone();
             let state = &mut self.world.resource_mut::<Scripts>().into_inner().state;
-            let balanced = come_alive(state, library, &placed);
+            let balanced = come_alive(state, library, &placed, &book);
             self.balance(balanced);
         }
         self.world.resource_mut::<super::Module>().reconciled = Some(report);
@@ -2374,6 +2787,7 @@ fn come_alive(
     state: &mut State,
     library: &crate::script::Library,
     placed: &[(u32, &crate::module::ObjectData)],
+    book: &rules::RuleBook,
 ) -> Vec<(u32, Sheet)> {
     for (id, facts) in placed {
         let creature = facts.kind == crate::module::ObjectKind::Creature;
@@ -2389,15 +2803,22 @@ fn come_alive(
         .iter()
         .filter_map(|(id, facts)| {
             let set = library.experience().balance(facts.multiplier_set)?;
-            Some((*id, set.scaled(facts.sheet?, pc_level)))
+            Some((*id, set.scaled_with_rules(facts.sheet?, pc_level, book)))
         })
         .collect()
 }
 
 /// The feedback the step floated over objects (`Progress::feedback`), from
 /// `now`.
-fn float(progress: &mut crate::snapshot::Progress, feedback: Vec<(ObjectId, u32)>, now: u64) {
-    progress
+fn float(
+    progress: &mut std::sync::Arc<crate::snapshot::Progress>,
+    feedback: Vec<(ObjectId, u32)>,
+    now: u64,
+) {
+    if feedback.is_empty() {
+        return;
+    }
+    std::sync::Arc::make_mut(progress)
         .feedback
         .extend(
             feedback

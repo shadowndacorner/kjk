@@ -326,7 +326,7 @@ fn run_cycle(
             // The recording starts in the first module.
             None => {
                 recorder = Some(
-                    sim::Recorder::new(rate.hz(), last.clone(), world.level().id(), 100, world.stance_ids())
+                    sim::Recorder::new(rate.hz(), last.clone(), world.level(), 100, world.stance_ids())
                         .with_script(world.script_state().clone()),
                 )
             }
@@ -526,6 +526,8 @@ pub fn cycle_verb(
         snapshot: end.clone(),
         script: world.script_state().clone(),
         stances: world.stance_ids(),
+        power_labels: world.power_labels(),
+        feat_labels: world.feat_labels(),
     }
     .encode();
     let loaded = sim::Save::decode(&save)

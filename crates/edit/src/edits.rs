@@ -79,7 +79,7 @@ impl<'a> Editor<'a> {
             return Err(format!("{credits} credits: credits are never below 0"));
         }
         self.save.script.gold = credits;
-        self.save.snapshot.goods.gold = credits;
+        std::sync::Arc::make_mut(&mut self.save.snapshot.goods).gold = credits;
         Ok(())
     }
 
@@ -88,7 +88,7 @@ impl<'a> Editor<'a> {
     pub fn set_party_xp(&mut self, xp: i32) -> Result<(), String> {
         let party = sim::inventory::PARTY;
         self.save.script.set_xp(party, xp);
-        self.save.snapshot.progress.xp = self.save.script.xp(party);
+        std::sync::Arc::make_mut(&mut self.save.snapshot.progress).xp = self.save.script.xp(party);
         Ok(())
     }
 
@@ -99,7 +99,7 @@ impl<'a> Editor<'a> {
         }
         self.save.script.set_quest(tag, entry, true);
         let journal = self.save.script.journal.clone();
-        self.save.snapshot.progress.journal = journal;
+        std::sync::Arc::make_mut(&mut self.save.snapshot.progress).journal = journal;
         Ok(())
     }
 
@@ -245,7 +245,7 @@ impl Editor<'_> {
     /// `holder` as an item's use limits ask of it: its sheet's alignment,
     /// race, feats and scores, the classes its career gives, the game's
     /// rules.
-    fn wearer(&self, holder: u32, sheet: &sim::combat::sheet::Sheet, player: bool) -> Wearer {
+    fn wearer(&self, holder: u32, sheet: &sim::combat::sheet::Sheet, is_pc: bool) -> Wearer {
         let mut classes = [u8::MAX; 2];
         if let Some(career) = self.save.script.careers.get(&holder) {
             for (into, (class, _)) in classes.iter_mut().zip(career) {
@@ -266,7 +266,7 @@ impl Editor<'_> {
             feats: sheet.feats,
             gender: 0,
             abilities: sheet.abilities,
-            player,
+            is_pc,
             tag: String::new(),
             tsl: passive::Game::named(game) == passive::Game::Tsl,
             // The editor warns of limits rather than holding to them, and a

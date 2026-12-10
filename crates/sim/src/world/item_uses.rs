@@ -28,6 +28,9 @@ pub use probes::probes;
 #[cfg(feature = "probes")]
 pub use probes::activated::probes as activated_probes;
 
+#[cfg(feature = "probes")]
+pub use probes::hands_locked_probes;
+
 /// A character as the step found it: who holds its carried items (the
 /// party, or itself), its sheet and its uses not yet taken from them.
 #[derive(Clone, PartialEq)]
@@ -36,6 +39,7 @@ pub(super) struct Character {
     pub holder: u32,
     pub sheet: Sheet,
     pub used: [u8; KINDS],
+    pub hands_locked: bool,
 }
 
 /// The uses made this step (by user and row) taken from the goods: the
@@ -53,11 +57,46 @@ pub(super) fn spend(
         .filter(|(user, row)| {
             let user = ObjectId(user.0);
             state
-                .casting(catalog, holder(view, user), user, *row)
+                .casting(catalog, holder(view, &state.party, user), user, *row)
                 .is_some_and(|item| state.spend(catalog, out, item))
         })
         .map(|(user, row)| (user.0, *row))
         .collect()
+}
+
+/// The `spells.2da` rows of the devices among `held` (items with their uses
+/// left) that a character of race `race` may use (`inventory::device_row`),
+/// each row once, lowest first. An item with no use left is not counted.
+fn device_rows<'a>(
+    library: &Library,
+    race: u8,
+    held: impl IntoIterator<Item = (u16, &'a ItemFacts)>,
+) -> Vec<u16> {
+    let mut rows: Vec<u16> = held
+        .into_iter()
+        .filter(|(uses, _)| *uses > 0)
+        .filter_map(|(_, facts)| {
+            crate::inventory::device_row(facts, race, |row| library.item_row(row))
+        })
+        .collect();
+    rows.sort_unstable();
+    rows.dedup();
+    rows
+}
+
+/// The `spells.2da` rows of the devices the party carries that a character
+/// of race `race` may use (`device_rows`).
+pub(super) fn party_devices(state: &State, library: &Library, race: u8) -> Vec<u16> {
+    let catalog = library.items();
+    let held = state
+        .items
+        .held_by(crate::inventory::PARTY)
+        .filter(|(_, item)| item.slot.is_none())
+        .filter_map(|(_, item)| {
+            let facts = state.item_facts(catalog, &item.template)?;
+            Some((item.uses(facts), facts))
+        });
+    device_rows(library, race, held)
 }
 
 /// Each character's usable kinds as its holder's goods have them, where
@@ -118,23 +157,36 @@ pub(super) fn usable(
                 _ => None,
             })
             .unwrap_or(character.sheet);
-        let items = crate::inventory::usable(
-            sheet.race,
-            holders
-                .iter()
-                .filter_map(|holder| ready.get(holder))
-                .flatten()
-                .map(|(uses, facts)| (*uses, *facts)),
-            |row| library.item_row(row),
-            (from != who.0).then_some(&sheet.picks),
-        );
+        let items = if character.hands_locked {
+            [None; KINDS]
+        } else {
+            crate::inventory::usable(
+                sheet.race,
+                holders
+                    .iter()
+                    .filter_map(|holder| ready.get(holder))
+                    .flatten()
+                    .map(|(uses, facts)| (*uses, *facts)),
+                |row| library.item_row(row),
+                (from != who.0).then_some(&sheet.picks),
+            )
+        };
         let took = |row: u16| {
             taken
                 .iter()
                 .filter(|(user, of)| *user == who.0 && *of == row)
                 .count()
         };
-        if items == sheet.items && taken.iter().all(|(user, _)| *user != who.0) {
+        // A party member's bar takes each device the party carries the
+        // first time the party carries it (`Bar::place_devices`).
+        let mut bar = sheet.bar;
+        if from != who.0 {
+            let carried = ready.get(&from).into_iter().flatten();
+            let devices = device_rows(library, sheet.race, carried.copied());
+            bar.place_devices(&devices);
+        }
+        if items == sheet.items && bar == sheet.bar && taken.iter().all(|(user, _)| *user != who.0)
+        {
             continue;
         }
         let used = std::array::from_fn(|at| {
@@ -151,7 +203,11 @@ pub(super) fn usable(
         });
         changes.push(Change::Usable {
             who,
-            sheet: Sheet { items, ..sheet },
+            sheet: Sheet {
+                items,
+                bar,
+                ..sheet
+            },
             used,
         });
     }
