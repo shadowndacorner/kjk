@@ -1,0 +1,29 @@
+name: generate rulebook PR 124
+on:
+  push:
+    branches: [ci/rulebook-pr124]
+permissions:
+  contents: read
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: rustup toolchain install
+      - name: Generate rulebook
+        run: cargo xtask rulebook
+      - name: Generated changes
+        run: |
+          echo 'RULEBOOK_DIFF_BEGIN'
+          git -c color.ui=never diff -- docs/RULEBOOK.md
+          echo 'RULEBOOK_DIFF_END'
+          sha256sum docs/RULEBOOK.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: generated-rulebook-pr124
+          path: docs/RULEBOOK.md
+          if-no-files-found: error
