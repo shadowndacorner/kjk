@@ -1693,9 +1693,9 @@ pub const REGENERATE_FEAT_RATE: f32 = rules::force::tsl_regeneration::FORCE_FEAT
 
 /// TSL's Force point regeneration for one step of `msec` (its executable's
 /// `HandleFPRegeneration`, which replaces C13 in TSL): a rate of the
-/// table's out-of-combat base, or in a real fight its in-combat base (Niman
-/// and Force Affinity a share of the other, `forms::fp_base`); plus its
-/// Wisdom modifier times the table's bonus, `REGENERATE_FEAT_RATE` with
+/// table's out-of-combat base, or in a real fight the shared absolute base
+/// and Wisdom rate plus the original form's incremental bonus (`forms::fp_base`);
+/// plus its Wisdom modifier times the table's extra bonus, `REGENERATE_FEAT_RATE` with
 /// `REGENERATE_FEAT`, each regeneration effect's percent (`effect_percent`)
 /// and Force Focus's (`forms::fp_bonus`); then the room's Force rating
 /// (`rating`) takes that share off for the dark or adds it for the light
@@ -1735,8 +1735,14 @@ pub fn regenerate_tsl_with_rules(
     let tsl = &book.force.tsl_regeneration;
     let dark = tsl.dark_below;
     let light = tsl.light_from;
+    let most = i32::from(sheet.force_points()) + over.max(0);
     let mut rate = if fighting {
-        forms::fp_base_with_rules(sheet, table.out_of_combat, table.in_combat, book)
+        // Express the shared absolute rate in the table's pool-per-interval
+        // units. Preserve a form's incremental bonus, not its old base.
+        let base = combat_rate_with_rules(sheet, 0, book) as f32 * table.time.max(0.0001)
+            / (100.0 * most.max(1) as f32);
+        base + (forms::fp_base_with_rules(sheet, table.out_of_combat, table.in_combat, book)
+            - table.in_combat)
     } else {
         table
             .out_of_combat
@@ -1754,7 +1760,6 @@ pub fn regenerate_tsl_with_rules(
     } else if sheet.good_evil >= light {
         rate += shift;
     }
-    let most = i32::from(sheet.force_points()) + over.max(0);
     let max_fp = most * 100;
     if *fp >= max_fp && rate >= 0.0 && state.fp_carry >= 0 {
         if state.fp_carry != 0 {
@@ -1830,7 +1835,7 @@ pub fn regenerate_with_rules(
     }
 }
 
-/// How fast a character with Force points regains them in combat in KOTOR 1,
+/// The shared unmodified combat regeneration rate for Force users,
 /// in hundredths of a point a second. The base is `force.pool.combat_rate`
 /// plus `force.pool.wisdom_rate` for each point of the Wisdom modifier, and
 /// never less than `force.pool.combat_rate`. Regeneration effects then add

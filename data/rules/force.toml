@@ -21,18 +21,15 @@ the target's maximum vitality points or Force points.
 [pool]
 title = "Force Points"
 summary = """
-In KOTOR 1, a character regenerates Force points at two rates. Out of
-combat, the points return 1 at a time, and an empty pool refills completely
-in {force.pool.refill_ms:s}, whatever its size. In combat, the character
-regenerates {force.pool.combat_rate:fp} per second, plus
-{force.pool.wisdom_rate:fp} per second for each point of the character's
-Wisdom modifier. A character never regenerates less than
-{force.pool.combat_rate:fp} per second in combat. Items and effects that
-raise Force point regeneration add their percentage to the rate in combat.
-Enemies follow the same rules. After a character uses a Force power that
-costs Force points, the character's Force points do not regenerate for
-{force.pool.cast_pause_ms:s}. In KOTOR 2, the party regenerates Force
-points by KOTOR 2's own rule, described at the end of this chapter.
+In KOTOR 1 and KOTOR 2, a Force user regenerates Force points at two rates.
+Out of combat, an unmodified pool refills in {force.pool.refill_ms:s}.
+In combat, the base rate is {force.pool.combat_rate:fp} per second, plus
+{force.pool.wisdom_rate:fp} per second for each positive point of the
+character's Wisdom modifier, independent of the size of the pool.
+KOTOR 1 enemies follow the same rules; KOTOR 2 retains party-only
+regeneration and its additional modifiers described below. After a
+character uses a Force power that costs Force points, regeneration pauses
+for {force.pool.cast_pause_ms:s}.
 """
 detail = """
 A party member counts as in combat while a hostile enemy is fighting near the
@@ -71,11 +68,11 @@ applies = ["kind:force"]
 [pool.combat_rate]
 name = "Force Point Regeneration in Combat"
 type = "i32"
-value = 100
+value = 300
 unit = "hundredths FP"
 range = [0, 2000]
-summary = "In KOTOR 1, a character with Force points regenerates {force.pool.combat_rate:fp} per second in combat, plus the bonus for Wisdom. A character never regenerates less than this in combat."
-source = "ours (Force rebalance, rule 1)"
+summary = "In both games, the unmodified combat regeneration rate is {force.pool.combat_rate:fp} per second, plus the bonus for positive Wisdom modifiers. Other regeneration modifiers and pauses still apply."
+source = "fork owner decision, 2026-12-10"
 see = "sim::combat::force::combat_rate"
 applies = ["kind:force"]
 
@@ -85,7 +82,7 @@ type = "i32"
 value = 50
 unit = "hundredths FP"
 range = [0, 1000]
-summary = "In KOTOR 1, a character in combat regenerates {force.pool.wisdom_rate:fp} more per second for each point of the character's Wisdom modifier. A character with 18 Wisdom has a modifier of +4 and regenerates 3 Force points per second in combat."
+summary = "In both games, combat regeneration gains {force.pool.wisdom_rate:fp} per second for each positive point of the character's Wisdom modifier. Negative Wisdom modifiers do not reduce the unmodified base."
 source = "ours (Force rebalance, rule 1)"
 see = "sim::combat::force::combat_rate"
 applies = ["kind:force"]
@@ -1659,11 +1656,12 @@ applies = ["feat:FORCE_JUMP", "feat:FORCE_JUMP_ADVANCED", "feat:FORCE_JUMP_MASTE
 [tsl_regeneration]
 title = "Regeneration in KOTOR 2"
 summary = """
-In KOTOR 2, only the party's Force users regenerate Force points. The
-regeneration rate is the sum of several parts. The first part is the base
-rate, which is different in and out of combat. Out of combat, the base rate
-refills an unmodified pool in {force.pool.refill_ms:s}. Niman and Force
-Affinity raise the base rate in combat. The Wisdom modifier adds a bonus.
+In KOTOR 2, only the party's Force users regenerate Force points.
+Out of combat, an unmodified pool refills in {force.pool.refill_ms:s}.
+In combat, the shared absolute base and Wisdom bonus apply instead of
+the table's combat base. Niman and Force Affinity add the difference
+between their original form rate and the table's combat base.
+Any extra Wisdom bonus from the table is retained.
 Regenerate Force Points adds {force.tsl_regeneration.force_feat_rate:bare}.
 Items and effects add their own bonuses. The Force Focus form adds
 {forms.focus.fp_bonus:bare}. Finally, every area has a Force rating. The

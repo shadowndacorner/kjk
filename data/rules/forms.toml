@@ -204,9 +204,8 @@ see = "sim::combat::forms::deflection"
 title = "Niman (Form VI)"
 summary = """
 Grants +{forms.niman.to_hit:bare} to hit, +{forms.niman.defence:bare}
-Defense, +{forms.niman.deflection:bare} to blaster deflection, and
-{forms.niman.fp_base:bare}× out-of-combat Force regeneration while in
-combat.
+Defense, +{forms.niman.deflection:bare} to blaster deflection, and an
+additional combat Force regeneration bonus based on the original table.
 """
 applies = ["spell:FORM_SABER_VI_NIMAN"]
 
@@ -240,7 +239,7 @@ name = "Niman Force Regeneration"
 value = 0.3
 unit = "×"
 range = [0, 2]
-summary = "In combat, Force points regenerate at {forms.niman.fp_base:bare}× your out-of-combat rate."
+summary = "In combat, Force regeneration gains the difference between {forms.niman.fp_base:bare}× the table's original out-of-combat rate and its original combat rate."
 source = "TSL's executable (`HandleFPRegeneration`)"
 see = "sim::combat::forms::fp_base"
 
@@ -302,7 +301,7 @@ see = "sim::combat::forms::fp_bonus"
 
 [affinity]
 title = "Force Affinity (Force Form III)"
-summary = "In combat, Force points regenerate at {forms.affinity.fp_base:bare}× your out-of-combat rate."
+summary = "In combat, Force regeneration gains the difference between {forms.affinity.fp_base:bare}× the table's original out-of-combat rate and its original combat rate."
 applies = ["spell:FORM_FORCE_III_AFFINITY"]
 
 [affinity.fp_base]
@@ -310,7 +309,7 @@ name = "Force Affinity Regeneration"
 value = 0.6
 unit = "×"
 range = [0, 2]
-summary = "In combat, Force points regenerate at {forms.affinity.fp_base:bare}× your out-of-combat rate."
+summary = "In combat, Force regeneration gains the difference between {forms.affinity.fp_base:bare}× the table's original out-of-combat rate and its original combat rate."
 source = "TSL's executable (`HandleFPRegeneration`)"
 see = "sim::combat::forms::fp_base"
 

@@ -5446,18 +5446,15 @@ the target's maximum vitality points or Force points.
 
 ### <a id="force-pool"></a>Force Points
 
-In KOTOR 1, a character regenerates Force points at two rates. Out of
-combat, the points return 1 at a time, and an empty pool refills completely
-in 15 seconds, whatever its size. In combat, the character
-regenerates 1 Force point per second, plus
-0.5 Force points per second for each point of the character's
-Wisdom modifier. A character never regenerates less than
-1 Force point per second in combat. Items and effects that
-raise Force point regeneration add their percentage to the rate in combat.
-Enemies follow the same rules. After a character uses a Force power that
-costs Force points, the character's Force points do not regenerate for
-1 second. In KOTOR 2, the party regenerates Force
-points by KOTOR 2's own rule, described at the end of this chapter.
+In KOTOR 1 and KOTOR 2, a Force user regenerates Force points at two rates.
+Out of combat, an unmodified pool refills in 15 seconds.
+In combat, the base rate is 3 Force points per second, plus
+0.5 Force points per second for each positive point of the
+character's Wisdom modifier, independent of the size of the pool.
+KOTOR 1 enemies follow the same rules; KOTOR 2 retains party-only
+regeneration and its additional modifiers described below. After a
+character uses a Force power that costs Force points, regeneration pauses
+for 1 second.
 
 A party member counts as in combat while a hostile enemy is fighting near the
 party, or during a friendly-fire duel. Any other character counts as in
@@ -5485,15 +5482,15 @@ An empty pool of Force points refills in 15 seconds out of combat, whatever its 
 
 <sub>Source: the owner's decision, 2026-11-30, faster than JA's 20 s and TSL's 90 s. Code: `sim::combat::force::regen_every`.</sub>
 
-<a id="force-pool-combat-rate"></a>**Force Point Regeneration in Combat** = **1 Force point** (`100 hundredths FP`) · `force.pool.combat_rate`
+<a id="force-pool-combat-rate"></a>**Force Point Regeneration in Combat** = **3 Force points** (`300 hundredths FP`) · `force.pool.combat_rate`
 
-In KOTOR 1, a character with Force points regenerates 1 Force point per second in combat, plus the bonus for Wisdom. A character never regenerates less than this in combat.
+In both games, the unmodified combat regeneration rate is 3 Force points per second, plus the bonus for positive Wisdom modifiers. Other regeneration modifiers and pauses still apply.
 
-<sub>Source: ours (Force rebalance, rule 1). Code: `sim::combat::force::combat_rate`.</sub>
+<sub>Source: fork owner decision, 2026-12-10. Code: `sim::combat::force::combat_rate`.</sub>
 
 <a id="force-pool-wisdom-rate"></a>**Wisdom Bonus to Regeneration** = **0.5 Force points** (`50 hundredths FP`) · `force.pool.wisdom_rate`
 
-In KOTOR 1, a character in combat regenerates 0.5 Force points more per second for each point of the character's Wisdom modifier. A character with 18 Wisdom has a modifier of +4 and regenerates 3 Force points per second in combat.
+In both games, combat regeneration gains 0.5 Force points per second for each positive point of the character's Wisdom modifier. Negative Wisdom modifiers do not reduce the unmodified base.
 
 <sub>Source: ours (Force rebalance, rule 1). Code: `sim::combat::force::combat_rate`.</sub>
 
@@ -6001,7 +5998,7 @@ A gripped target moves at 0.2× speed (0.8× under a speed power).
 Lasts 10 seconds (Burst of Speed),
 15 seconds (Knight Speed), or
 20 seconds (Master Speed). Increases your movement speed
-to 1.15× in combat and
+to 1.5× in combat and
 1.5× out of combat. Force points do not
 regenerate while active.
 
@@ -6011,11 +6008,11 @@ description. Out of combat, you move at the full KOTOR bonus
 Suppression ends Burst of Speed and Knight Speed; Force Breach ends all
 three.
 
-<a id="force-speed-scale"></a>**Speed Bonus** = **×1.15** · `force.speed.scale`
+<a id="force-speed-scale"></a>**Speed Bonus** = **×1.5** · `force.speed.scale`
 
-All three ranks increase combat movement speed to 1.15×.
+All three ranks increase combat movement speed to 1.5×.
 
-<sub>Source: the owner's call, over JA's 1.7. Code: `sim::world::powers::Cast::upkeep`.</sub>
+<sub>Source: the owner's request in shadowndacorner/kjk#26 (opened 2026-11-22). Code: `sim::world::powers::Cast::upkeep`.</sub>
 
 <a id="force-speed-length-ms"></a>**Speed Duration** = **10 seconds / 15 seconds / 20 seconds** (`10000 / 15000 / 20000 ms`) · `force.speed.length_ms`
 
@@ -6565,11 +6562,12 @@ high as a rank 2 jump and charges for longer, so its divisor is larger.
 
 ### <a id="force-tsl-regeneration"></a>Regeneration in KOTOR 2
 
-In KOTOR 2, only the party's Force users regenerate Force points. The
-regeneration rate is the sum of several parts. The first part is the base
-rate, which is different in and out of combat. Out of combat, the base rate
-refills an unmodified pool in 15 seconds. Niman and Force
-Affinity raise the base rate in combat. The Wisdom modifier adds a bonus.
+In KOTOR 2, only the party's Force users regenerate Force points.
+Out of combat, an unmodified pool refills in 15 seconds.
+In combat, the shared absolute base and Wisdom bonus apply instead of
+the table's combat base. Niman and Force Affinity add the difference
+between their original form rate and the table's combat base.
+Any extra Wisdom bonus from the table is retained.
 Regenerate Force Points adds 0.25.
 Items and effects add their own bonuses. The Force Focus form adds
 0.5. Finally, every area has a Force rating. The
@@ -7191,9 +7189,8 @@ Grants +2 to blaster bolt deflection.
 ### <a id="forms-niman"></a>Niman (Form VI)
 
 Grants +1 to hit, +1
-Defense, +1 to blaster deflection, and
-0.3× out-of-combat Force regeneration while in
-combat.
+Defense, +1 to blaster deflection, and an
+additional combat Force regeneration bonus based on the original table.
 
 <a id="forms-niman-to-hit"></a>**Niman Attack Bonus** = **1** · `forms.niman.to_hit`
 
@@ -7215,7 +7212,7 @@ Grants +1 to blaster bolt deflection.
 
 <a id="forms-niman-fp-base"></a>**Niman Force Regeneration** = **×0.3** · `forms.niman.fp_base`
 
-In combat, Force points regenerate at 0.3× your out-of-combat rate.
+In combat, Force regeneration gains the difference between 0.3× the table's original out-of-combat rate and its original combat rate.
 
 <sub>Source: TSL's executable (`HandleFPRegeneration`). Code: `sim::combat::forms::fp_base`.</sub>
 
@@ -7264,11 +7261,11 @@ Adds +0.5 to Force regeneration.
 
 ### <a id="forms-affinity"></a>Force Affinity (Force Form III)
 
-In combat, Force points regenerate at 0.6× your out-of-combat rate.
+In combat, Force regeneration gains the difference between 0.6× the table's original out-of-combat rate and its original combat rate.
 
 <a id="forms-affinity-fp-base"></a>**Force Affinity Regeneration** = **×0.6** · `forms.affinity.fp_base`
 
-In combat, Force points regenerate at 0.6× your out-of-combat rate.
+In combat, Force regeneration gains the difference between 0.6× the table's original out-of-combat rate and its original combat rate.
 
 <sub>Source: TSL's executable (`HandleFPRegeneration`). Code: `sim::combat::forms::fp_base`.</sub>
 
@@ -12013,7 +12010,7 @@ slows down to its own speeds over 0.5 seconds.
 
 A character can move at the same walking and running speeds in combat as out of combat.
 
-In combat, the speed powers still make a Jedi move 1.15 times as fast. When this rule is off, a character in combat runs at 6.4 meters per second instead.
+In combat, the speed powers still make a Jedi move 1.5 times as fast. When this rule is off, a character in combat runs at 6.4 meters per second instead.
 
 <sub>Source: the owner's call, 2026-11-12: no speed-up in combat. Code: `sim::world::movement`.</sub>
 
