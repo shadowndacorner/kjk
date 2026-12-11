@@ -419,7 +419,9 @@ fn party_combat_state_gates_refill_for(tsl: bool) -> Result<String, String> {
         step(&mut world, Command::default());
     }
     let kiting_fp = fp(&mut world)?;
-    fight(&mut world, |fighter| fighter.force.cast_pause_until = u64::MAX)?;
+    fight(&mut world, |fighter| {
+        fighter.force.cast_pause_until = u64::MAX
+    })?;
     for _ in 0..1000 / MSEC {
         step(&mut world, Command::default());
     }
