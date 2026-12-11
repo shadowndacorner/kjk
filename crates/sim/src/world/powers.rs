@@ -2721,11 +2721,16 @@ impl Cast<'_, '_> {
                 )
                 || fighter.combat_until > now
         };
+        // The same regeneration restrictions apply in both games.
+        let paused = fighter.force.pausing(now)
+            || (!duel && (fighter.saber.in_special() || fighter.saber.flying()));
         match self.fp_regeneration.filter(|_| sheet.max_fp > 0) {
             // TSL's: its party's Force users alone regenerate, by its rule
             // (its other creatures never do).
             Some(table) => {
-                if party {
+                if party && paused {
+                    fighter.force.fp_carry = 0;
+                } else if party {
                     let percent = fighter.effects.sum(Modifies::FpRegen, now);
                     let rating = module.map_or(0, |module| {
                         module.force.rating(scale(origin, collision::UNIT))
@@ -2738,11 +2743,6 @@ impl Cast<'_, '_> {
                 }
             }
             None => {
-                // Under JA's rules, a saber special or flying saber holds JA's
-                // shared Force pool; under Advanced combat, Stamina is its own
-                // bar and saber moves or blocks never pause Force regeneration.
-                let paused = fighter.force.pausing(now)
-                    || (!duel && (fighter.saber.in_special() || fighter.saber.flying()));
                 // In a KOTOR 1 fight a character with Force points regains
                 // a flat rate a second (`force::combat_rate`). Stamina, and
                 // stages that run no scripts, keep the out-of-combat refill.

@@ -2528,6 +2528,10 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   seconds, in combat and out of it. Stages that run no game scripts keep the
   15-second refill in combat too. TSL keeps its own regeneration in combat
   and uses the 15-second base refill out of combat (Q-0760).
+- Fork override (2026-12-10): both games use the same absolute combat
+  base and positive Wisdom bonus, with KOTOR 2's party-only eligibility,
+  incremental form bonuses, feat, effect and area modifiers retained.
+  See the live rulebook for the current base.
 - Ours:       `sim::combat::force::combat_rate`,
   `sim::combat::force::regenerate_fighting`, the regeneration step in
   `sim::world::powers`; `force.pool.combat_rate` and
@@ -2553,6 +2557,8 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   it is paid for. A thrown lightsaber counts as such a power. Lightning and
   a grip still stop regeneration while they run, and a drain power still
   pauses it with each strike.
+- Fork override (2026-12-10): the shared pause predicate also gates the
+  KOTOR 2 regeneration path, clearing fractional carry while paused.
 - Ours:       `ForceState::cast_pause_until` and `ForceState::pausing` in
   `sim::combat::force`, `Cast::pay` in `sim::world::powers`;
   `force.pool.cast_pause_ms` in `data/rules/force.toml`

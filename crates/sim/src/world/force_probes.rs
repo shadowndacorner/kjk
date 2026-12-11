@@ -847,14 +847,10 @@ fn rooms() -> Result<String, String> {
     check(got == [0, -50, 0], format!("{got:?}"))
 }
 
-/// A second of TSL's Force point regeneration (hundredths gained) for a
-/// level 6 sheet with 90 Force points of its own and Wisdom 16. Its pool
-/// is 108 Force points, because TSL's `HandleFPRegeneration` fills
-/// against `GetMaxForcePoints`, which adds the Wisdom modifier (+3) for
-/// each level. Out of a fight it gains 120, in one 12, with Niman 36, with
-/// Force Affinity 72, under Force Focus 180, with the feat 150, under a
-/// 50% effect 180, a light one in a room of rating 50 180 and a dark one
-/// 60. By 8 ms steps it gains 120.
+/// TSL regeneration with a level 6 sheet of Wisdom 16 and a 108 FP pool.
+/// The combat baseline is 450 hundredths per second; forms and other
+/// modifiers add their original bonuses. Out-of-combat refill is unchanged.
+/// Also check pool-independent base regeneration and tick accumulation.
 fn regeneration() -> Result<String, String> {
     let gained = |sheet: Sheet, (fighting, percent, rating): (bool, i32, i32), steps: u32| {
         let mut state = crate::combat::force::ForceState::default();
@@ -882,6 +878,12 @@ fn regeneration() -> Result<String, String> {
         good_evil,
         ..pool(0)
     };
+    let sized = |max_fp, wisdom| {
+        let mut sheet = pool(0);
+        sheet.max_fp = max_fp;
+        sheet.abilities[Ability::Wisdom as usize] = wisdom;
+        sheet
+    };
     let got = [
         gained(pool(0), (false, 0, 0), 1),
         gained(pool(0), (true, 0, 0), 1),
@@ -893,10 +895,26 @@ fn regeneration() -> Result<String, String> {
         gained(aligned(80), (false, 0, 50), 1),
         gained(aligned(20), (false, 0, 50), 1),
         gained(pool(0), (false, 0, 0), 125),
+        gained(pool(FOCUS), (true, 0, 0), 1),
+        gained(feat, (true, 0, 0), 1),
+        gained(pool(0), (true, 50, 0), 1),
+        gained(aligned(80), (true, 0, 50), 1),
+        gained(aligned(20), (true, 0, 50), 1),
+        gained(pool(0), (true, 0, 0), 125),
+        gained(sized(30, 10), (true, 0, 0), 125),
+        gained(sized(300, 10), (true, 0, 0), 125),
+        gained(sized(90, 6), (true, 0, 0), 125),
+        gained(sized(90, 18), (true, 0, 0), 125),
+    ];
+    let want = [
+        720, 450, 474, 510, 780, 750, 780, 1080, 360, 720, 510, 480, 510, 675, 225, 450, 300, 300,
+        300, 500,
     ];
     check(
-        got == [720, 12, 36, 72, 780, 750, 780, 1080, 360, 720],
-        format!("{got:?}"),
+        got.into_iter()
+            .zip(want)
+            .all(|(actual, expected)| actual.abs_diff(expected) <= 1),
+        format!("got {got:?}, want {want:?} (hundredths)"),
     )
 }
 

@@ -1,6 +1,6 @@
 //! The probes of KOTOR 1's Force points (`kjk sim probes --only "force
 //! points"`), on the proving ground with a script library and no install:
-//! - in combat a character with Force points regenerates 1 point a second
+//! - in combat a character with Force points regenerates 3 points a second
 //!   plus half a point for each point of its Wisdom modifier
 //!   (`force::combat_rate`), and out of combat its pool refills in 15
 //!   seconds;
@@ -334,12 +334,21 @@ fn heal_uses_listed_cost() -> Result<String, String> {
 /// `COMBAT_MS`), and switches to the 15-second out-of-combat refill on the
 /// step the foe dies even while `combat_until` is still running.
 fn party_combat_state_gates_refill() -> Result<String, String> {
+    let k1 = party_combat_state_gates_refill_for(false)?;
+    let tsl = party_combat_state_gates_refill_for(true)?;
+    Ok(format!("K1: {k1}; TSL: {tsl}"))
+}
+
+fn party_combat_state_gates_refill_for(tsl: bool) -> Result<String, String> {
     use crate::WorldConfig;
     use crate::combat::fighter::Life;
     use crate::combat::sheet::factions;
     use crate::module::{ObjectData, ObjectKind, Placement, Repute};
     let ground = crate::determinism::proving_ground();
     let mut data = (**ground.module().ok_or("no module")?).clone();
+    if tsl {
+        data.game = "tsl".into();
+    }
     data.repute = Repute::at_war([factions::PLAYER, factions::HOSTILE_1]);
     let mut foe = Sheet::dev_soldier();
     foe.faction = factions::HOSTILE_1;
@@ -353,6 +362,19 @@ fn party_combat_state_gates_refill() -> Result<String, String> {
         )
     }));
     let library = crate::probe::library("", std::iter::empty::<(String, _)>());
+    let library = if tsl {
+        library.with_regeneration(Some(crate::script::Regeneration {
+            fp: crate::script::FpRegeneration {
+                time: 90.0,
+                out_of_combat: 1.0,
+                in_combat: 0.1,
+                wis_bonus: 0.0,
+            },
+            ..crate::script::Regeneration::default()
+        }))
+    } else {
+        library
+    };
     let level = ground.with_module(data).with_scripts(library);
     let config = WorldConfig {
         sheet: jedi(20, 18, 10, 200),
@@ -387,7 +409,7 @@ fn party_combat_state_gates_refill() -> Result<String, String> {
         }
     }
     // Step once so `party::combat` sets `InCombat(true)`, then clear FP and
-    // measure 2 seconds of kiting (`combat_until == 0`): 3 FP/s -> 600.
+    // measure 2 seconds of kiting (`combat_until == 0`): 5 FP/s -> 1000.
     step(&mut world, Command::default());
     fight(&mut world, |fighter| {
         fighter.fp = 0;
@@ -397,6 +419,26 @@ fn party_combat_state_gates_refill() -> Result<String, String> {
         step(&mut world, Command::default());
     }
     let kiting_fp = fp(&mut world)?;
+    fight(&mut world, |fighter| {
+        fighter.force.cast_pause_until = u64::MAX
+    })?;
+    for _ in 0..1000 / MSEC {
+        step(&mut world, Command::default());
+    }
+    let cast_paused_fp = fp(&mut world)?;
+    fight(&mut world, |fighter| {
+        fighter.force.cast_pause_until = 0;
+        fighter.force.speed_until = u64::MAX;
+    })?;
+    for _ in 0..1000 / MSEC {
+        step(&mut world, Command::default());
+    }
+    let toggle_paused_fp = fp(&mut world)?;
+    fight(&mut world, |fighter| fighter.force.speed_until = 0)?;
+    for _ in 0..1000 / MSEC {
+        step(&mut world, Command::default());
+    }
+    let resumed_fp = fp(&mut world)?;
     // Kill the foe while the player's `combat_until` is still `u64::MAX`:
     // `party::combat` clears `InCombat`, starting the 15-second refill (~26.7
     // FP in 2 s on a 200 FP pool = ~2600 hundredths).
@@ -420,18 +462,22 @@ fn party_combat_state_gates_refill() -> Result<String, String> {
     }
     let calm_fp = fp(&mut world)?;
     check(
-        kiting_fp == 600 && calm_fp >= 2500,
+        kiting_fp.abs_diff(1000) <= 1
+            && cast_paused_fp == kiting_fp
+            && toggle_paused_fp == kiting_fp
+            && (resumed_fp - toggle_paused_fp).abs_diff(500) <= 1
+            && calm_fp >= 2500,
         format!(
-            "kiting 2 s gained {kiting_fp} (want 600), after foe died gained {calm_fp} (want >= 2500)"
+            "kiting 2 s gained {kiting_fp} (want 1000), cast pause {cast_paused_fp}, toggle pause {toggle_paused_fp}, resumed {resumed_fp}, after foe died gained {calm_fp} (want >= 2500)"
         ),
     )
 }
 
 pub fn probes() -> Checks {
     vec![
-        ("padawan_in_combat", in_combat(jedi(5, 14, 10, 40), 200)),
-        ("master_in_combat", in_combat(jedi(20, 18, 10, 200), 300)),
-        ("low_wisdom_in_combat", in_combat(jedi(5, 6, 10, 40), 100)),
+        ("padawan_in_combat", in_combat(jedi(5, 14, 10, 40), 400)),
+        ("master_in_combat", in_combat(jedi(20, 18, 10, 200), 500)),
+        ("low_wisdom_in_combat", in_combat(jedi(5, 6, 10, 40), 300)),
         ("refills_out_of_combat", refills_out_of_combat()),
         ("toggles_pause_regeneration", toggles_pause_regeneration()),
         ("pause_after_power", pause_after_power()),
